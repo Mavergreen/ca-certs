@@ -42,13 +42,19 @@ grep -qx "trust $ONE Root One" "$T/out" || fail "want 'trust $ONE Root One' in: 
 grep -qx "distrust $OLD Old Root" "$T/out" || fail "want 'distrust $OLD Old Root' in: $(cat "$T/out")"
 [ "$(grep -vc '^#' "$T/out")" = 2 ] || fail "the fixture has two roots: $(cat "$T/out")"
 
-scenario "--check passes when only the header differs, and fails, showing the difference, when a root does"
-{ echo "# an older header"; grep -v '^#' "$T/out"; } > "$T/same"
-sh "$G" --check "$T/same" "$T/at.dmg" >/dev/null 2>&1 || fail "--check must ignore the header"
+scenario "--check passes on the list the generator wrote, and fails, showing the difference, when a root differs"
+sh "$G" --check "$T/out" "$T/at.dmg" >/dev/null 2>&1 || fail "--check must pass on the generator's own output"
 grep -v "^distrust " "$T/out" > "$T/fewer"
 rc=0; sh "$G" --check "$T/fewer" "$T/at.dmg" > "$T/diff" 2>&1 || rc=$?
 [ "$rc" -eq 1 ] || fail "--check must exit 1 when the DMG distrusts a root the list lacks, exited $rc"
 grep -q "Old Root" "$T/diff" || fail "--check must show the root that differs: $(cat "$T/diff")"
+
+scenario "--check fails when only the component's version differs, so the list never names an older component than the pin"
+sed 's/ModernRootCertificates 2026.09.03,/ModernRootCertificates 2026.08.01,/' "$T/out" > "$T/older"
+if cmp -s "$T/out" "$T/older"; then fail "the fixture's header must carry the version this scenario rewrites"; fi
+rc=0; sh "$G" --check "$T/older" "$T/at.dmg" > "$T/diff" 2>&1 || rc=$?
+[ "$rc" -eq 1 ] || fail "--check must exit 1 when the list names another component version, exited $rc"
+grep -q "2026.09.03" "$T/diff" || fail "--check must show the version that differs: $(cat "$T/diff")"
 
 scenario "aquatransport-conflicts.sh fails when AquaTransport trusts a root we distrust, or the other way round"
 mkdir -p "$T/ours/trusted" "$T/ours/distrust" "$T/ours/blocked"
@@ -129,11 +135,11 @@ bad="$(awk '!/^#/ && NF && !(($1 == "trust" || $1 == "distrust") && $2 ~ /^[0-9A
 [ -z "$bad" ] || fail "aquatransport-differences.txt has lines that are neither a comment nor 'trust|distrust SHA1 reason':
 $bad"
 
-scenario "the watcher compares the live download with the committed list, daily"
-Wf="$R/.github/workflows/aquatransport-roots.yml"
-[ -f "$Wf" ] || fail "aquatransport-roots.yml is missing: nothing would notice AquaTransport changing its roots"
-grep -qE '^ +- cron: ' "$Wf" || fail "aquatransport-roots.yml must run on a schedule"
-grep -q 'sh build/aquatransport-roots.sh --check aquatransport-roots.txt ' "$Wf" || fail "aquatransport-roots.yml must run --check against the committed list"
-grep -q 'https://mavericksforever.com/downloads/AquaTransport.dmg' "$Wf" || fail "aquatransport-roots.yml must read the DMG users download"
+scenario "every build checks the committed list against the pinned download, and nothing reads the live one"
+Rf="$R/.github/workflows/release.yml"
+grep -q 'sh build/aquatransport-roots.sh --check aquatransport-roots.txt "$(sh build/fetch-aquatransport.sh)"' "$Rf" \
+  || fail "release.yml must run --check against the DMG components/aquatransport/version pins"
+[ ! -f "$R/.github/workflows/aquatransport-roots.yml" ] || fail "aquatransport-roots.yml is retired: Renovate follows the mirror, and a bump's build runs --check"
+if grep -rq 'mavericksforever.com/downloads' "$R/.github/workflows" "$R/build"; then fail "nothing may read the live DMG: its URL is overwritten in place, so a build reading it is not reproducible"; fi
 
 echo "aquatransport-roots: ok"

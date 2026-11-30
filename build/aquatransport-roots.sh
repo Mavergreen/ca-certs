@@ -4,16 +4,12 @@
 #          Prints the roots AquaTransport's "Modern Root Certificates" component trusts and
 #          distrusts, as aquatransport-roots.txt lists them. Reads the DMG; runs nothing from it.
 #          aquatransport-roots.sh --check LIST DMG
-#          Exits 1, showing the difference, when the DMG's roots differ from LIST's. Headers are
-#          not compared: a new AquaTransport with the same roots is no change.
+#          Exits 1, showing the difference, unless LIST is exactly what the first form prints for
+#          DMG: the same roots and the same component version, which the header names.
 # spec: tests/aquatransport-roots.sh, docs/TRUST-POLICY.md #12
 set -eu
 die() { echo "aquatransport-roots: $*" >&2; exit 2; }
 ID=Wowfunhappy.AquaTransport.ModernRootCertificates
-
-roots_in() {  # LIST: its trust and distrust lines, sorted
-  grep -E '^(trust|distrust) ' "$1" | LC_ALL=C sort || :
-}
 
 check=""
 if [ "${1:-}" = --check ]; then
@@ -59,15 +55,17 @@ ver="$(sed -n 's/.*<pkg-info[^>]* version="\([^"]*\)".*/\1/p' "$comp/PackageInfo
       printf '%s %s %s\n' "$kind" "$sha" "$label"
     done
   done
-} | LC_ALL=C sort > "$T/roots"
-[ -s "$T/roots" ] || die "$ID lists no roots"
+} | LC_ALL=C sort > "$T/sorted"
+[ -s "$T/sorted" ] || die "$ID lists no roots"
+{
+  printf '# AquaTransport'"'"'s "Modern Root Certificates" component, %s %s,\n' "$ID" "$ver"
+  printf '# read from AquaTransport.dmg by build/aquatransport-roots.sh. docs/TRUST-POLICY.md #12 says what ca-certs does with it.\n'
+  cat "$T/sorted"
+} > "$T/roots"
 
 if [ -n "$check" ]; then
-  roots_in "$check" > "$T/listed"
-  if diff "$T/listed" "$T/roots"; then exit 0; fi
+  if diff "$check" "$T/roots"; then exit 0; fi
   echo "aquatransport-roots: $ID $ver differs from $check (> is the DMG); regenerate it with build/aquatransport-roots.sh" >&2
   exit 1
 fi
-printf '# AquaTransport'"'"'s "Modern Root Certificates" component, %s %s,\n' "$ID" "$ver"
-printf '# read from AquaTransport.dmg by build/aquatransport-roots.sh. docs/TRUST-POLICY.md #12 says what ca-certs does with it.\n'
 cat "$T/roots"

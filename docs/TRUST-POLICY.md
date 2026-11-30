@@ -307,10 +307,14 @@ even if you installed ca-certs first. That's what the root component would have 
 The list comes from the current download, not the version you installed. A root a newer version
 added is left alone even if your older one never set it.
 
-**How it stays current:** the download's address never changes, so nothing announces a new version.
-A daily check (`aquatransport-roots.yml`) compares the download's list with ours and fails when they
-differ. A person then regenerates the file with `build/aquatransport-roots.sh`, reads the change and
-commits it, which cuts a release. Handing roots over is simplest to reason about when its choices
+**How it stays current:** the download's address never changes, so nothing there announces a new
+version. Mavergreen/aquatransport-mirror keeps each download as its own release, and Renovate follows
+it through `components/aquatransport/version`, which pins a version and its SHA-256. Every build
+fetches the pinned download from the mirror, verifies it, and fails unless `aquatransport-roots.txt`
+is exactly what `build/aquatransport-roots.sh` reads from it, component version included. A bump
+whose roots and component are unchanged merges by itself and ships nothing. Any other bump stays red
+until a person regenerates the file on the PR, reads the change and decides each difference; merging
+it cuts a release. Handing roots over is simplest to reason about when its choices
 are a subset of ours, so the build refuses to ship unless every root it trusts we trust, and every
 root it distrusts is in `withdrawn.md`. A contradiction is never allowed. Any other difference
 needs a line, with its reason, in `aquatransport-differences.txt`, and a line there that no longer

@@ -7,6 +7,11 @@
       "description": "Mozilla's NSS release directory, which fetch-certdata.sh downloads from. A release appears here with its tarball and SHA256SUMS, sometimes hours after its git tag.",
       "defaultRegistryUrlTemplate": "https://ftp.mozilla.org/pub/security/nss/releases/",
       "format": "html"
+    },
+    "aquatransport": {
+      "description": "Each AquaTransport download Mavergreen/aquatransport-mirror holds, with its SHA-256, as packer-plugin-macosx's aquatransport-observer.yml records them. Upstream overwrites its one download URL in place, so this is the only feed that names a release.",
+      "defaultRegistryUrlTemplate": "https://raw.githubusercontent.com/Mavergreen/packer-plugin-macosx/aquatransport-observed/aquatransport.json",
+      "format": "json"
     }
   },
   "customManagers": [
@@ -18,6 +23,15 @@
       "datasourceTemplate": "custom.nss-releases",
       "extractVersionTemplate": "^(?:.*/)?(?<version>NSS_\\d+_\\d+(?:_\\d+)?_RTM)/?$",
       "versioningTemplate": "regex:^NSS_(?<major>\\d+)_(?<minor>\\d+)(?:_(?<patch>\\d+))?_RTM$"
+    },
+    {
+      "customType": "regex",
+      "description": "The AquaTransport download whose root list aquatransport-roots.txt must equal (docs/TRUST-POLICY.md #12). VERSION and SHA256 are captured in one match, so they move together, and a download replaced under the same version arrives as a digest-only update. A bump whose roots or component version differ stays red until aquatransport-roots.txt is regenerated.",
+      "managerFilePatterns": ["/^components/aquatransport/version$/"],
+      "matchStrings": ["VERSION=(?<currentValue>\\S+)\\s+SHA256=(?<currentDigest>[0-9a-f]{64})"],
+      "depNameTemplate": "Wowfunhappy/AquaTransport",
+      "datasourceTemplate": "custom.aquatransport",
+      "versioningTemplate": "regex:^(?<major>\\d{4})\\.(?<minor>\\d{2})\\.(?<patch>\\d{2})$"
     }
   ]
 }

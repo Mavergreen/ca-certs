@@ -141,6 +141,11 @@ jobs:
           sh build/derive-upstream-version.sh >/dev/null
           printf '%s\n' "$VER" > VERSION
 
+      # spec: docs/TRUST-POLICY.md #12 -- a Renovate bump of components/aquatransport/version stays red here until
+      #       aquatransport-roots.txt is regenerated from the download it pins
+      - name: Check AquaTransport's root list against the pinned download
+        run: sh build/aquatransport-roots.sh --check aquatransport-roots.txt "$(sh build/fetch-aquatransport.sh)"
+
       - name: Build the trust data
         run: sh build/build-bundle.sh
 
