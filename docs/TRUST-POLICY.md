@@ -316,11 +316,11 @@ whose roots and component are unchanged merges by itself and ships nothing. Any 
 until a person regenerates the file on the PR, reads the change and decides each difference; merging
 it cuts a release. Handing roots over is simplest to reason about when its choices
 are a subset of ours, so the build refuses to ship unless every root it trusts we trust, and every
-root it distrusts is in `withdrawn.md`. A contradiction is never allowed. Any other difference
-needs a line, with its reason, in `aquatransport-differences.txt`, and a line there that no longer
-differs fails too. Today there is one: AquaTransport distrusts AAA Certificate Services, which
-Mozilla dropped for websites for age, not cause (#5), and which 10.9's own TLS code may still need
-for Sectigo's older cross-signed chains.
+certificate it distrusts is in `withdrawn.md` or `blocked.md`. A contradiction is never allowed.
+Any other difference needs a line, with its reason, in `aquatransport-differences.txt`, and a line
+there that no longer differs fails too. Today there are none. AquaTransport's 2026.11.03 component
+stopped distrusting AAA Certificate Services and distrusts six eMudhra intermediates under it
+instead, all six already in `blocked.md`.
 
 **Reconsider when:** AquaTransport records its own claims somewhere we can read, or stops shipping
 its root component.
