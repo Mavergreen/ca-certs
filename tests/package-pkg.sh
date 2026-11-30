@@ -29,6 +29,10 @@ cmp -s "$tree/share/ca-certs/aquatransport-roots.txt" "$R/aquatransport-roots.tx
 cmp -s "$tree/share/ca-certs/ca-certificates.crt" "$tree/etc/openssl/certs/ca-certificates.crt" \
   || fail "the pkg must ship the bundle a second time, in share/, so the applier can rebuild the contract copy from it"
 [ "$(wc -l < "$tree/share/ca-certs/ca-certificates.sha1" | tr -d ' ')" = "$n" ] || fail "the pkg must ship ca-certificates.sha1, one SHA-1 per certificate"
+for w in "$R"/aquatransport-withdrawn/*.pem; do
+  cmp -s "$w" "$tree/share/ca-certs/aquatransport-withdrawn/${w##*/}" \
+    || fail "the pkg must carry aquatransport-withdrawn/${w##*/} as committed: the applier removes AquaTransport's withdrawn deny with it"
+done
 [ -s "$tree/share/ca-certs/blocked.entries" ] || fail "the pkg must ship blocked.entries: the applier blocks by issuer and serial"
 ls "$tree"/share/ca-certs/blocked/*.pem >/dev/null 2>&1 || fail "the pkg must ship blocked/*.pem"
 owners="$(for b in "$T"/x/*.pkg/Bom; do lsbom -p fug "$b"; done \

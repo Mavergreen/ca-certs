@@ -222,6 +222,75 @@ ca_cede_to_aquatransport() {
   done
 }
 
+# spec: docs/TRUST-POLICY.md #12 -- AquaTransport's root component only ever adds settings, so a deny it later
+#       withdrew (AAA Certificate Services: in 2026.10.21, gone in 2026.11.03) stays on every Mac that ran it.
+#       ca_withdraw_for_aquatransport removes the admin setting of each certificate in
+#       share/ca-certs/aquatransport-withdrawn only when that setting is exactly what that installer wrote --
+#       one deny for every use, with nothing else -- and its modDate falls in the 15 minutes before
+#       InstallHistory.plist records an install that included the root component, so a deny someone made
+#       by hand is left alone. It records each removal, which uninstall never undoes, and restarts apsd.
+: "${LAUNCHCTL:=/bin/launchctl}"
+CA_AT_WITHDRAWN="$CA_TREE/share/ca-certs/aquatransport-withdrawn"
+CA_INSTALL_HISTORY="$CA_ROOT/Library/Receipts/InstallHistory.plist"
+CA_AT_ID=Wowfunhappy.AquaTransport.ModernRootCertificates
+# spec: docs/TRUST-POLICY.md #12 -- prints "bare-deny MODDATE" or "other MODDATE" for SHA's entry in the
+#       admin export's XML on stdin, or nothing when it has none
+ca_admin_entry_shape() {
+  awk -v k="$1" '
+    !on && index($0, "<key>" k "</key>") { on = 1; d = 0; next }
+    !on { next }
+    /<dict>/ { d++; if (d == 2 && arr) { n++; keys = 0 } ; next }
+    /<\/dict>/ { d--; if (d == 0) { print ((n == 1 && keys == 1 && res == 3) ? "bare-deny" : "other"), mod; exit } ; next }
+    d == 1 && /<key>trustSettings<\/key>/ { ts = 1; next }
+    d == 1 && ts && /<array>/ { arr = 1; ts = 0; next }
+    d == 1 && /<\/array>/ { arr = 0; next }
+    d == 1 && /<key>modDate<\/key>/ { want = "mod"; next }
+    d == 1 && want == "mod" && /<date>/ { v = $0; gsub(/.*<date>|<\/date>.*/, "", v); mod = v; want = ""; next }
+    d == 2 && /<key>/ { keys++; want = ($0 ~ /<key>kSecTrustSettingsResult<\/key>/) ? "res" : ""; next }
+    d == 2 && want == "res" && /<integer>/ { v = $0; gsub(/[^0-9]/, "", v); res = v; want = ""; next }
+  '
+}
+# spec: docs/TRUST-POLICY.md #12 -- the dates of InstallHistory.plist's installs that included the root component
+ca_at_install_dates() {
+  [ -f "$CA_INSTALL_HISTORY" ] || return 0
+  _h="$(plutil -convert xml1 -o - "$CA_INSTALL_HISTORY")" || ca_die "could not read $CA_INSTALL_HISTORY"
+  printf '%s\n' "$_h" | awk -v id="$CA_AT_ID" '
+    /^\t<dict>/ { date = ""; hit = 0; next }
+    /^\t<\/dict>/ { if (hit && date != "") print date; next }
+    /<date>/ { v = $0; gsub(/.*<date>|<\/date>.*/, "", v); date = v; next }
+    index($0, "<string>" id "</string>") { hit = 1 }
+  '
+}
+ca_epoch() { date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$1" +%s 2>/dev/null; }
+ca_withdraw_for_aquatransport() {
+  [ -f "$CA_AT_RECEIPT" ] && [ -d "$CA_AT_WITHDRAWN" ] || return 0
+  _wx="$(ca_admin_xml)"
+  _wd="$(ca_at_install_dates)"
+  [ -n "$_wd" ] || return 0
+  _wn=0
+  for _wf in "$CA_AT_WITHDRAWN"/*.pem; do
+    [ -f "$_wf" ] || continue
+    _ws="$(basename "$_wf" .pem)"
+    _wshape="$(printf '%s\n' "$_wx" | ca_admin_entry_shape "$_ws")"
+    case "$_wshape" in "bare-deny "?*) ;; *) continue ;; esac
+    _wm="$(ca_epoch "${_wshape#bare-deny }")" || continue
+    _wok=no
+    for _wi in $_wd; do
+      _we="$(ca_epoch "$_wi")" || continue
+      if [ "$_wm" -le "$_we" ] && [ $((_we - _wm)) -le 900 ]; then _wok=yes; fi
+    done
+    [ "$_wok" = yes ] || continue
+    "$SECURITY" remove-trusted-cert -d "$_wf" || ca_die "could not remove AquaTransport's withdrawn deny of $_ws"
+    _wa="$(ca_admin_keys)"
+    if ca_in "$_ws" "$_wa"; then ca_die "security reported removing AquaTransport's withdrawn deny of $_ws but it remains"; fi
+    ca_receipt_add aquatransport-withdrawn "$_ws"
+    echo "ca-certs: removed the deny of $_ws that AquaTransport's root component wrote and later withdrew" >&2
+    _wn=$((_wn + 1))
+  done
+  # platform: apsd keeps a connection that failed under the old trust; once stopped, launchd starts it again on demand
+  [ "$_wn" -eq 0 ] || "$LAUNCHCTL" stop com.apple.apsd || :
+}
+
 # spec: docs/TRUST-POLICY.md #13 -- reads trust-settings-export's XML (plutil xml1) on stdin and
 #       prints each certificate whose admin settings deny it for TLS. Settings apply in order and the
 #       first that decides TLS wins: one restricted to another policy or to a policy string (a

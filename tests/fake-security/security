@@ -21,6 +21,8 @@
 #          FAKE_SEC_FAIL_REMOVE=SHA1       remove-trusted-cert exits 1 for that certificate
 #          FAKE_SEC_FAIL_DELETE=SHA1       delete-certificate exits 1 for that certificate
 #          FAKE_SEC_EMPTY_EXPORT=1         trust-settings-export exits 0 but writes an empty file
+#          FAKE_SEC_MODDATE=DATE           trust-settings-export writes DATE as every setting's modDate
+#                                          (default 2026-10-28T12:00:00Z)
 #          FAKE_SEC_FAIL_IMPORT=1          trust-settings-import exits 1 and changes nothing
 #          FAKE_SEC_FAIL_ONCE=SUBCMD       the next call to SUBCMD exits 1, then behaves normally
 #          FAKE_SEC_FAIL_ONCE=SUBCMD:N     the Nth call to SUBCMD exits 1 (once), earlier and later
@@ -64,7 +66,7 @@ case "$cmd" in
       while read -r sha res pol str; do
         printf '\t\t<key>%s</key>\n\t\t<dict>\n' "$sha"
         printf '\t\t\t<key>issuerName</key>\n\t\t\t<data>\n\t\t\tZmFr\n\t\t\tZQ==\n\t\t\t</data>\n'
-        printf '\t\t\t<key>modDate</key>\n\t\t\t<date>2026-10-28T12:00:00Z</date>\n'
+        printf '\t\t\t<key>modDate</key>\n\t\t\t<date>%s</date>\n' "${FAKE_SEC_MODDATE:-2026-10-28T12:00:00Z}"
         printf '\t\t\t<key>serialNumber</key>\n\t\t\t<data>\n\t\t\tAQ==\n\t\t\t</data>\n'
         if [ "$res" != trustRoot ] || [ -n "$pol$str" ]; then
           printf '\t\t\t<key>trustSettings</key>\n\t\t\t<array>\n\t\t\t\t<dict>\n'

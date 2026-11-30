@@ -60,6 +60,7 @@ fi
 ca_receipt_set nss "$nss"
 ca_receipt_set keychain yes
 ca_cede_to_aquatransport
+ca_withdraw_for_aquatransport
 
 # spec: docs/TRUST-POLICY.md #14 -- what this release blocks is blocked.entries, which the build makes
 #       from the same rows as blocked/. There are hundreds, so their admin settings change in one

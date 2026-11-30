@@ -142,4 +142,11 @@ grep -q 'sh build/aquatransport-roots.sh --check aquatransport-roots.txt "$(sh b
 [ ! -f "$R/.github/workflows/aquatransport-roots.yml" ] || fail "aquatransport-roots.yml is retired: Renovate follows the mirror, and a bump's build runs --check"
 if grep -rq 'mavericksforever.com/downloads' "$R/.github/workflows" "$R/build"; then fail "nothing may read the live DMG: its URL is overwritten in place, so a build reading it is not reproducible"; fi
 
+scenario "each certificate in aquatransport-withdrawn is named by its SHA-1, and AquaTransport no longer distrusts it"
+for w in "$R"/aquatransport-withdrawn/*.pem; do
+  s="$(openssl x509 -noout -fingerprint -sha1 -in "$w" | sed 's/.*=//' | tr -d :)"
+  [ "${w##*/}" = "$s.pem" ] || fail "${w##*/} must be named for its SHA-1, $s: the applier removes the setting of that SHA-1"
+  if grep -q "^distrust $s " "$R/aquatransport-roots.txt"; then fail "AquaTransport distrusts $s again: removing its deny would undo its current choice"; fi
+done
+
 echo "aquatransport-roots: ok"

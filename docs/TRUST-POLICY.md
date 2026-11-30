@@ -228,6 +228,9 @@ Keychain Access, the next update puts it back, because the record says it's ours
 still asks for it. To opt out of one root for yourself, give it a user-level setting in Keychain
 Access, which takes precedence over admin settings, or uninstall.
 
+**The one exception:** a deny AquaTransport's own installer wrote and AquaTransport later withdrew is
+removed, as #12 explains.
+
 ## 9. Every change is recorded and can be undone
 
 **Decision:** before its first change, save the admin trust settings. Then record every setting added
@@ -238,6 +241,8 @@ and every certificate imported. Uninstall reverses exactly that record.
 - Restoring the saved settings brings the file back byte for byte.
 - Restoring does *not* remove imported certificates from the keychain, which is why the record lists
   them too.
+
+The one change uninstall never reverses is removing a deny AquaTransport withdrew (#12).
 
 Uninstalling from a disk you haven't booted from is refused while that disk's record lists changes.
 Its trust settings can only be undone by booting from it, and removing the record would strand them.
@@ -322,8 +327,23 @@ there that no longer differs fails too. Today there are none. AquaTransport's 20
 stopped distrusting AAA Certificate Services and distrusts six eMudhra intermediates under it
 instead, all six already in `blocked.md`.
 
+**A deny AquaTransport withdrew is removed for it.** Its root component only ever adds settings, so a
+certificate it stops distrusting stays distrusted on every Mac that ran the older version. That broke
+Apple push notifications: the 2026.10.21 component denied AAA Certificate Services for every use, the
+2026.11.03 component denies six intermediates under it instead, and installing the newer one left the
+old deny in place. `aquatransport-withdrawn/` holds each certificate AquaTransport has withdrawn a deny
+for. When its root component's receipt is present, ca-certs removes that certificate's admin setting
+only if it is exactly what the installer wrote (one deny for every use, nothing else) and its date
+falls in the 15 minutes before an install of the root component in `InstallHistory.plist`. The
+installer writes the deny about a second before the install is recorded. A deny you made yourself has
+no such install behind it and stays, as #8 says. The removal is recorded but never undone on
+uninstall, unlike #9: putting the deny back would break push notifications again, and AquaTransport
+itself no longer asks for it. ca-certs then stops `apsd`, which launchd starts again when it is next needed, so it reconnects.
+The rule does nothing once the deny is gone.
+
 **Reconsider when:** AquaTransport records its own claims somewhere we can read, or stops shipping
-its root component.
+its root component; and drop `aquatransport-withdrawn/` once no supported Mac can still carry a
+2026.10.21 deny, or when ca-certs replaces the system trust store.
 
 ## 13. The bundle never holds a root this Mac's admin trust settings deny for secure websites
 

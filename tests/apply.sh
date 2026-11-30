@@ -642,4 +642,97 @@ rm -f "$SEC/admin"
 apply CA_CERTS_OS_VERSION=11.0 2>/dev/null || fail "apply failed"
 cmp -s "$TREE/etc/openssl/certs/ca-certificates.crt" "$T/pristine$n" || fail "with nothing denied, the bundle must stay as shipped"
 
+# spec: docs/TRUST-POLICY.md #12 -- AquaTransport's 2026.10.21 component denied AAA Certificate Services for
+#       every use and withdrew that in 2026.11.03, but its installer only adds, so the deny stays. ca-certs
+#       removes a withdrawn deny only when it is exactly what that installer wrote, during one of its installs
+AT_ID=Wowfunhappy.AquaTransport.ModernRootCertificates
+history() {  # DATE PACKAGE-ID...: $ROOT's InstallHistory.plist, one other install, then this one
+  mkdir -p "$ROOT/Library/Receipts"
+  _d="$1"; shift
+  {
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<array>\n'
+    printf '\t<dict>\n\t\t<key>date</key>\n\t\t<date>2026-10-01T09:00:00Z</date>\n\t\t<key>displayName</key>\n\t\t<string>Something Else</string>\n'
+    printf '\t\t<key>packageIdentifiers</key>\n\t\t<array>\n\t\t\t<string>com.example.other</string>\n\t\t</array>\n\t</dict>\n'
+    printf '\t<dict>\n\t\t<key>date</key>\n\t\t<date>%s</date>\n\t\t<key>displayName</key>\n\t\t<string>AquaTransport</string>\n' "$_d"
+    printf '\t\t<key>packageIdentifiers</key>\n\t\t<array>\n'
+    for _p in "$@"; do printf '\t\t\t<string>%s</string>\n' "$_p"; done
+    printf '\t\t</array>\n\t</dict>\n</array>\n</plist>\n'
+  } > "$ROOT/Library/Receipts/InstallHistory.plist"
+}
+stale_deny() {  # a fresh volume where AquaTransport's installer denied W for every use; W ships as withdrawn
+  fresh
+  mkdir -p "$TREE/share/ca-certs/aquatransport-withdrawn" "$ROOT/private/var/db/receipts"
+  W="$(mkcert w "$TREE/share/ca-certs/aquatransport-withdrawn")"
+  : > "$ROOT/private/var/db/receipts/$AT_ID.plist"
+  history 2026-10-25T20:54:55Z Wowfunhappy.AquaTransport "$AT_ID"
+  "$SECURITY" add-trusted-cert -d -r deny -k "$ROOT/Library/Keychains/System.keychain" "$TREE/share/ca-certs/aquatransport-withdrawn/$W.pem"
+  grep -q "^$W deny \$" "$SEC/admin" || fail "fixture: W must be denied for every use: $(cat "$SEC/admin")"
+  sed -i '' "/^$W\$/d" "$SEC/keychain"
+  printf '#!/bin/sh\necho "$*" >> "%s/launchctl.log"\n' "$SEC" > "$T/launchctl$n"; chmod +x "$T/launchctl$n"
+  export LAUNCHCTL="$T/launchctl$n" FAKE_SEC_MODDATE=2026-10-25T20:54:54Z
+}
+kept() { grep -q "^$W deny \$" "$SEC/admin" || fail "$1: W's deny must be left alone: $(cat "$SEC/admin")"; lacks "aquatransport-withdrawn $W"; }
+
+scenario "AquaTransport's withdrawn deny, written by its installer a second before the install was recorded, is removed and apsd reconnects"
+stale_deny
+apply 2>"$T/err" || fail "apply failed: $(cat "$T/err")"
+absent "$W"
+has "aquatransport-withdrawn $W"
+grep -qx "stop com.apple.apsd" "$SEC/launchctl.log" || fail "apsd must be stopped so launchd restarts it under the repaired trust: $(cat "$SEC/launchctl.log" 2>/dev/null)"
+grep -q "$W" "$T/err" || fail "the run must say what it removed: $(cat "$T/err")"
+: > "$SEC/log"; : > "$SEC/launchctl.log"
+apply 2>/dev/null || fail "the second apply failed"
+if grep -q '^remove-trusted-cert' "$SEC/log"; then fail "a re-run must remove nothing: $(cat "$SEC/log")"; fi
+[ ! -s "$SEC/launchctl.log" ] || fail "a re-run must not restart apsd: $(cat "$SEC/launchctl.log")"
+has "aquatransport-withdrawn $W"
+
+scenario "uninstall never puts AquaTransport's withdrawn deny back"
+sh "$TREE/libexec/mavergreen/pre-uninstall" 2>/dev/null || fail "pre-uninstall failed"
+absent "$W"
+
+scenario "a withdrawn deny is left alone without AquaTransport's root component installed"
+stale_deny
+rm "$ROOT/private/var/db/receipts/$AT_ID.plist"
+apply 2>/dev/null || fail "apply failed"
+kept "no AquaTransport receipt"
+
+scenario "a withdrawn deny is left alone with no install history"
+stale_deny
+rm "$ROOT/Library/Receipts/InstallHistory.plist"
+apply 2>/dev/null || fail "apply failed"
+kept "no InstallHistory.plist"
+
+scenario "a withdrawn deny is left alone unless an install of AquaTransport's root component was recorded just after it"
+for case in "2026-10-25T20:30:00Z the deny is 25 minutes older than the install" \
+            "2026-10-25T20:55:30Z the deny is newer than the install" \
+            "2026-10-26T20:54:54Z the deny is a day later"; do
+  stale_deny
+  apply FAKE_SEC_MODDATE="${case%% *}" 2>/dev/null || fail "apply failed"
+  kept "${case#* }"
+done
+stale_deny
+history 2026-10-25T20:54:55Z Wowfunhappy.AquaTransport
+apply 2>/dev/null || fail "apply failed"
+kept "that install did not include the root component"
+
+scenario "a withdrawn deny is left alone unless it is a bare deny for every use, as that installer writes"
+stale_deny
+"$SECURITY" add-trusted-cert -d -r deny -p ssl -k "$ROOT/Library/Keychains/System.keychain" "$TREE/share/ca-certs/aquatransport-withdrawn/$W.pem"
+apply 2>/dev/null || fail "apply failed"
+grep -q "^$W deny ssl\$" "$SEC/admin" || fail "a deny for TLS only is not what AquaTransport wrote, so it stays: $(cat "$SEC/admin")"
+lacks "aquatransport-withdrawn $W"
+stale_deny
+"$SECURITY" add-trusted-cert -d -r trustRoot -k "$ROOT/Library/Keychains/System.keychain" "$TREE/share/ca-certs/aquatransport-withdrawn/$W.pem"
+apply 2>/dev/null || fail "apply failed"
+grep -q "^$W trustRoot " "$SEC/admin" || fail "a trust setting is not a deny, so it stays: $(cat "$SEC/admin")"
+lacks "aquatransport-withdrawn $W"
+
+scenario "a withdrawn deny that security will not remove fails the apply, naming it, and records nothing"
+stale_deny
+if apply FAKE_SEC_FAIL_REMOVE="$W" 2>"$T/err"; then fail "a failed removal must fail the apply"; fi
+grep -q "$W" "$T/err" || fail "the failure must name W: $(cat "$T/err")"
+lacks "aquatransport-withdrawn $W"
+[ ! -s "$SEC/launchctl.log" ] || fail "nothing was repaired, so apsd must not be restarted"
+unset LAUNCHCTL FAKE_SEC_MODDATE
+
 echo "apply: ok"
