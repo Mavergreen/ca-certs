@@ -124,7 +124,10 @@ check_blocked() {  # LABEL RELEASE: every shipped blocked intermediate is denied
   comm -12 "$T/blocked.sha1" "$T/blocked.receipt-imported" > "$T/blocked.ours"
   # spec: docs/TRUST-POLICY.md #14 -- only an upgrade from a release that imported them may leave any in a keychain; a fresh install imports none
   [ -n "$PREV" ] || [ ! -s "$T/blocked.ours" ] || fail "after the $1, with no previous release, the receipt records $(wc -l < "$T/blocked.ours" | tr -d ' ') blocked intermediates imported, first: $(head -1 "$T/blocked.ours")"
-  comm -23 "$T/blocked.inkc" "$T/blocked.ours" > "$T/blocked.stray"
+  # spec: docs/TRUST-POLICY.md #8 -- one already in System.keychain before ca-certs installed is someone else's;
+  #       AquaTransport's 2026.11.03 component imports six eMudhra intermediates that blocked.md also lists
+  sed -n 's/^SHA-1 hash: //p' "$T/before.kc" | LC_ALL=C sort -u > "$T/blocked.preexisting"
+  comm -23 "$T/blocked.inkc" "$T/blocked.ours" | comm -23 - "$T/blocked.preexisting" > "$T/blocked.stray"
   [ ! -s "$T/blocked.stray" ] || fail "after the $1, $(wc -l < "$T/blocked.stray" | tr -d ' ') blocked intermediates are in a keychain without an imported line in the receipt, first: $(head -1 "$T/blocked.stray")"
   comm -13 "$T/blocked.inkc" "$T/blocked.ours" > "$T/blocked.gone"
   [ ! -s "$T/blocked.gone" ] || fail "after the $1, the receipt records $(wc -l < "$T/blocked.gone" | tr -d ' ') blocked intermediates imported that no keychain holds, first: $(head -1 "$T/blocked.gone")"
