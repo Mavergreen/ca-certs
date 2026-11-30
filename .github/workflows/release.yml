@@ -26,13 +26,99 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
-    runs-on: macos-26
+  ver:
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
-      version: ${{ steps.ver.outputs.full }}
+      full: ${{ steps.ver.outputs.full }}
+      release: ${{ steps.ver.outputs.release }}
       publish: ${{ steps.ver.outputs.publish }}
+      mode: ${{ steps.ver.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install shipyard
+        uses: Mavergreen/shipyard/.github/actions/install@v1
+
+      - name: Derive version and release plan
+        id: ver
+        env:
+          LOCAL_RELEASE: ${{ inputs.local_release }}
+          RECONCILE: ${{ inputs.reconcile }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          # spec: tests/release-workflow.sh -- release-mode.sh's contract only recognizes
+          #       LOCAL_RELEASE/GITHUB_EVENT_NAME (tests/release-mode-test.sh); a reconcile=true
+          #       dispatch must cut the same N+1 a human local_release=true dispatch would, so feed
+          #       it the LOCAL_RELEASE=true its contract already understands rather than teach it a
+          #       second, competing input.
+          effective_local_release="$LOCAL_RELEASE"
+          [ "$RECONCILE" = true ] && effective_local_release=true
+          mode="$(LOCAL_RELEASE="$effective_local_release" sh "$SHIPYARD_SCRIPTS/release-mode.sh")"
+          full="$(sh "$SHIPYARD_SCRIPTS/release-version.sh" --product ca-certs --mode "$mode")"
+          [ -n "$full" ] || { echo "::error::no version derived"; exit 1; }
+          # spec: INGREDIENTS.md "Versioning" -- auto mode names the existing -mavericks.N once an NSS
+          #       release has shipped, so it publishes only a new NSS release; local mode is always N+1
+          rel=yes
+          if [ "$mode" != local ] && git rev-parse -q --verify "refs/tags/$full" >/dev/null; then rel=no; fi
+          case "$GITHUB_EVENT_NAME" in
+            push) [ "$GITHUB_REF" = refs/heads/main ] || rel=no ;;
+            workflow_dispatch) : ;;
+            *) rel=no ;;
+          esac
+          # spec: tests/release-workflow.sh -- a reconcile=true dispatch always lands in local mode
+          #       above, so without this gate it would always cut N+1 even when a push-triggered
+          #       release already published the exact declared state, double-cutting a release. A
+          #       human local_release=true dispatch stays ungated: choosing that by hand IS the
+          #       decision to publish.
+          if [ "$rel" = yes ] && [ "$RECONCILE" = true ]; then
+            digest="$(sh "$SHIPYARD_SCRIPTS/release-state.sh")"
+            answer="$(sh "$SHIPYARD_SCRIPTS/release-needed.sh" --digest "$digest" --version "$full")"
+            case "$answer" in
+              PUBLISH) : ;;
+              *) rel=no ;;
+            esac
+          fi
+          publish=false; [ "$rel" = yes ] && publish=true
+          { echo "full=$full"; echo "release=$rel"; echo "publish=$publish"; echo "mode=$mode"; } >> "$GITHUB_OUTPUT"
+
+  # spec: shipyard conventions check 40c -- the derived version, its notes and the commit are checked on
+  #       Linux, before a macOS runner or the publish spends anything
+  version-check:
+    needs: ver
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install shipyard
+        uses: Mavergreen/shipyard/.github/actions/install@v1
+
+      - name: Check the release version
+        env:
+          VER: ${{ needs.ver.outputs.full }}
+          MODE: ${{ needs.ver.outputs.mode }}
+          PUBLISHING: ${{ needs.ver.outputs.release }}
+        run: |
+          set -eu
+          sh "$SHIPYARD_SCRIPTS/check-release-version.sh" --product ca-certs --version "$VER" --sha "$GITHUB_SHA" \
+            --publishing "$PUBLISHING" --mode "$MODE"
+
+  build:
+    needs: [ver, version-check]
+    runs-on: macos-26
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -47,49 +133,13 @@ jobs:
       - name: Stage release artifacts out of tree
         run: echo "DIST=$RUNNER_TEMP/dist" >> "$GITHUB_ENV"
 
-      - name: Derive version and release plan
-        id: ver
+      - name: Write the derived version
         env:
-          LOCAL_RELEASE: ${{ inputs.local_release }}
-          RECONCILE: ${{ inputs.reconcile }}
-          GH_TOKEN: ${{ github.token }}
+          VER: ${{ needs.ver.outputs.full }}
         run: |
           set -eu
           sh build/derive-upstream-version.sh >/dev/null
-          # spec: tests/release-workflow.sh -- release-mode.sh's contract only recognizes
-          #       LOCAL_RELEASE/GITHUB_EVENT_NAME (tests/release-mode-test.sh); a reconcile=true
-          #       dispatch must cut the same N+1 a human local_release=true dispatch would, so feed
-          #       it the LOCAL_RELEASE=true its contract already understands rather than teach it a
-          #       second, competing input.
-          effective_local_release="$LOCAL_RELEASE"
-          [ "$RECONCILE" = true ] && effective_local_release=true
-          mode="$(LOCAL_RELEASE="$effective_local_release" sh "$SHIPYARD_SCRIPTS/release-mode.sh")"
-          out="$(sh build/version.sh "$mode")"
-          full="$(printf '%s\n' "$out" | sed -n 's/^FULL=//p')"
-          tag="$(printf '%s\n' "$out" | sed -n 's/^TAG=//p')"
-          rel="$(printf '%s\n' "$out" | sed -n 's/^RELEASE=//p')"
-          case "$GITHUB_EVENT_NAME" in
-            push) [ "$GITHUB_REF" = refs/heads/main ] || rel=no ;;
-            workflow_dispatch) : ;;
-            *) rel=no ;;
-          esac
-          [ -n "$full" ] || { echo "::error::no version derived"; exit 1; }
-          # spec: tests/release-workflow.sh -- a reconcile=true dispatch always lands in local mode
-          #       above, so without this gate it would always cut N+1 even when a push-triggered
-          #       release already published the exact declared state, double-cutting a release. A
-          #       human local_release=true dispatch stays ungated: choosing that by hand IS the
-          #       decision to publish.
-          if [ "$rel" = yes ] && [ "$RECONCILE" = true ]; then
-            digest="$(sh "$SHIPYARD_SCRIPTS/release-state.sh")"
-            answer="$(sh "$SHIPYARD_SCRIPTS/release-needed.sh" --digest "$digest" --version "$full")"
-            case "$answer" in
-              PUBLISH) : ;;
-              *) rel=no ;;
-            esac
-          fi
-          printf '%s\n' "$full" > VERSION
-          publish=false; [ "$rel" = yes ] && publish=true
-          { echo "full=$full"; echo "tag=$tag"; echo "release=$rel"; echo "publish=$publish"; } >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$VER" > VERSION
 
       - name: Build the trust data
         run: sh build/build-bundle.sh
@@ -105,7 +155,7 @@ jobs:
 
       - name: Package
         env:
-          VER: ${{ steps.ver.outputs.full }}
+          VER: ${{ needs.ver.outputs.full }}
         run: |
           set -eu
           app="$(basename "$(sh "$SHIPYARD_SCRIPTS/product-name.sh" updater-app ca-certs)")"
@@ -117,11 +167,11 @@ jobs:
         run: sh "$SHIPYARD_SCRIPTS/run-repo-tests.sh"
 
       - name: Generate release notes
-        if: steps.ver.outputs.release == 'yes'
+        if: needs.ver.outputs.release == 'yes'
         env:
           GH_TOKEN: ${{ github.token }}
-          VER: ${{ steps.ver.outputs.full }}
-          TAG: ${{ steps.ver.outputs.tag }}
+          VER: ${{ needs.ver.outputs.full }}
+          TAG: ${{ needs.ver.outputs.full }}
         run: |
           set -eu
           sh "$SHIPYARD_SCRIPTS/release-notes.sh" --tag "$TAG" --version "$VER" \
@@ -138,12 +188,12 @@ jobs:
           sh "$SHIPYARD_SCRIPTS/release-state-record.sh" --notes-file "$DIST/RELEASE_NOTES.md" --digest "$digest"
 
       - name: Sign the pkg and write the feed
-        if: steps.ver.outputs.release == 'yes'
+        if: needs.ver.outputs.release == 'yes'
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
           GH_TOKEN: ${{ github.token }}
-          VER: ${{ steps.ver.outputs.full }}
-          TAG: ${{ steps.ver.outputs.tag }}
+          VER: ${{ needs.ver.outputs.full }}
+          TAG: ${{ needs.ver.outputs.full }}
         run: |
           set -eu
           printenv SPARKLE_PRIVATE_KEY | grep -q . || { echo "::error::SPARKLE_PRIVATE_KEY secret not set"; exit 1; }
@@ -155,8 +205,8 @@ jobs:
 
       - name: Artifact conformance
         env:
-          REL: ${{ steps.ver.outputs.release }}
-          VER: ${{ steps.ver.outputs.full }}
+          REL: ${{ needs.ver.outputs.release }}
+          VER: ${{ needs.ver.outputs.full }}
         run: |
           set -eu
           if [ "$REL" != yes ]; then
@@ -166,9 +216,9 @@ jobs:
             | sh "$SHIPYARD_SCRIPTS/check-artifact-conformance.sh"
 
       - name: Assert the feed upgrades installed clients
-        if: steps.ver.outputs.release == 'yes'
+        if: needs.ver.outputs.release == 'yes'
         env:
-          VER: ${{ steps.ver.outputs.full }}
+          VER: ${{ needs.ver.outputs.full }}
         run: sh "$SHIPYARD_SCRIPTS/assert_appcast_upgradeable.sh" --appcast "$DIST/ca-certs.xml" --version "$VER"
 
       - name: The build must not have written into the source tree
@@ -286,8 +336,8 @@ jobs:
           [ "$status" -eq 0 ] || { echo "acceptance-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
 
   scan:
-    needs: [build]
-    if: always() && (needs.build.outputs.publish == 'true')
+    needs: [ver, build]
+    if: always() && (needs.ver.outputs.publish == 'true')
     permissions:
       actions: read
       contents: read
@@ -298,11 +348,13 @@ jobs:
       SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
 
   publish:
-    needs: [build, scan, on-mavericks, on-macos]
-    if: needs.build.outputs.publish == 'true'
+    needs: [ver, version-check, build, scan, on-mavericks, on-macos]
+    if: needs.ver.outputs.publish == 'true'
     permissions:
       contents: write
     uses: Mavergreen/shipyard/.github/workflows/publish-release.yml@v1
     with:
-      version: ${{ needs.build.outputs.version }}
+      version: ${{ needs.ver.outputs.full }}
+      product: ca-certs
+      release-mode: ${{ needs.ver.outputs.mode }}
       artifact: ca-certs-dist

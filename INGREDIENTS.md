@@ -18,6 +18,15 @@ and Sparkle must order `3.130.0-mavericks.2` below `3.130.1-mavericks.1`.
 The NSS tarball is verified against the `SHA256SUMS` file Mozilla publishes beside it, so a bump
 needs no hand-pasted hash.
 
+## Versioning
+
+- port
+
+The upstream is NSS: `build/derive-upstream-version.sh` turns `NSS_TAG` into `UPSTREAM_VERSION`, and
+`release-version.sh` makes `<upstream>-mavericks.N` from it. A push to `main` publishes only a new
+NSS release (its `-mavericks.1`); any other change to the declared state below is cut as `.N+1` by
+the nightly `reconcile.yml`, or at once by `workflow_dispatch local_release=true`.
+
 ## Declared state
 
 - upstream: NSS_TAG

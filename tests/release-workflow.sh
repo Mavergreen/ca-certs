@@ -238,12 +238,10 @@ cat "${GH_FAKE_RELEASES:?GH_FAKE_RELEASES not set}"
 FAKEGH
 chmod +x "$SANDBOX/bin/gh"
 
-# platform: MAVERICKS_TAGS is version.sh's own test hook (its header: "Tag set comes from `git tag`,
-#           or from $MAVERICKS_TAGS ... (tests)") -- it stands in for the git tag set so this
-#           scenario does not depend on this checkout's actual release history.
-U="$(cd "$SANDBOX/repo" && sh build/derive-upstream-version.sh)"
-TAGSET="$U-mavericks.1"
-EXPECT_FULL="$U-mavericks.2"
+# spec: INGREDIENTS.md "Versioning" -- release-version.sh derives N from the sandbox's own tags, so the
+#       expected N+1 is asked of it rather than written here, and moves with the next NSS release
+EXPECT_FULL="$(cd "$SANDBOX/repo" && sh "$SHIPYARD_SCRIPTS/release-version.sh" --product ca-certs --mode local 2>/dev/null)" \
+  || fail "release-version.sh could not derive a local-mode version in the sandbox"
 DIGEST="$(cd "$SANDBOX/repo" && sh "$SHIPYARD_SCRIPTS/release-state.sh")"
 
 MATCH_RELEASES="$SANDBOX/releases-match.tsv"
@@ -267,7 +265,7 @@ run_ver_step() {  # $1=out-file $2=LOCAL_RELEASE $3=RECONCILE $4=GH_TOKEN $5=rel
   done
   ( cd "$SANDBOX/repo" && env $env_args \
       PATH="$SANDBOX/bin:$PATH" GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/main \
-      MAVERICKS_TAGS="$TAGSET" GH_FAKE_RELEASES="$relfile" GH_FAKE_FAIL="$failflag" \
+      GH_FAKE_RELEASES="$relfile" GH_FAKE_FAIL="$failflag" \
       GITHUB_OUTPUT="$outfile" sh "$SANDBOX/ver-step.sh" ) > "$outfile.log" 2>&1
   return $?
 }
