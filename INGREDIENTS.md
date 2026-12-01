@@ -68,7 +68,7 @@ those pages with its own spelling (`nss_3_130.html`, `nss_3_126_1.html`), so the
 
 ## Conformance deviations
 
-(The section is empty: nothing is installed outside the family's paths.)
+- unlinked:components/aquatransport/version:VERSION: the custom datasource identifies an observed, mirrored download rather than a GitHub release; upstream replaces one URL in place, and trust changes are reviewed under docs/TRUST-POLICY.md #12.
 
 ## What other products can rely on
 
