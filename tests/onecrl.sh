@@ -95,10 +95,11 @@ gone = dict(row('W', 'Sub W', 'Test Org', '2030 Jan 01'), **{'SHA-256 Fingerprin
 blank = lambda cn: dict(row('W', 'Sub W', 'Test Org', '2030 Jan 01'), **{'SHA-256 Fingerprint': '', 'Certificate Subject Common Name': cn, 'PEM Info': ''})
 write('unreadable.csv', ALL, [bad, gone, bad, blank('Sub Blank One'), blank('Sub Blank Two')])
 EOF
-# spec: build/onecrl.py -- 988 fillers plus 11 records is 999, one short of the guard
-python3 -I "$T/fixture.py" "$T" 988 >/dev/null
+# spec: build/onecrl.py -- 788 fillers plus 11 records is 799, one short of the guard
+python3 -I "$T/fixture.py" "$T" 788 >/dev/null
 mv "$T/onecrl.json" "$T/short.json"
-python3 -I "$T/fixture.py" "$T" 1000 > "$T/der"
+# spec: docs/TRUST-POLICY.md #14 -- Mozilla's packaged Firefox dump held 920 records on 2026-12-01.
+python3 -I "$T/fixture.py" "$T" 909 > "$T/der"
 : > "$T/empty.csv"
 gen() {  # REPO [ARG...]: run the generator on the fixtures, writing into REPO
   _repo="$1"; shift
@@ -228,7 +229,7 @@ refuses() {  # REPO WHY ARG...: the generator exits 1 naming WHY and leaves REPO
   grep -qi "$_why" "$T/out" || fail "the refusal does not name '$_why': $(cat "$T/out")"
   diff -r "$T/snap" "$_repo" || fail "a refused run ($_why) changed the repo"
 }
-refuses "$T/repo" "fewer than 1000" --onecrl "$T/short.json" --ccadb "$T/revoked.csv" --ccadb "$T/all.csv"
+refuses "$T/repo" "fewer than 800" --onecrl "$T/short.json" --ccadb "$T/revoked.csv" --ccadb "$T/all.csv"
 refuses "$T/repo" "empty" --onecrl "$T/onecrl.json" --ccadb "$T/empty.csv" --ccadb "$T/all.csv"
 refuses "$T/repo" "PEM Info" --onecrl "$T/onecrl.json" --ccadb "$T/revoked.csv" --ccadb "$T/nopem.csv"
 # spec: build/onecrl.py MAX_REMOVAL -- only removals of unexpired certificates count: W (CCADB lists it, unexpired,

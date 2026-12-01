@@ -395,10 +395,14 @@ making the decision, not ca-certs, and following it automatically keeps it that 
 **How the list is made:** OneCRL names a certificate by its issuer and serial number, or by its
 subject and key, never by the certificate itself, and a trust setting needs the certificate. So the
 generator matches OneCRL against CCADB's reports of intermediates, which carry each certificate. It
-refuses, and changes nothing, when OneCRL has fewer than 1,000 records, when a download is empty or
+refuses, and changes nothing, when OneCRL has fewer than 800 records, when a download is empty or
 doesn't parse, or when a run would remove more than 10% of `blocked/` at once, counting only
-certificates that haven't expired. OneCRL entries leave only when their certificates expire, so a
-large removal of unexpired ones means bad input. A real one goes through a
+certificates that haven't expired. The record floor was rebaselined on 2026-12-01:
+[Firefox's packaged dump](https://github.com/mozilla-firefox/firefox/blob/main/services/settings/dumps/security-state/onecrl.json)
+held 920 records (timestamp 1795116559417), and the live records endpoint and full changeset
+agreed on 935 records (timestamp 1796064790298), including all 920 packaged records, with no
+pagination header. This was upstream shrink, not an incomplete download. OneCRL entries leave
+only when their certificates expire, so a large removal of unexpired ones means bad input. A real one goes through a
 manual run of `onecrl.yml` that allows it. Time alone cuts no release: when the only differences are
 certificates expiring or gap entries turning a year old, the files stay as they are, and expired
 entries are swept with the next real change.

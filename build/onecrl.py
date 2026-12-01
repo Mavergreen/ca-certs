@@ -12,7 +12,10 @@
 # spec: tests/onecrl.sh, docs/TRUST-POLICY.md #14
 import argparse, base64, csv, datetime, hashlib, json, os, re, sys
 
-MIN_RECORDS = 1000
+# spec: docs/TRUST-POLICY.md #14 -- 2026-12-01: Firefox's packaged dump has 920 records; the complete live records
+# and changeset endpoints agree on 935. The old 1000 floor rejected real expiry
+# cleanup. Keep a gross-truncation floor plus the unexpired-removal guard below.
+MIN_RECORDS = 800
 MAX_REMOVAL = 0.10
 COLUMNS = ('Certificate Subject Common Name', 'Certificate Subject Organization',
            'Certificate Issuer Common Name', 'Certificate Issuer Organization', 'SHA-256 Fingerprint',
