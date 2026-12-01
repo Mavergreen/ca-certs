@@ -1,5 +1,5 @@
 #!/bin/sh
-# platform: macOS-only -- stage_product.sh, pkgbuild and productbuild build the pkg
+# platform: host-agnostic -- Shipyard stages and packages with Stevedore
 #   usage: package-pkg.sh --version V --updater APP --out DIR
 #          Stages the ca-certs tree from $CA_BUILD/data and payload/, lets shipyard write the
 #          install scripts and manifest, and builds DIR/ca-certs-V.pkg with the family's install

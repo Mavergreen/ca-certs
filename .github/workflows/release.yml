@@ -116,7 +116,8 @@ jobs:
 
   build:
     needs: [ver, version-check]
-    runs-on: macos-26
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -141,13 +142,15 @@ jobs:
           sh build/derive-upstream-version.sh >/dev/null
           printf '%s\n' "$VER" > VERSION
 
-      # spec: docs/TRUST-POLICY.md #12 -- a Renovate bump of components/aquatransport/version stays red here until
-      #       aquatransport-roots.txt is regenerated from the download it pins
-      - name: Check AquaTransport's root list against the pinned download
-        run: sh build/aquatransport-roots.sh --check aquatransport-roots.txt "$(sh build/fetch-aquatransport.sh)"
-
       - name: Build the trust data
         run: sh build/build-bundle.sh
+
+      - name: Select the pinned Mach-O readers
+        run: |
+          set -eu
+          cl="$(sh "$SHIPYARD_SCRIPTS/fetch_clang22.sh" "$SHIPYARD_SCRIPTS/../components/clang22")"
+          { echo "LIPO=$cl/bin/llvm-lipo"; echo "OTOOL=$cl/bin/llvm-otool";
+            echo "NM=$cl/bin/llvm-nm"; echo "STRINGS=$cl/bin/llvm-strings"; } >> "$GITHUB_ENV"
 
       - name: Build the universal updater
         run: |
@@ -155,7 +158,9 @@ jobs:
           app="$(basename "$(sh "$SHIPYARD_SCRIPTS/product-name.sh" updater-app ca-certs)")"
           exe="$RUNNER_TEMP/$app/Contents/MacOS/${app%.app}"
           sh build/build-updater.sh "$RUNNER_TEMP/$app"
-          archs="$(lipo -info "$exe")"
+          . "$SHIPYARD_SCRIPTS/lib/mach-nm.sh"
+          LIPO="$(shipyard_mach_tool lipo)"
+          archs="$("$LIPO" -info "$exe")"
           case "$archs" in *x86_64*arm64*|*arm64*x86_64*) ;; *) echo "::error::updater is not universal: $archs"; exit 1;; esac
 
       - name: Package
@@ -168,8 +173,8 @@ jobs:
             --updater "$RUNNER_TEMP/$app" --out "$DIST"
           sh "$SHIPYARD_SCRIPTS/assert_pkg_installs_in_place.sh" "$DIST/ca-certs-$VER.pkg"
 
-      - name: Run repo tests
-        run: sh "$SHIPYARD_SCRIPTS/run-repo-tests.sh"
+      - name: Every portable repo test runs on Linux
+        run: sh "$SHIPYARD_SCRIPTS/run-repo-tests.sh" --strict-host
 
       - name: Generate release notes
         if: needs.ver.outputs.release == 'yes'
@@ -214,6 +219,10 @@ jobs:
           VER: ${{ needs.ver.outputs.full }}
         run: |
           set -eu
+          . "$SHIPYARD_SCRIPTS/lib/mach-nm.sh"
+          LIPO="$(shipyard_mach_tool lipo)"; OTOOL="$(shipyard_mach_tool otool)"
+          NM="$(shipyard_mach_tool nm)"; STRINGS="$(shipyard_mach_tool strings)"
+          export LIPO OTOOL NM STRINGS
           if [ "$REL" != yes ]; then
             sh "$SHIPYARD_SCRIPTS/stand-in-feeds.sh" "$DIST" "$VER"
           fi
@@ -302,6 +311,7 @@ jobs:
           - runner: macos-26-intel
             arm64: '0'
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -323,6 +333,28 @@ jobs:
           if [ -n "$tag" ]; then
             gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'ca-certs-*.pkg' --dir previous
           fi
+      # platform: Apple-tool oracles stay on Intel; portable build/package/tests run in build on Linux.
+      - name: Install shipyard for Apple-tool oracles
+        if: matrix.arm64 == '0'
+        uses: Mavergreen/shipyard/.github/actions/install@v1
+
+      - name: Check AquaTransport's root list against the pinned download
+        if: matrix.arm64 == '0'
+        run: sh build/aquatransport-roots.sh --check aquatransport-roots.txt "$(sh build/fetch-aquatransport.sh)"
+
+      - name: macOS repo tests and Apple package oracle
+        if: matrix.arm64 == '0'
+        env:
+          DIST: ${{ github.workspace }}/dist
+        run: |
+          set -eu
+          for test in tests/*.sh; do
+            grep -q '^# platform: macOS-only' "$test" || continue
+            # spec: tests/acceptance-onbox.sh -- installed-system tests run below and in the Mavericks VM.
+            case "$test" in tests/acceptance-onbox.sh|tests/aquatransport-withdrawn-onbox.sh) continue ;; esac
+            sh "$test"
+          done
+
       - name: Acceptance on this runner's macOS
         env:
           WANT_ARM64: ${{ matrix.arm64 }}
