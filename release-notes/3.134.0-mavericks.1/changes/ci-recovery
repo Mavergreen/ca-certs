@@ -1,0 +1,1 @@
+Automatic OneCRL updates resume after verifying Mozilla's smaller feed. Packages and universal updaters now build on Linux; Mavericks and modern Mac installation and trust checks still gate releases.
