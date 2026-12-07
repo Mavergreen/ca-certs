@@ -66,6 +66,10 @@ A new NSS release links NSS's own notes, through `build/upstream-release-notes-u
 those pages with its own spelling (`nss_3_130.html`, `nss_3_126_1.html`), so the hook drops the
 `.0` that `UPSTREAM_VERSION` adds.
 
+## Trust
+
+- trust: none: provides the contract bundle and decides nothing
+
 ## Conformance deviations
 
 - unlinked:components/aquatransport/version:VERSION: the custom datasource identifies an observed, mirrored download rather than a GitHub release; upstream replaces one URL in place, and trust changes are reviewed under docs/TRUST-POLICY.md #12.
