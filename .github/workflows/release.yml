@@ -32,7 +32,6 @@ jobs:
       contents: read
     outputs:
       full: ${{ steps.ver.outputs.full }}
-      release: ${{ steps.ver.outputs.release }}
       publish: ${{ steps.ver.outputs.publish }}
       mode: ${{ steps.ver.outputs.mode }}
     steps:
@@ -84,8 +83,7 @@ jobs:
               *) rel=no ;;
             esac
           fi
-          publish=false; [ "$rel" = yes ] && publish=true
-          { echo "full=$full"; echo "release=$rel"; echo "publish=$publish"; echo "mode=$mode"; } >> "$GITHUB_OUTPUT"
+          { echo "full=$full"; echo "publish=$rel"; echo "mode=$mode"; } >> "$GITHUB_OUTPUT"
 
   # spec: shipyard conventions check 40c -- the derived version, its notes and the commit are checked on
   #       Linux, before a macOS runner or the publish spends anything
@@ -108,7 +106,7 @@ jobs:
         env:
           VER: ${{ needs.ver.outputs.full }}
           MODE: ${{ needs.ver.outputs.mode }}
-          PUBLISHING: ${{ needs.ver.outputs.release }}
+          PUBLISHING: ${{ needs.ver.outputs.publish }}
         run: |
           set -eu
           sh "$SHIPYARD_SCRIPTS/check-release-version.sh" --product ca-certs --version "$VER" --sha "$GITHUB_SHA" \
@@ -177,7 +175,7 @@ jobs:
         run: sh "$SHIPYARD_SCRIPTS/run-repo-tests.sh" --strict-host
 
       - name: Generate release notes
-        if: needs.ver.outputs.release == 'yes'
+        if: needs.ver.outputs.publish == 'yes'
         env:
           GH_TOKEN: ${{ github.token }}
           VER: ${{ needs.ver.outputs.full }}
@@ -198,7 +196,7 @@ jobs:
           sh "$SHIPYARD_SCRIPTS/release-state-record.sh" --notes-file "$DIST/RELEASE_NOTES.md" --digest "$digest"
 
       - name: Sign the pkg and write the feed
-        if: needs.ver.outputs.release == 'yes'
+        if: needs.ver.outputs.publish == 'yes'
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
           GH_TOKEN: ${{ github.token }}
@@ -215,7 +213,7 @@ jobs:
 
       - name: Artifact conformance
         env:
-          REL: ${{ needs.ver.outputs.release }}
+          REL: ${{ needs.ver.outputs.publish }}
           VER: ${{ needs.ver.outputs.full }}
         run: |
           set -eu
@@ -230,7 +228,7 @@ jobs:
             | sh "$SHIPYARD_SCRIPTS/check-artifact-conformance.sh"
 
       - name: Assert the feed upgrades installed clients
-        if: needs.ver.outputs.release == 'yes'
+        if: needs.ver.outputs.publish == 'yes'
         env:
           VER: ${{ needs.ver.outputs.full }}
         run: sh "$SHIPYARD_SCRIPTS/assert_appcast_upgradeable.sh" --appcast "$DIST/ca-certs.xml" --version "$VER"
@@ -300,7 +298,7 @@ jobs:
   #       nothing. The step checks the runner's hardware, since a label has landed on the wrong
   #       one before. Drop the Intel leg when GitHub retires macos-26-intel.
   on-macos:
-    needs: [build]
+    needs: [ver, build]
     name: on-macos (${{ matrix.runner }})
     strategy:
       fail-fast: false
@@ -310,6 +308,7 @@ jobs:
             arm64: '1'
           - runner: macos-26-intel
             arm64: '0'
+    if: needs.ver.outputs.publish == 'yes'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     permissions:
@@ -374,7 +373,7 @@ jobs:
 
   scan:
     needs: [ver, build]
-    if: always() && (needs.ver.outputs.publish == 'true')
+    if: always() && (needs.ver.outputs.publish == 'yes')
     permissions:
       actions: read
       contents: read
@@ -386,7 +385,7 @@ jobs:
 
   publish:
     needs: [ver, version-check, build, scan, on-mavericks, on-macos]
-    if: needs.ver.outputs.publish == 'true'
+    if: needs.ver.outputs.publish == 'yes'
     permissions:
       contents: write
     uses: Mavergreen/shipyard/.github/workflows/publish-release.yml@v1
