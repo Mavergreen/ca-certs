@@ -86,7 +86,8 @@ job publish | grep -E '^    needs:' | grep -q 'on-mavericks' || fail "publish mu
 scenario "an on-macos job runs acceptance-onbox.sh on Apple Silicon and on Intel, and publish waits for it"
 ONM2="$(job on-macos)"
 [ -n "$ONM2" ] || fail "release.yml needs an on-macos job: tests/acceptance-onbox.sh on the newest macOS runners, where the product promises to change no trust settings"
-printf '%s\n' "$ONM2" | grep -qE '^    needs: \[build\]$' || fail "on-macos must need [build], whose ca-certs-dist artifact it installs"
+printf '%s\n' "$ONM2" | grep -qE '^    needs: \[ver, build\]$' || fail "on-macos must need [ver, build]: build's ca-certs-dist artifact, and ver's publish decision"
+printf '%s\n' "$ONM2" | grep -qxF "    if: needs.ver.outputs.publish == 'yes'" || fail "on-macos runs only in a run that publishes: its if: must be needs.ver.outputs.publish == 'yes'"
 printf '%s\n' "$ONM2" | grep -qE '^ +fail-fast: false$' || fail "on-macos must set fail-fast: false, so one runner's failure does not hide the other's result"
 printf '%s\n' "$ONM2" | grep -qE '^ +runs-on: \$\{\{ matrix.runner \}\}$' || fail "on-macos must run on its matrix's runner"
 printf '%s\n' "$ONM2" | awk '/- runner: macos-26$/ { getline; print }' | grep -qE "arm64: '1'$" \
@@ -273,13 +274,13 @@ run_ver_step() {  # $1=out-file $2=LOCAL_RELEASE $3=RECONCILE $4=GH_TOKEN $5=rel
 rcA=0; run_ver_step "$SANDBOX/out-A" false true dummy-token "$MATCH_RELEASES" 0 || rcA=$?
 [ "$rcA" -eq 0 ] || fail "reconcile=true with a release already carrying the digest: the ver step must still succeed, exited $rcA:
 $(cat "$SANDBOX/out-A.log")"
-[ "$(out_field "$SANDBOX/out-A" publish)" = false ] \
+[ "$(out_field "$SANDBOX/out-A" publish)" = no ] \
   || fail "reconcile=true with a release already carrying the digest must NOT publish (got publish=$(out_field "$SANDBOX/out-A" publish)) -- this is the double-cut this gate exists to stop"
 
 rcB=0; run_ver_step "$SANDBOX/out-B" false true dummy-token "$NOMATCH_RELEASES" 0 || rcB=$?
 [ "$rcB" -eq 0 ] || fail "reconcile=true with no release carrying the digest: the ver step must succeed, exited $rcB:
 $(cat "$SANDBOX/out-B.log")"
-[ "$(out_field "$SANDBOX/out-B" publish)" = true ] \
+[ "$(out_field "$SANDBOX/out-B" publish)" = yes ] \
   || fail "reconcile=true with no release carrying the digest must publish (got publish=$(out_field "$SANDBOX/out-B" publish))"
 [ "$(out_field "$SANDBOX/out-B" full)" = "$EXPECT_FULL" ] \
   || fail "reconcile=true must still cut local mode (N+1): expected full=$EXPECT_FULL, got $(out_field "$SANDBOX/out-B" full)"
@@ -287,7 +288,7 @@ $(cat "$SANDBOX/out-B.log")"
 rcC=0; run_ver_step "$SANDBOX/out-C" true false dummy-token "$MATCH_RELEASES" 0 || rcC=$?
 [ "$rcC" -eq 0 ] || fail "a human local_release=true dispatch must succeed, exited $rcC:
 $(cat "$SANDBOX/out-C.log")"
-[ "$(out_field "$SANDBOX/out-C" publish)" = true ] \
+[ "$(out_field "$SANDBOX/out-C" publish)" = yes ] \
   || fail "a human local_release=true dispatch must stay ungated even when a release already carries the digest (got publish=$(out_field "$SANDBOX/out-C" publish))"
 
 rcD=0; run_ver_step "$SANDBOX/out-D" false true dummy-token "$NOMATCH_RELEASES" 1 || rcD=$?
