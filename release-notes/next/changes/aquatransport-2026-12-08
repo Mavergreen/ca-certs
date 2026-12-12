@@ -1,0 +1,1 @@
+Follows AquaTransport's latest root certificate update, which trusts Amazon Root CA 4 and no longer Amazon Root CA 3.
