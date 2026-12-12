@@ -302,4 +302,34 @@ printf '%s\n' "$code" | grep -q 'gh pr close' || fail "the propose job must clos
 printf '%s\n' "$code" | grep -q 'createdAt' && printf '%s\n' "$code" | grep -q '172800' \
   || fail "the propose job must fail when an open onecrl/update PR was created more than 2 days (172800 s) ago"
 
+scenario "every list the bot proposes carries its own release note"
+N="$R/build/onecrl-note.sh"
+note() { sh "$N" "$1" "$2"; }
+[ "$(note 9 4)" = "9 more intermediate certificates Mozilla has revoked are now blocked, and 4 that have expired or that Mozilla dropped are no longer blocked." ] \
+  || fail "onecrl-note.sh 9 4 said: $(note 9 4)"
+[ "$(note 1 0)" = "1 more intermediate certificate Mozilla has revoked is now blocked." ] || fail "onecrl-note.sh 1 0 said: $(note 1 0)"
+[ "$(note 0 1)" = "1 blocked intermediate certificate that has expired or that Mozilla dropped is no longer blocked." ] \
+  || fail "onecrl-note.sh 0 1 said: $(note 0 1)"
+[ "$(note 0 3)" = "3 blocked intermediate certificates that have expired or that Mozilla dropped are no longer blocked." ] \
+  || fail "onecrl-note.sh 0 3 said: $(note 0 3)"
+for bad in "" "1" "1 2 3" "x 1" "1 -2"; do
+  # shellcheck disable=SC2086 # spec: tests/onecrl.sh -- each $bad is a whole argument list
+  if sh "$N" $bad >/dev/null 2>&1; then fail "onecrl-note.sh accepted bad usage: '$bad'"; fi
+done
+if [ -n "${SHIPYARD_SCRIPTS:-}" ] && [ -f "$SHIPYARD_SCRIPTS/check-release-sentence.sh" ]; then
+  for p in "9 4" "1 1" "1 0" "0 1" "5 0" "0 3" "0 0" "12345 6789"; do
+    # shellcheck disable=SC2086 # spec: tests/onecrl.sh -- $p is the two counts
+    note $p > "$T/note"
+    sh "$SHIPYARD_SCRIPTS/check-release-sentence.sh" "$T/note" || fail "onecrl-note.sh $p wrote a note the release would refuse"
+  done
+fi
+printf '%s\n' "$generate" | grep -q '^ *sh build/onecrl-note\.sh "\$added" "\$removed" > "\$note"$' \
+  || fail "the generate job must write the change's note with build/onecrl-note.sh: propose runs no repo code"
+printf '%s\n' "$generate" | grep -q 'check-release-sentence\.sh" "\$note"' \
+  || fail "the generate job must check its note as the release will"
+printf '%s\n' "$generate" | grep -q '^ *release-notes/next/changes/onecrl-\*$' \
+  || fail "generate's artifact must carry the note to propose"
+printf '%s\n' "$code" | grep -q '^ *git add -- release-notes/next/changes$' \
+  || fail "the propose job must commit the note with the list"
+
 echo "onecrl: ok"
