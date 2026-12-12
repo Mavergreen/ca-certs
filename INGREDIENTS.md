@@ -73,6 +73,7 @@ those pages with its own spelling (`nss_3_130.html`, `nss_3_126_1.html`), so the
 ## Conformance deviations
 
 - unlinked:components/aquatransport/version:VERSION: the custom datasource identifies an observed, mirrored download rather than a GitHub release; upstream replaces one URL in place, and trust changes are reviewed under docs/TRUST-POLICY.md #12.
+- macos-runner:release.yml:on-macos: the product's promise on current macOS is that it installs the bundle and changes no system trust settings, and only the system trust store of a current macOS can show that (docs/TRUST-POLICY.md #10); the job runs only in a publishing run, on Apple Silicon and Intel. Exit: drop the Intel leg when GitHub retires macos-26-intel, and the job when ca-certs stops supporting current macOS.
 
 ## What other products can rely on
 
