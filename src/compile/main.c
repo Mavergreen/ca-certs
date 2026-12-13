@@ -15,6 +15,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 #include "contract.h"
+#include "der.h"
 #include "entries.h"
 #include "pem.h"
 #include "resolve.h"
@@ -168,8 +169,9 @@ static int ends_with(const char *name, const char *ext) {
 
 /* Every *.pem in DIR, each holding one or more certificates, into certs; with der, also every
  * *.der, each holding one certificate's bytes. A missing directory, an unreadable file or a
- * *.pem without certificates is an error. An empty directory is fine. */
-static int read_cert_dir(const char *flag, const char *dir, int der, spans *certs, strs *inputs) {
+ * *.pem without certificates is an error; with strict (ca-certs' distrust and blocked, which are
+ * hashed as they are), so is a *.der that is not a certificate. An empty directory is fine. */
+static int read_cert_dir(const char *flag, const char *dir, int der, int strict, spans *certs, strs *inputs) {
   DIR *d; struct dirent *de; strs names = { NULL, 0, 0 }; int i, rc = -1;
   if (!(d = opendir(dir))) {
     fprintf(stderr, "ca-certs-compile: %s %s: %s\n", flag, dir, strerror(errno));
@@ -195,7 +197,11 @@ static int read_cert_dir(const char *flag, const char *dir, int der, spans *cert
     }
     close(fd);
     t.p = text; t.n = len;
-    if (ends_with(names.v[i], ".der")) got = spans_cb(t, certs) ? -1 : 1;
+    if (ends_with(names.v[i], ".der")) {
+      span is, su, se;
+      if (strict && der_cert_fields(t, &is, &su, &se) != 0) got = 0;
+      else got = spans_cb(t, certs) ? -1 : 1;
+    }
     else got = pem_each_cert(t, spans_cb, certs);
     free(text);
     if (got <= 0) {
@@ -228,7 +234,7 @@ static int read_plist(const char *flag, const char *file, const char *certflag, 
                       enum domain d, span *cands, int ncands, entries *es, strs *inputs) {
   spans dir = { NULL, 0, 0 }; span *all = NULL, x; uint8_t *text = NULL; size_t len; struct stat st;
   char err[512]; int fd, i, rc = -1;
-  if (read_cert_dir(certflag, certdir, 1, &dir, inputs)) return -1;
+  if (read_cert_dir(certflag, certdir, 1, 0, &dir, inputs)) return -1;
   if ((fd = open(file, O_RDONLY)) < 0 || fstat(fd, &st) != 0 || slurp_fd(fd, &text, &len) != 0) {
     fprintf(stderr, "ca-certs-compile: %s %s: %s\n", flag, file, strerror(errno));
     if (fd >= 0) close(fd);
@@ -616,8 +622,8 @@ int main(int argc, char **argv) {
   }
 
   if (read_bundle(o_bundle, &btext, &blen, &bok, &inputs)) goto out;
-  if (read_cert_dir("--distrust", o_distrust, 1, &ca, &inputs)) goto out;
-  if (read_cert_dir("--blocked", o_blocked, 1, &ca, &inputs)) goto out;
+  if (read_cert_dir("--distrust", o_distrust, 1, 1, &ca, &inputs)) goto out;
+  if (read_cert_dir("--blocked", o_blocked, 1, 1, &ca, &inputs)) goto out;
 
   /* The plists' candidates beyond their own directories (or, in production, Security.framework's):
    * the bundle (when good), then ca-certs' distrust and blocked certificates. Their entries follow

@@ -258,6 +258,20 @@ cmp -s "$O/system/current/deny" "$T/want-der-deny" || fail "deny_dirs_take_der: 
 grep -qF "$T/ddist/root2.der " "$O/system/current/inputs" || fail "deny_dirs_take_der: inputs lacks root2.der"
 echo "ok deny_dirs_take_der"
 
+scenario "deny_dir_junk_der_fails: a *.der in --distrust or --blocked that is not a certificate is the same hard error as a *.pem with none (final review I6): exit 1, one line naming it, nothing published"
+# spec: src/compile/main.c read_cert_dir
+for k in distrust blocked; do
+  O="$T/o12j-$k"; rm -rf "$T/jd" "$T/jb"; mkdir -p "$T/jd" "$T/jb"
+  printf 'not a certificate\n' > "$T/j$(echo $k | cut -c1)/junk.der"
+  rc=0; bounded "$T/stdout" "$T/err" --entries "$T/case/entries" --bundle "$T/bundle.pem" \
+    --distrust "$T/jd" --blocked "$T/jb" --out "$O" || rc=$?
+  [ "$rc" = 1 ] || fail "deny_dir_junk_der_fails: $k: exit $rc"
+  [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "junk.der: no readable certificate" "$T/err" \
+    || fail "deny_dir_junk_der_fails: $k: stderr: $(cat "$T/err")"
+  [ ! -e "$O/system/current" ] || fail "deny_dir_junk_der_fails: $k: published"
+done
+echo "ok deny_dir_junk_der_fails"
+
 scenario "the trust-settings plist path (--admin-plist/--user-plist)"
 # spec: src/compile/tsplist.c, src/compile/userplist.c -- the admin and user domains read from trust-settings plists
 tbs() {
