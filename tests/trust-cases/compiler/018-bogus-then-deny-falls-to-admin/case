@@ -1,4 +1,4 @@
-desc=A non-number Result makes the entry Invalid and stops the scan, so a later Deny in the same array is never reached and the admin's TrustRoot decides (kcu, not Go 1.17).
+desc=Seam row (--entries, resolution after validation): a non-number Result makes the entry Invalid and stops its scan, so the admin TrustRoot decides. The plist rule is row 099: the user domain is voided.
 uid=501
 entry=user certs/r1.der policy:ssl,result:bogus;policy:ssl,result:Deny
 entry=admin certs/r1.der policy:ssl,result:TrustRoot

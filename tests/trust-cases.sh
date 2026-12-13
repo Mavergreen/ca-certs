@@ -52,7 +52,7 @@ for x in "$C"/user-*.xml "$C"/admin-*.xml; do
   echo "$keys" | grep -qvE '^[0-9A-F]{40}$' && fail "$x has a trustList key that is not 40 uppercase hex"
   [ -n "$keys" ] || fail "$x has an empty trustList"
 done
-[ "$found" -eq 9 ] || fail "expected 9 user-*.xml and admin-*.xml plists, found $found"
+[ "$found" -eq 15 ] || fail "expected 15 user-*.xml and admin-*.xml plists, found $found"
 
 scenario "tc_get prints each value of a key, in order"
 mkdir -p "$T/g"; printf 'desc=d\n# expect-deny=commented\nexpect-deny=a b\nexpect-deny=c\n' > "$T/g/case"

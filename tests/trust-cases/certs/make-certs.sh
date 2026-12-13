@@ -113,6 +113,22 @@ write("user-r1-wrong-issuer-deny.xml", sha1(r1), r2_iss, r1_ser,
       [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 3}])
 write("user-r1-wrong-serial.xml", sha1(r1), r1_iss, b"\x01",
       [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 3}])
+write("admin-r1-string-setting.xml", sha1(r1), r1_iss, r1_ser, ["x"])
+write("admin-r1-string-then-deny.xml", sha1(r1), r1_iss, r1_ser,
+      ["x", {"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 3}])
+write("user-r1-string-then-deny.xml", sha1(r1), r1_iss, r1_ser,
+      ["x", {"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 3}])
+r2 = cert("r2"); _, r2_ser = issuer_serial(r2)
+with open(f"{d}/user-r2-deny-r1-malformed.xml", "wb") as f:
+    plistlib.dump({"trustList": {
+        sha1(r2): {"issuerName": r2_iss, "serialNumber": r2_ser, "modDate": WHEN,
+                   "trustSettings": [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 3}]},
+        sha1(r1): {"issuerName": r1_iss, "serialNumber": r1_ser, "modDate": WHEN, "trustSettings": ["x"]},
+    }, "trustVersion": 1}, f, fmt=plistlib.FMT_XML)
+write("admin-r1-real-result.xml", sha1(r1), r1_iss, r1_ser,
+      [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 3.5}])
+write("user-r1-string-result.xml", sha1(r1), r1_iss, r1_ser,
+      [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": "3"}])
 write("admin-r1-no-settings.xml", sha1(r1), r1_iss, r1_ser, None)
 i1 = cert("i1"); i1_iss, i1_ser = issuer_serial(i1)
 write("admin-i1-deny.xml", sha1(i1), i1_iss, i1_ser,

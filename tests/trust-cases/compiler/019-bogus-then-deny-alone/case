@@ -1,4 +1,4 @@
-desc=A non-number Result before a Deny, with no other domain's entry: neither anchored nor denied.
+desc=Seam row (--entries, resolution after validation): a non-number Result before a Deny, with no other domain entry: neither anchored nor denied.
 uid=501
 entry=user certs/r1.der policy:ssl,result:bogus;policy:ssl,result:Deny
 bundle=certs/r2.pem

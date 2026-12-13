@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>trustList</key>
+	<dict>
+		<key>242BCAD2A9FC19A66E3DA6BEF1B6D036C0BC6154</key>
+		<dict>
+			<key>issuerName</key>
+			<data>
+			MD0xHzAdBgNVBAoMFk1hdmVyZ3JlZW4gdHJ1c3QgY2FzZXMxGjAY
+			BgNVBAMMEVRydXN0IGNhc2Ugcm9vdCAy
+			</data>
+			<key>modDate</key>
+			<date>2026-12-13T00:00:00Z</date>
+			<key>serialNumber</key>
+			<data>
+			d7jrbjJr5psxLlyB6NQ00jwZZu0=
+			</data>
+			<key>trustSettings</key>
+			<array>
+				<dict>
+					<key>kSecTrustSettingsPolicy</key>
+					<data>
+					KoZIhvdjZAED
+					</data>
+					<key>kSecTrustSettingsResult</key>
+					<integer>3</integer>
+				</dict>
+			</array>
+		</dict>
+		<key>D844B87568D0C329670C0A67FBC26082CB86BEE5</key>
+		<dict>
+			<key>issuerName</key>
+			<data>
+			MD0xHzAdBgNVBAoMFk1hdmVyZ3JlZW4gdHJ1c3QgY2FzZXMxGjAY
+			BgNVBAMMEVRydXN0IGNhc2Ugcm9vdCAx
+			</data>
+			<key>modDate</key>
+			<date>2026-12-13T00:00:00Z</date>
+			<key>serialNumber</key>
+			<data>
+			fxE1d3EG8H2i2yGvfH64pyt1rcg=
+			</data>
+			<key>trustSettings</key>
+			<array>
+				<string>x</string>
+			</array>
+		</dict>
+	</dict>
+	<key>trustVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>

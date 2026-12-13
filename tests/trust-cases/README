@@ -56,6 +56,14 @@ Inputs:
   uppercase SHA-1, each entry with issuerName, serialNumber and trustSettings. A candidate
   counts only if its SHA-1, issuer and serial all match the entry.
 
+A plist is validated as 10.9 validates it (Security-55471 validatePropList and
+validateTrustSettingsArray): one malformed record (a settings element that is not a dict,
+a Result, AllowedError or KeyUsage that is not a lossless SInt32, a missing modDate, and
+so on) voids that whole domain, which then contributes nothing; the compiler still
+publishes, with one stderr line naming the plist. entry= lines are a seam into resolution
+after validation, so a bogus result there is Invalid for that entry alone, with no stderr;
+rows whose desc starts "Seam row" pin that, and the plist rows state the family rule.
+
 The runner calls:
 
   COMPILER --entries FILE --bundle PATH --distrust DIR --blocked DIR --out DIR
