@@ -6,11 +6,13 @@ Every Mavergreen TLS product trusts exactly what ca-certs' trust compiler writes
     keychain-anchors.pem  union  bundle-anchors.pem,  minus anything in deny
 
 These two tables pin that rule, so OpenSSL, Go, Zig, Rust and the JVM agree exactly.
+The ca-certs pkg installs this whole directory, unchanged, at
+/usr/local/mavergreen/ca-certs/share/ca-certs/trust-cases/.
 
   compiler/   given these keychain trust settings and this bundle, the compiler writes exactly
               these outputs. Run by tests/trust-cases/run-compiler-table.sh COMPILER.
   consumer/   given these outputs and this chain, every product gives this verdict.
-              The ca-certs release ships this table; products run it from their own tests.
+              Products run it from their own tests, from the installed copy or a checkout.
   certs/      the certificates both tables use; certs/SUMS lists each one's sha256, sha1 and
               issuer. certs/make-certs.sh regenerates them (and changes every digest).
 
