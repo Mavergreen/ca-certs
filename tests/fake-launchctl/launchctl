@@ -5,7 +5,8 @@
 #          the lines of anything else a test points at it (a fake compiler's calls), so order shows;
 #          `loaded` holds one label per loaded job. load [-w] PATH loads the job named PATH's file
 #          name less .plist; unload [-w] PATH unloads it, exiting 1 when it was not loaded, as the
-#          real one complains; list LABEL exits 0 exactly when LABEL is loaded; stop LABEL succeeds.
+#          real one complains; bootout system/LABEL unloads LABEL, exiting 1 when it was not loaded;
+#          list LABEL exits 0 exactly when LABEL is loaded; stop LABEL succeeds.
 #          FAKE_LAUNCHCTL_FAIL=SUBCMD    that subcommand exits 1 and changes nothing
 set -eu
 S="${FAKE_LAUNCHCTL_STATE:?}"
@@ -24,6 +25,11 @@ case "$cmd" in
       grep -qx "$l" "$S/loaded" || { echo "fake launchctl: $l is not loaded" >&2; exit 1; }
       grep -vx "$l" "$S/loaded" > "$S/loaded.t" || :; mv "$S/loaded.t" "$S/loaded"
     fi ;;
+  bootout)
+    case "$1" in system/*) ;; *) echo "fake launchctl: unsupported bootout domain $1" >&2; exit 2 ;; esac
+    l="${1#system/}"
+    grep -qx "$l" "$S/loaded" || { echo "fake launchctl: $l is not loaded" >&2; exit 1; }
+    grep -vx "$l" "$S/loaded" > "$S/loaded.t" || :; mv "$S/loaded.t" "$S/loaded" ;;
   list) grep -qx "$1" "$S/loaded" ;;
   stop) : ;;
   *) echo "fake launchctl: unsupported $cmd" >&2; exit 2 ;;

@@ -7,7 +7,8 @@
 #          build/build-compiler.sh first: ships its compiler, and runs its compile-host once over the
 #          staged bundle and deny lists to ship var/trust/system/build-0, the bootstrap output. Its
 #          inputs file names them as installed, stamped with the payload's SOURCE_DATE_EPOCH. Ships
-#          tests/trust-cases/, whole and unchanged, as share/ca-certs/trust-cases/.
+#          tests/trust-cases/, whole and unchanged, as share/ca-certs/trust-cases/. Its preinstall stops
+#          the compile daemon (build/preinstall-hook.sh); its postinstall applies and loads it again.
 # spec: tests/package-pkg.sh
 set -eu
 . "$(cd "$(dirname "$0")" && pwd)/lib.sh"
@@ -74,7 +75,8 @@ chmod 644 "$ST/Library/LaunchDaemons/dev.mavergreen.ca-certs.compile.plist"
 sh "$SHIPYARD/stage_product.sh" --stage "$ST" --product ca-certs \
   --name "CA Certificates for Mavericks" --version "$V" --scripts-out "$SCR" \
   --slim-host libexec/ca-certs-compile \
-  --updater-app "$APP" --postinstall-hook "$MAVERICKS_ROOT/build/postinstall-hook.sh"
+  --updater-app "$APP" --preinstall-hook "$MAVERICKS_ROOT/build/preinstall-hook.sh" \
+  --postinstall-hook "$MAVERICKS_ROOT/build/postinstall-hook.sh"
 id="$(sh "$SHIPYARD/product-name.sh" identifier ca-certs)" || build_die "ca-certs is not in shipyard's registry"
 comp="$(sh "$SHIPYARD/build_component_pkg.sh" --root "$ST" --identifier "$id" --version "$V" \
   --install-location / --scripts "$SCR" --out "$CA_BUILD/ca-certs-component.pkg")"

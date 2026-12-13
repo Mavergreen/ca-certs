@@ -26,6 +26,10 @@ h="$tree/libexec/mavergreen/pre-uninstall"
 [ -x "$tree/libexec/ca-certs-apply" ] || fail "the applier is missing or not executable"
 [ -f "$tree/mavergreen.plist" ] || fail "no manifest"
 grep -q 'ca-certs-apply' "$post" || fail "the postinstall does not run the applier"
+pre="$(find "$T/x" -type f -path '*/Scripts/preinstall' | head -n 1)"
+[ -n "$pre" ] || fail "no preinstall in the pkg"
+grep -qF 'bootout "system/$_ca_job"' "$pre" \
+  || fail "the preinstall must run build/preinstall-hook.sh: a loaded compile daemon fires while the payload replaces its program"
 n="$(grep -c 'BEGIN CERTIFICATE' "$tree/etc/openssl/certs/ca-certificates.crt")"
 [ "$(ls "$tree/share/ca-certs/trusted" | grep -c '\.pem$')" = "$n" ] || fail "per-root files and the bundle disagree"
 cmp -s "$tree/share/ca-certs/aquatransport-roots.txt" "$R/aquatransport-roots.txt" \

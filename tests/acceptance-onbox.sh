@@ -9,6 +9,8 @@
 #          admin trust settings and System keychain must never change. Everywhere: the bundle at
 #          its contract path is the shipped one less exactly the roots this Mac's admin trust
 #          settings deny for TLS, the updater runs natively, and uninstall restores everything.
+#          From the install through the reinstall, launchd must log no failure to exec the compile
+#          daemon (the system log since the install: /var/log/system.log on 10.9, log show after).
 #          On failure it uninstalls whatever is installed, so the system is left as it was found.
 set -eu
 [ "${CA_CERTS_ONBOX:-}" = 1 ] || { echo "acceptance-onbox: set CA_CERTS_ONBOX=1 on a Mac whose trust settings it may change -- skipping"; exit 77; }
@@ -47,6 +49,22 @@ probe_cert() {  # HOST: fail only when curl cannot verify the certificate (exit 
   /usr/bin/curl --noproxy '*' -sS -o /dev/null -m 20 "https://$1/" 2>/dev/null || _rc=$?
   [ "$_rc" -ne 60 ] || fail "$1 fails certificate verification (curl exit 60)"
   [ "$_rc" -eq 0 ] || echo "note: $1 does not answer over TLS from here (curl exit $_rc)"
+}
+# platform: 10.9 has no log(1) (log show arrived in 10.12): its launchd writes to /var/log/system.log, root:admin
+#           0640, which newsyslog rotates
+log_mark() {  # where the system log stands now, for log_since
+  if [ -x /usr/bin/log ]; then date '+%Y-%m-%d %H:%M:%S'
+  else sudo wc -c /var/log/system.log | awk '{ print $1 }'; fi
+}
+log_since() {  # MARK: the system log's lines since MARK that name the compile daemon
+  if [ -x /usr/bin/log ]; then
+    /usr/bin/log show --style syslog --start "$1" --predicate 'eventMessage CONTAINS "dev.mavergreen.ca-certs.compile"'
+  else
+    _sz="$(sudo wc -c /var/log/system.log | awk '{ print $1 }')" || return 1
+    if [ "$_sz" -lt "$1" ]; then sudo cat /var/log/system.log; else sudo tail -c +"$(($1 + 1))" /var/log/system.log; fi \
+      > "$T/syslog.raw" || return 1
+    grep -F dev.mavergreen.ca-certs.compile "$T/syslog.raw" || :
+  fi
 }
 snap() {
   # platform: the dump omits admin entries whose certificate is in no keychain (every blocked one), so this reads the export, not dump-trust-settings
@@ -177,6 +195,7 @@ if [ -n "$PREV" ]; then
   timed "previous-release install" sudo installer -pkg "$PREV" -target /
   expect_installed "previous-release install" prev
 fi
+logmark="$(log_mark)" || fail "could not find where the system log stands before the install"
 timed "install" sudo installer -pkg "$PKG" -target /
 label=install; [ -z "$PREV" ] || label=upgrade
 expect_installed "$label" new
@@ -199,6 +218,11 @@ grep -v '^applied ' "$RECEIPT" | sort > "$T/receipt2.norm"
 diff "$T/receipt1.norm" "$T/receipt2.norm" \
   || fail "a reinstall changed the receipt beyond its applied timestamp (diff above)"
 expect_installed reinstall new
+# spec: build/preinstall-hook.sh -- the preinstall stops the daemon, so its WatchPaths never fire it while the payload replaces its program
+log_since "$logmark" > "$T/daemon.log" || fail "could not read the system log since the install"
+if grep -i 'failed to exec' "$T/daemon.log" > "$T/daemon.exec"; then
+  fail "launchd ran dev.mavergreen.ca-certs.compile while an install was replacing it; the preinstall must stop it first: $(cat "$T/daemon.exec")"
+fi
 
 timed "uninstall" sudo /usr/local/bin/mavergreen uninstall ca-certs
 snap "$T/after"
