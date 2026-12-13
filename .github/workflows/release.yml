@@ -336,7 +336,7 @@ jobs:
             status=0
             sudo env CA_CERTS_ONBOX=1 CA_CERTS_COMPILE="$PWD/onbox/ca-certs-compile" \
               CA_CERTS_ONBOX_USER_DUMP="$PWD/onbox/onbox_user_dump" CA_CERTS_ONBOX_USER="$(id -un)" \
-              sh tests/compile-onbox.sh || status=$?
+              CA_CERTS_ONBOX_AUTHDB=1 sh tests/compile-onbox.sh || status=$?
             [ "$status" -eq 0 ] || { echo "compile-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
 
   # spec: tests/acceptance-onbox.sh, docs/TRUST-POLICY.md #10 -- the same acceptance on the newest

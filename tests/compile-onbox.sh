@@ -1,6 +1,9 @@
 #!/bin/sh
 # platform: macOS-only -- reads this Mac's trust settings; run as root on the 10.9 VM and the booked macOS runners
 # spec: src/compile/macos_sec.c, src/compile/userplist.c, src/compile/resolve.c, src/compile/write.c -- production mode held against Security.framework on a real Mac
+# platform: 10.9's ocspd writes a user-domain trust setting only once authd grants com.apple.trust-settings.user, whose
+#           default rule (/System/Library/Security/authorization.plist) is entitled-session-owner-or-authenticate-session-owner:
+#           over ssh, with no GUI session, it is denied ("no user interaction was possible")
 #   usage: CA_CERTS_ONBOX=1 compile-onbox.sh
 #          Builds ca-certs-compile with the host cc (or uses $CA_CERTS_COMPILE) and runs its production
 #          mode against this Mac's trust settings, with a temporary tree standing in for the installed
@@ -8,6 +11,12 @@
 #          a Deny and a TrustRoot in the test user's (CA_CERTS_ONBOX_USER, else SUDO_USER) user domain.
 #          Before 11 it also builds tests/compile/onbox_user_dump.c with the host cc, or copies
 #          $CA_CERTS_ONBOX_USER_DUMP, one built elsewhere for a Mac with no cc (the 10.9 VM).
+#          CA_CERTS_ONBOX_AUTHDB=1, for a disposable machine only (the 10.9 VM, which sets it): on 10.9,
+#          saves the authorization right com.apple.trust-settings.user with `security authorizationdb
+#          read`, sets it to allow so the user-domain settings can be added and removed without a GUI
+#          session, and writes the saved definition back on exit, however the test ends. It fails if
+#          the right then reads back other than it was saved (created, modified and version aside, the
+#          bookkeeping authd itself rewrites). Unset, the right is never touched.
 set -eu
 [ "${CA_CERTS_ONBOX:-}" = 1 ] || { echo "SKIP compile-onbox: set CA_CERTS_ONBOX=1 on a Mac whose trust settings it may change"; exit 77; }
 R="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,9 +25,20 @@ R="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d "${TMPDIR:-/tmp}/caonbox-compile.XXXXXX")"
 added=no
 user_added=""   # the user-domain test certificates added for $TU, as "PEM SHA1" lines
+AUTH_RIGHT=com.apple.trust-settings.user
+authdb_granted=no
+authdb_norm() {  # $1=a saved `authorizationdb read`: its XML, less authd's own bookkeeping keys
+  cp "$1" "$1.norm"
+  for k in created modified version; do /usr/libexec/PlistBuddy -c "Delete :$k" "$1.norm" >/dev/null 2>&1 || :; done
+  plutil -convert xml1 -o - "$1.norm"
+}
+authdb_diag() {  # the right's current definition, for a failure message
+  printf ' -- authorization right %s now reads: %s' "$AUTH_RIGHT" "$(security authorizationdb read "$AUTH_RIGHT" 2>&1 | tr '\n' ' ')"
+}
 # platform: a user-domain trust change can wait for an authorization nobody can give (the Task 0 spike hung so); bounded SECONDS CMD... kills CMD after SECONDS, so the test fails instead
 bounded() { s="$1"; shift; perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$s" "$@"; }
 cleanup() {
+  st=$?
   if [ "$added" = yes ]; then
     security remove-trusted-cert -d "$T/test.pem" || echo "compile-onbox: could not remove the test root's admin deny" >&2
     security delete-certificate -Z "$TESTSHA1" /Library/Keychains/System.keychain >/dev/null 2>&1 || :
@@ -31,9 +51,23 @@ cleanup() {
       bounded 60 sudo -H -u "$TU" security delete-certificate -Z "$sha" >/dev/null 2>&1 || :
     done
   fi
+  if [ "$authdb_granted" = yes ]; then
+    if ! security authorizationdb write "$AUTH_RIGHT" < "$T/authdb-before.plist"; then
+      printf 'FAIL: compile-onbox: could not restore the authorization right %s; its saved definition was:\n%s\n' "$AUTH_RIGHT" "$(cat "$T/authdb-before.plist")" >&2
+      st=1
+    elif ! security authorizationdb read "$AUTH_RIGHT" > "$T/authdb-after.plist" 2>/dev/null \
+      || ! authdb_norm "$T/authdb-before.plist" > "$T/authdb-before.xml" \
+      || ! authdb_norm "$T/authdb-after.plist" > "$T/authdb-after.xml" \
+      || ! diff "$T/authdb-before.xml" "$T/authdb-after.xml" >&2; then
+      printf 'FAIL: compile-onbox: the authorization right %s does not read back as it was saved before the run (diff above, if any); saved:\n%s\n' "$AUTH_RIGHT" "$(cat "$T/authdb-before.plist")" >&2
+      st=1
+    fi
+  fi
   rm -rf "$T"
+  exit "$st"
 }
 trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 B="${CA_CERTS_COMPILE:-}"
 if [ -z "$B" ]; then
@@ -128,6 +162,13 @@ else
   want=""
   case "$(sw_vers -productVersion)" in
   10.9|10.9.*)
+    if [ "${CA_CERTS_ONBOX_AUTHDB:-}" = 1 ]; then
+      security authorizationdb read "$AUTH_RIGHT" > "$T/authdb-before.plist" 2>/dev/null && [ -s "$T/authdb-before.plist" ] \
+        || fail "user_matches_security: could not save the authorization right $AUTH_RIGHT before changing it$(authdb_diag)"
+      authdb_granted=yes
+      security authorizationdb write "$AUTH_RIGHT" allow \
+        || fail "user_matches_security: could not set the authorization right $AUTH_RIGHT to allow$(authdb_diag)"
+    fi
     # spec: tests/compile-onbox.sh user_matches_security -- two known settings, so the comparison can't pass on nothing: a Deny (SSL) on one test root and a TrustRoot on another, both self-signed, in $TU's user domain. cleanup removes them.
     for kind in deny trust; do
       openssl req -x509 -newkey rsa:2048 -nodes -keyout "$T/u-$kind.key" -out "$T/u-$kind.pem" -days 2 \
@@ -138,11 +179,11 @@ else
 $T/u-$kind.pem $h"
       if [ "$kind" = deny ]; then
         bounded 60 sudo -H -u "$TU" security add-trusted-cert -r deny -p ssl "$T/u-$kind.pem" \
-          || fail "user_matches_security: could not add $TU's user-domain Deny"
+          || fail "user_matches_security: could not add $TU's user-domain Deny (CA_CERTS_ONBOX_AUTHDB=${CA_CERTS_ONBOX_AUTHDB:-unset})$(authdb_diag)"
         want="$want $(echo "$h" | tr 'A-F' 'a-f'):3"
       else
         bounded 60 sudo -H -u "$TU" security add-trusted-cert -r trustRoot "$T/u-$kind.pem" \
-          || fail "user_matches_security: could not add $TU's user-domain TrustRoot"
+          || fail "user_matches_security: could not add $TU's user-domain TrustRoot (CA_CERTS_ONBOX_AUTHDB=${CA_CERTS_ONBOX_AUTHDB:-unset})$(authdb_diag)"
         want="$want $(echo "$h" | tr 'A-F' 'a-f'):1"
       fi
     done

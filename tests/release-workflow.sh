@@ -169,7 +169,7 @@ FAKESUDO
 chmod +x "$ONB/bin/sudo"
 [ "$(PATH="$ONB/bin:$PATH" command -v sudo)" = "$ONB/bin/sudo" ] || fail "the fake sudo must come first on PATH"
 compile_stub() {  # $1=dir; $2=exit status: a tests/compile-onbox.sh that records its environment in $1/compile-args and its turn in $1/order
-  printf '#!/bin/sh\necho compile >> "%s/order"\nprintf "%%s|%%s|%%s|%%s|%%s|%%s\\n" "${FAKE_SUDO:-}" "${CA_CERTS_ONBOX:-}" "${CA_CERTS_COMPILE:-}" "${CA_CERTS_ONBOX_USER_DUMP:-}" "${CA_CERTS_ONBOX_USER:-}" "$*" > "%s/compile-args"\nexit %s\n' \
+  printf '#!/bin/sh\necho compile >> "%s/order"\nprintf "%%s|%%s|%%s|%%s|%%s|%%s|%%s\\n" "${FAKE_SUDO:-}" "${CA_CERTS_ONBOX:-}" "${CA_CERTS_COMPILE:-}" "${CA_CERTS_ONBOX_USER_DUMP:-}" "${CA_CERTS_ONBOX_USER:-}" "${CA_CERTS_ONBOX_AUTHDB:-}" "$*" > "%s/compile-args"\nexit %s\n' \
     "$1" "$1" "$2" > "$1/tests/compile-onbox.sh"
 }
 acceptance() {  # $1=step script; $2=stub exit status; $3=1 to stage a previous pkg; $4=hw.optional.arm64 ('' = no such oid); $5=WANT_ARM64; $6=compile-onbox stub exit status (default 0)
@@ -201,9 +201,9 @@ rc=0; acceptance "$ONB/guest.sh" 0 0 1 1 || rc=$?
 [ "$rc" -eq 0 ] || fail "guest: with both tests passing, the step must pass, exited $rc: $(cat "$ONB/g/log")"
 [ "$(cat "$ONB/g/order")" = "$(printf 'acceptance\ncompile')" ] || fail "guest: compile-onbox.sh must run once, after acceptance-onbox.sh, got: $(cat "$ONB/g/order")"
 g="$(cd "$ONB/g" && pwd)"
-want="1|1|$g/onbox/ca-certs-compile|$g/onbox/onbox_user_dump|$(id -un)|"
+want="1|1|$g/onbox/ca-certs-compile|$g/onbox/onbox_user_dump|$(id -un)|1|"
 [ "$(cat "$ONB/g/compile-args")" = "$want" ] \
-  || fail "guest: want compile-onbox.sh under sudo with CA_CERTS_ONBOX=1, the shipped compiler, the cross-built helper and the ssh user: want $want, got $(cat "$ONB/g/compile-args")"
+  || fail "guest: want compile-onbox.sh under sudo with CA_CERTS_ONBOX=1, the shipped compiler, the cross-built helper, the ssh user and CA_CERTS_ONBOX_AUTHDB=1 (the disposable VM alone may open com.apple.trust-settings.user, which no ssh session can otherwise be granted): want $want, got $(cat "$ONB/g/compile-args")"
 rc=0; acceptance "$ONB/guest.sh" 0 0 1 1 77 || rc=$?
 [ "$rc" -ne 0 ] || fail "guest: compile-onbox.sh exiting 77 (a skip) must fail the step"
 rc=0; acceptance "$ONB/guest.sh" 0 0 1 1 1 || rc=$?
@@ -243,9 +243,9 @@ onbox_macos() {  # $1=SLICE; $2=compile-onbox stub exit status
 for slice in x86_64 arm64; do
   rc=0; onbox_macos "$slice" 0 || rc=$?
   [ "$rc" -eq 0 ] || fail "macOS $slice: with compile-onbox.sh passing, the step must pass, exited $rc: $(cat "$ONB/m/log")"
-  want="1|1|$ONB/m/rt/ca-certs-compile-$slice||$(id -un)|"
+  want="1|1|$ONB/m/rt/ca-certs-compile-$slice||$(id -un)||"
   [ "$(cat "$ONB/m/compile-args")" = "$want" ] \
-    || fail "macOS $slice: want compile-onbox.sh under sudo with CA_CERTS_ONBOX=1 on the thinned shipped compiler: want $want, got $(cat "$ONB/m/compile-args")"
+    || fail "macOS $slice: want compile-onbox.sh under sudo with CA_CERTS_ONBOX=1 on the thinned shipped compiler, and never CA_CERTS_ONBOX_AUTHDB: a hosted runner is not the disposable VM: want $want, got $(cat "$ONB/m/compile-args")"
   [ "$(cat "$ONB/m/rt/ca-certs-compile-$slice")" = "thin $slice of universal" ] \
     || fail "macOS $slice: CA_CERTS_COMPILE must be the pkg's compiler thinned to $slice, got: $(cat "$ONB/m/rt/ca-certs-compile-$slice")"
 done
