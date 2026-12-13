@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include "contract.h"
 #include "entries.h"
 #include "pem.h"
 #include "resolve.h"
@@ -31,8 +32,9 @@ static const char usage_text[] =
   "       ca-certs-compile [--entries FILE] [--admin-plist FILE --admin-certs DIR]\n"
   "                        [--user-plist FILE --user-certs DIR --uid N]\n"
   "                        --bundle PATH --distrust DIR --blocked DIR --out DIR [--uid N]\n"
-  "                        [--inputs-prefix /FROM=/TO]\n"
-  "       (portable mode needs at least one of --entries, --admin-plist and --user-plist)\n";
+  "                        [--inputs-prefix /FROM=/TO] [--contract-tree TREE]\n"
+  "       (portable mode needs at least one of --entries, --admin-plist and --user-plist;\n"
+  "        --contract-tree, for tests, publishes TREE's contract bundle as production does)\n";
 
 static int usage(const char *why, const char *arg) {
   fprintf(stderr, "ca-certs-compile: %s%s\n%s", why, arg ? arg : "", usage_text);
@@ -494,13 +496,13 @@ int main(int argc, char **argv) {
   /* Options, each taking one value. Add a flag by adding a row. */
   const char *o_entries = NULL, *o_bundle = NULL, *o_distrust = NULL, *o_blocked = NULL,
              *o_out = NULL, *o_uid = NULL, *o_aplist = NULL, *o_acerts = NULL, *o_uplist = NULL,
-             *o_ucerts = NULL, *o_iprefix = NULL;
+             *o_ucerts = NULL, *o_iprefix = NULL, *o_ctree = NULL;
   struct { const char *name; const char **val; } opts[] = {
     { "--entries", &o_entries }, { "--bundle", &o_bundle }, { "--distrust", &o_distrust },
     { "--blocked", &o_blocked }, { "--out", &o_out }, { "--uid", &o_uid },
     { "--admin-plist", &o_aplist }, { "--admin-certs", &o_acerts },
     { "--user-plist", &o_uplist }, { "--user-certs", &o_ucerts },
-    { "--inputs-prefix", &o_iprefix },
+    { "--inputs-prefix", &o_iprefix }, { "--contract-tree", &o_ctree },
   };
   const int nopts = (int)(sizeof opts / sizeof opts[0]);
   entries ents; resolved r; spans ca = { NULL, 0, 0 }, bcerts = { NULL, 0, 0 }; strs inputs = { NULL, 0, 0 };
@@ -508,6 +510,8 @@ int main(int argc, char **argv) {
   uint8_t *btext = NULL; size_t blen = 0; int bok = 0, i, k, rc = 1, wrc = 0;
   char err[512], *casedir = NULL, *slash, sub[64], *itext = NULL;
   long uid = -1; span bt; int production = 0;
+  /* the tree whose contract bundle and receipt follow the system build, or NULL */
+  const char *contract_tree = NULL;
 #ifdef __APPLE__
   char *p_bundle = NULL, *p_distrust = NULL, *p_blocked = NULL, *p_out = NULL;
   const char *tsdir = NULL; spans sc = { NULL, 0, 0 };
@@ -536,6 +540,7 @@ int main(int argc, char **argv) {
     if (o_distrust) return usage("production mode takes no ", "--distrust");
     if (o_blocked) return usage("production mode takes no ", "--blocked");
     if (o_iprefix) return usage("production mode takes no ", "--inputs-prefix");
+    if (o_ctree) return usage("production mode takes no ", "--contract-tree");
     production = 1;
 #else
     return usage("production mode (no --entries, --admin-plist or --user-plist) is not available in this build", NULL);
@@ -545,6 +550,7 @@ int main(int argc, char **argv) {
     if (!o_distrust) return usage("portable mode needs ", "--distrust");
     if (!o_blocked) return usage("portable mode needs ", "--blocked");
     if (!o_out) return usage("portable mode needs ", "--out");
+    contract_tree = o_ctree;
   }
 
   memset(&ents, 0, sizeof ents);
@@ -559,7 +565,8 @@ int main(int argc, char **argv) {
         || !(p_blocked = joinpath(tree, "share/ca-certs/blocked"))
         || !(p_out = joinpath(tree, "var/trust"))) goto oom;
     o_bundle = p_bundle; o_distrust = p_distrust; o_blocked = p_blocked;
-    if (!o_out) o_out = p_out;
+    /* Only production's own output is the system's: with --out it is somewhere else's. */
+    if (!o_out) { o_out = p_out; contract_tree = tree; }
     /* CA_CERTS_TRUST_SETTINGS_DIR (a test hook) stands in for the Trust Settings directory. */
     tsdir = getenv("CA_CERTS_TRUST_SETTINGS_DIR");
     if (!tsdir || !*tsdir) tsdir = "/Library/Security/Trust Settings";
@@ -616,6 +623,8 @@ int main(int argc, char **argv) {
     if (uid >= 0) snprintf(sub, sizeof sub, "uid/%ld", uid);
     else strcpy(sub, "system");
     wrc = write_build(o_out, sub, &r, itext);
+    /* The contract bundle follows every system build (the design's "The contract bundle"). */
+    if (wrc == 0 && uid < 0 && contract_tree && publish_contract(o_out, contract_tree, bt)) wrc = -1;
   }
 #ifdef __APPLE__
   if (production) {

@@ -22,4 +22,8 @@ int remove_uid(const char *outroot, int uid);
  * (returns 0), anything else keeps it and returns -1 (errno as still_gone left it). A writer of
  * uid/<uid> holds the same lock, so the answer can't go stale before the removal. */
 int remove_uid_if(const char *outroot, int uid, int (*still_gone)(long uid, void *ctx), void *ctx);
+
+/* The lock write_build and remove_uid take: OUTROOT/.lock, opened and exclusively flocked, for
+ * work that must see current stand still (contract.c). The fd, to close when done; -1 with a message. */
+int write_lock(const char *outroot);
 #endif

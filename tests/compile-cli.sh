@@ -438,6 +438,89 @@ complete "$O/uid/501/current"
 [ "$(target "$O/uid/501/current")" = build-1 ] || fail "compile_and_remove_uid_race: current -> $(target "$O/uid/501/current")"
 echo "ok compile_and_remove_uid_race"
 
+# spec: src/compile/contract.c -- the contract bundle and the receipt's bundle-omitted lines follow every system
+#       build. Portable mode touches them only when asked with --contract-tree TREE, a test-only flag standing
+#       in for production's installed tree: TREE/etc/openssl/certs/ca-certificates.crt, and the receipt at
+#       TREE/../var/ca-certs/receipt
+scenario "setup: root and root2 shipped in the bundle; the admin domain denies root2"
+mkdir -p "$T/kcase/certs"
+cp "$FX/root2.der" "$T/kcase/certs/"
+printf 'entry=admin certs/root2.der result:Deny\n' > "$T/kcase/entries"
+cat "$T/root.pem" "$T/bundle.pem" > "$T/both.pem"
+ROOT1="$(fp sha1 "$FX/root.der" | tr 'a-f' 'A-F')"; ROOT2="$(fp sha1 "$FX/root2.der" | tr 'a-f' 'A-F')"
+ctree() {  # a fresh installed-tree stand-in, its contract bundle holding "shipped", and a receipt
+  CT="$T/$1/usr/local/mavergreen/ca-certs"; CR="$T/$1/usr/local/mavergreen/var/ca-certs/receipt"
+  mkdir -p "$CT/etc/openssl/certs" "${CR%/*}"
+  printf 'shipped\n' > "$CT/etc/openssl/certs/ca-certificates.crt"
+  printf 'nss 3.130.0\nbundle-omitted %s\nkeychain yes\n' "$ROOT1" > "$CR"
+}
+kcompile() {
+  out="$1" bundle="$2"; shift 2
+  bounded "$T/stdout" "$T/err" --entries "$T/kcase/entries" --bundle "$bundle" \
+    --distrust "$T/distrust" --blocked "$T/blocked" --out "$out" "$@"
+}
+
+scenario "contract_tree_publishes_bundle_and_receipt: the contract bundle is system/current's bundle-anchors.pem, 0644, replaced whole; the receipt's bundle-omitted lines name exactly the shipped roots left out, its other lines kept in place"
+ctree k1; O="$T/k1/out"
+kcompile "$O" "$T/both.pem" --contract-tree "$CT" || fail "contract_tree_publishes_bundle_and_receipt: exit $?: $(cat "$T/err")"
+[ ! -s "$T/err" ] || fail "contract_tree_publishes_bundle_and_receipt: stderr: $(cat "$T/err")"
+cmp -s "$CT/etc/openssl/certs/ca-certificates.crt" "$O/system/current/bundle-anchors.pem" \
+  || fail "contract_tree_publishes_bundle_and_receipt: the contract bundle is not system/current/bundle-anchors.pem"
+cmp -s "$CT/etc/openssl/certs/ca-certificates.crt" "$T/root.pem" \
+  || fail "contract_tree_publishes_bundle_and_receipt: the contract bundle is not the shipped bundle less root2"
+[ "$(mode "$CT/etc/openssl/certs/ca-certificates.crt")" = -rw-r--r-- ] \
+  || fail "contract_tree_publishes_bundle_and_receipt: the contract bundle is $(mode "$CT/etc/openssl/certs/ca-certificates.crt")"
+printf 'nss 3.130.0\nkeychain yes\nbundle-omitted %s\n' "$ROOT2" > "$T/want-receipt"
+cmp -s "$CR" "$T/want-receipt" || fail "contract_tree_publishes_bundle_and_receipt: receipt: $(cat "$CR")"
+[ "$(cd "$CT/etc/openssl/certs" && echo *)" = ca-certificates.crt ] \
+  || fail "contract_tree_publishes_bundle_and_receipt: left behind: $(cd "$CT/etc/openssl/certs" && echo *)"
+[ "$(cd "${CR%/*}" && echo *)" = receipt ] || fail "contract_tree_publishes_bundle_and_receipt: left behind: $(cd "${CR%/*}" && echo *)"
+scenario "...and a second run, with nothing changed, leaves the receipt alone"
+ls -li "$CR" | awk '{ print $1 }' > "$T/inode-before"
+kcompile "$O" "$T/both.pem" --contract-tree "$CT" || fail "contract_tree_publishes_bundle_and_receipt: second run: $(cat "$T/err")"
+cmp -s "$CR" "$T/want-receipt" || fail "contract_tree_publishes_bundle_and_receipt: second run: receipt: $(cat "$CR")"
+ls -li "$CR" | awk '{ print $1 }' > "$T/inode-after"
+[ "$(cat "$T/inode-before")" = "$(cat "$T/inode-after")" ] || fail "contract_tree_publishes_bundle_and_receipt: an unchanged receipt was rewritten"
+echo "ok contract_tree_publishes_bundle_and_receipt"
+
+scenario "contract_tree_keeps_kept_lines_in_place: a bundle-omitted line that still holds stays where it is"
+ctree k2; O="$T/k2/out"
+printf 'nss 3.130.0\nbundle-omitted %s\nkeychain yes\n' "$ROOT2" > "$CR"
+cp "$CR" "$T/want-receipt"
+kcompile "$O" "$T/both.pem" --contract-tree "$CT" || fail "contract_tree_keeps_kept_lines_in_place: exit $?: $(cat "$T/err")"
+cmp -s "$CR" "$T/want-receipt" || fail "contract_tree_keeps_kept_lines_in_place: receipt: $(cat "$CR")"
+echo "ok contract_tree_keeps_kept_lines_in_place"
+
+scenario "contract_tree_creates_receipt: no receipt yet, roots left out: one is written; none left out: none is"
+ctree k3; O="$T/k3/out"
+rm "$CR"
+kcompile "$O" "$T/both.pem" --contract-tree "$CT" || fail "contract_tree_creates_receipt: exit $?: $(cat "$T/err")"
+[ "$(cat "$CR")" = "bundle-omitted $ROOT2" ] || fail "contract_tree_creates_receipt: receipt: $(cat "$CR")"
+[ "$(mode "$CR")" = -rw-r--r-- ] || fail "contract_tree_creates_receipt: the receipt is $(mode "$CR")"
+rm "$CR"
+kcompile "$O" "$T/root.pem" --contract-tree "$CT" || fail "contract_tree_creates_receipt: exit $?: $(cat "$T/err")"
+[ ! -e "$CR" ] || fail "contract_tree_creates_receipt: nothing was left out, yet a receipt was written: $(cat "$CR")"
+echo "ok contract_tree_creates_receipt"
+
+scenario "portable_never_touches_etc: without --contract-tree, or for a uid, the contract bundle and the receipt stay as they were"
+ctree k4; O="$T/k4/out"
+cp "$CT/etc/openssl/certs/ca-certificates.crt" "$T/k4-bundle"; cp "$CR" "$T/k4-receipt"
+kcompile "$O" "$T/both.pem" || fail "portable_never_touches_etc: exit $?: $(cat "$T/err")"
+kcompile "$O" "$T/both.pem" --uid 501 --contract-tree "$CT" || fail "portable_never_touches_etc: --uid: exit $?: $(cat "$T/err")"
+cmp -s "$CT/etc/openssl/certs/ca-certificates.crt" "$T/k4-bundle" || fail "portable_never_touches_etc: the contract bundle changed"
+cmp -s "$CR" "$T/k4-receipt" || fail "portable_never_touches_etc: the receipt changed: $(cat "$CR")"
+echo "ok portable_never_touches_etc"
+
+scenario "contract_kept_without_bundle_anchors: a system build with no bundle anchors (a bad shipped bundle, or every root denied) never empties the contract bundle; the bad bundle's one stderr line is all"
+ctree k5; O="$T/k5/out"
+cp "$CT/etc/openssl/certs/ca-certificates.crt" "$T/k5-bundle"; cp "$CR" "$T/k5-receipt"
+kcompile "$O" "$T/empty.pem" --contract-tree "$CT" || fail "contract_kept_without_bundle_anchors: exit $?: $(cat "$T/err")"
+[ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] || fail "contract_kept_without_bundle_anchors: stderr: $(cat "$T/err")"
+kcompile "$O" "$T/bundle.pem" --contract-tree "$CT" || fail "contract_kept_without_bundle_anchors: every root denied: exit $?: $(cat "$T/err")"
+cmp -s "$CT/etc/openssl/certs/ca-certificates.crt" "$T/k5-bundle" || fail "contract_kept_without_bundle_anchors: the contract bundle changed"
+cmp -s "$CR" "$T/k5-receipt" || fail "contract_kept_without_bundle_anchors: the receipt changed: $(cat "$CR")"
+echo "ok contract_kept_without_bundle_anchors"
+
 scenario "production mode's user domain (Darwin): the Trust Settings directory is a test hook, CA_CERTS_TRUST_SETTINGS_DIR, beside CA_CERTS_TREE; this user's own GeneratedUID names the plist"
 # platform: macOS-only -- reads this Mac's trust settings (system, admin) and this user's keychains
 if [ "$darwin" = yes ]; then
@@ -548,4 +631,21 @@ if [ "$darwin" = yes ]; then
     rm -f "$TS"/*
     echo "ok production_unreadable_plist_skipped"
   fi
+
+  scenario "production_publishes_contract: production with its own output (no --out) replaces the tree's contract bundle with system/current's bundle-anchors.pem; with --out, or with --uid, it leaves it alone"
+  mkdir -p "$PT/etc/openssl/certs" "$PT/var"
+  printf 'shipped\n' > "$PT/etc/openssl/certs/ca-certificates.crt"
+  rc=0; prod "$T/w5" || rc=$?
+  [ "$rc" = 0 ] || fail "production_publishes_contract: --out: exit $rc: $(cat "$T/err")"
+  rc=0; ( CA_CERTS_TREE="$PT" CA_CERTS_TRUST_SETTINGS_DIR="$TS"; export CA_CERTS_TREE CA_CERTS_TRUST_SETTINGS_DIR
+    bounded "$T/stdout" "$T/err" --uid "$me" ) || rc=$?
+  [ "$rc" = 0 ] || fail "production_publishes_contract: --uid: exit $rc: $(cat "$T/err")"
+  [ "$(cat "$PT/etc/openssl/certs/ca-certificates.crt")" = shipped ] || fail "production_publishes_contract: --out or --uid replaced the contract bundle"
+  rc=0; ( CA_CERTS_TREE="$PT" CA_CERTS_TRUST_SETTINGS_DIR="$TS"; export CA_CERTS_TREE CA_CERTS_TRUST_SETTINGS_DIR
+    bounded "$T/stdout" "$T/err" ) || rc=$?
+  [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "production_publishes_contract: exit $rc: $(cat "$T/err")"
+  complete "$PT/var/trust/system/current"
+  cmp -s "$PT/etc/openssl/certs/ca-certificates.crt" "$PT/var/trust/system/current/bundle-anchors.pem" \
+    || fail "production_publishes_contract: the contract bundle is not system/current/bundle-anchors.pem"
+  echo "ok production_publishes_contract"
 fi

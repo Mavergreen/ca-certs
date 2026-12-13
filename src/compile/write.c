@@ -265,6 +265,10 @@ out:
   return rc;
 }
 
+int write_lock(const char *outroot) {
+  return take_lock(outroot);
+}
+
 int remove_uid(const char *outroot, int uid) {
   return remove_uid_if(outroot, uid, NULL, NULL);
 }
