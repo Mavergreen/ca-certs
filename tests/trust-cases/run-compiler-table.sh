@@ -19,7 +19,6 @@ OPENSSL="$(tc_openssl)"
 W0="$(mktemp -d "${TMPDIR:-/tmp}/run-compiler-table.XXXXXX")"
 trap 'chmod -R u+rwx "$W0" 2> /dev/null; rm -rf "$W0"' EXIT
 
-# sha256s PEMFILE -- the sorted, unique sha256 of every certificate in PEMFILE, space-separated, or "none"
 sha256s() {
   [ -s "$1" ] || { echo none; return; }
   rm -f "$W/set".*.pem
@@ -37,7 +36,6 @@ sha256s() {
 }
 sorted() { echo $1 | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/ $//'; }
 
-# invoke COMPILER [ARGS...] -- with this case's arguments (W, B, uid and plist set by the loop)
 invoke() {
   set -- "$@" --entries "$W/entries" --bundle "$B" --distrust "$W/distrust" --blocked "$W/blocked" --out "$W/out"
   if [ -n "$uid" ] && [ -n "$plist" ]; then "$@" --uid "$uid" --user-plist "$plist" --user-certs "$W/user-certs"

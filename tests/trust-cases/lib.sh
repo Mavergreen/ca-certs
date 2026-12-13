@@ -3,6 +3,14 @@
 #          tc_openssl   prints the path of an OpenSSL 3 CLI: $OPENSSL, else `openssl` on PATH when it says
 #                       "OpenSSL 3", else /usr/local/mavergreen/openssl35/bin/openssl; none, a message
 #                       naming all three on stderr and status 1
+#          tc_get CASEFILE KEY   prints each value of KEY in CASEFILE, one per line, in file order;
+#                                nothing when KEY is absent. Comment lines (#) are skipped.
+#          tc_path CASEDIR REF   prints the file a case's REF names: certs/... from the table's root
+#                                (CASEDIR/../..), anything else from CASEDIR
+#          tc_check_case DIR     the case in DIR is well-formed for its table (compiler/ or consumer/,
+#                                from DIR's parent): status 0, or "<DIR>: <problem>" and status 1
+#          tc_check_settings SETTINGS   the entry= settings field is [] or ;-separated dicts of
+#                                       comma-separated key:value: status 0, or "bad setting ..." and 1
 
 tc_openssl() {
   if [ -n "${OPENSSL:-}" ]; then
@@ -15,20 +23,14 @@ tc_openssl() {
   return 1
 }
 
-#          tc_get CASEFILE KEY   prints each value of KEY in CASEFILE, one per line, in file order;
-#                                nothing when KEY is absent. Comment lines (#) are skipped.
 tc_get() {
   sed -n -e '/^#/d' -e "s/^$2=//p" "$1"
 }
 
-#          tc_path CASEDIR REF   prints the file a case's REF names: certs/... from the table's root
-#                                (CASEDIR/../..), anything else from CASEDIR
 tc_path() {
   case "$2" in certs/*) echo "$1/../../$2" ;; *) echo "$1/$2" ;; esac
 }
 
-#          tc_check_case DIR     the case in DIR is well-formed for its table (compiler/ or consumer/,
-#                                from DIR's parent): status 0, or "<DIR>: <problem>" and status 1
 tc_check_case() {
   _d="$1"; _f="$1/case"; _t="$(basename "$(dirname "$1")")"
   _bad() { echo "$_d: $1"; return 1; }
@@ -106,8 +108,6 @@ EOF
   return 0
 }
 
-#          tc_check_settings SETTINGS   the entry= settings field is [] or ;-separated dicts of
-#                                       comma-separated key:value: status 0, or "bad setting ..." and 1
 tc_check_settings() {
   [ "$1" = "[]" ] && return 0
   [ -n "$1" ] || { echo "bad setting (empty)"; return 1; }

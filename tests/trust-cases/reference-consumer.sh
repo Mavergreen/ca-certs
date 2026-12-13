@@ -25,7 +25,6 @@ if LC_ALL=C sed -e '/^#/d' -e '/^$/d' "$S/deny" | LC_ALL=C grep -qvE '^(sha256 [
   broken "$S/deny"
 fi
 
-# split PEM FILE PREFIX -- each certificate in FILE to PREFIX.N.pem, N from 1, ignoring text between
 split() {
   awk -v p="$2" '/-----BEGIN CERTIFICATE-----/ { n++; f = p "." n ".pem" }
                  f { print > f }
@@ -57,7 +56,6 @@ set -- -partial_chain -purpose sslserver -verify_hostname trust-case.test
 [ ! -s "$W/untrusted.pem" ] || set -- "$@" -untrusted "$W/untrusted.pem"
 "$OPENSSL" verify "$@" -CAfile "$W/anchors.pem" "$W/chain.1.pem" > "$W/verify.out" 2>&1 || refuse untrusted
 
-# the anchors that this chain reaches: each one alone verifies it; veto any that is denied
 for a in "$W"/keychain-anchors.pem.*.pem "$W"/bundle-anchors.pem.*.pem; do
   [ -f "$a" ] || continue
   "$OPENSSL" verify "$@" -CAfile "$a" "$W/chain.1.pem" > /dev/null 2>&1 || continue

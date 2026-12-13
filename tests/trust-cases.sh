@@ -115,7 +115,6 @@ for d in "$TC"/compiler/*/ "$TC"/consumer/*/; do
   tc_check_case "${d%/}" || fail "${d%/} is not a well-formed case"
 done
 
-# run_consumer_table TABLEROOT -- every consumer case through the reference consumer
 run_consumer_table() {
   [ -f "$1/reference-consumer.sh" ] || fail "no $1/reference-consumer.sh"
   m=0
