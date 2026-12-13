@@ -1,5 +1,6 @@
-/* ca-certs-compile: the spec's "Command line". Portable mode (--entries) runs anywhere;
- * production mode (no --entries) reads Security.framework and is macOS-only. */
+/* ca-certs-compile: the spec's "Command line". Portable mode (--entries, --admin-plist or
+ * --user-plist) runs anywhere; production mode (none of them) reads Security.framework and is
+ * macOS-only. */
 #define _POSIX_C_SOURCE 200809L
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE
@@ -16,6 +17,7 @@
 #include "entries.h"
 #include "pem.h"
 #include "resolve.h"
+#include "tsplist.h"
 #include "write.h"
 #ifdef __APPLE__
 #include "macos_sec.h"
@@ -24,7 +26,10 @@
 
 static const char usage_text[] =
   "usage: ca-certs-compile [--uid N] [--out DIR]\n"
-  "       ca-certs-compile --entries FILE --bundle PATH --distrust DIR --blocked DIR --out DIR [--uid N]\n";
+  "       ca-certs-compile [--entries FILE] [--admin-plist FILE --admin-certs DIR]\n"
+  "                        [--user-plist FILE --user-certs DIR --uid N]\n"
+  "                        --bundle PATH --distrust DIR --blocked DIR --out DIR [--uid N]\n"
+  "       (portable mode needs at least one of --entries, --admin-plist and --user-plist)\n";
 
 static int usage(const char *why, const char *arg) {
   fprintf(stderr, "ca-certs-compile: %s%s\n%s", why, arg ? arg : "", usage_text);
@@ -112,21 +117,23 @@ static int add_input(strs *inputs, const char *path, const struct stat *st) {
   return strs_add(inputs, s);
 }
 
-static int ends_pem(const char *name) {
-  size_t l = strlen(name);
-  return l > 4 && strcmp(name + l - 4, ".pem") == 0;
+static int ends_with(const char *name, const char *ext) {
+  size_t l = strlen(name), e = strlen(ext);
+  return l > e && strcmp(name + l - e, ext) == 0;
 }
 
-/* Every *.pem in DIR, each holding one or more certificates, into certs. A missing directory,
- * an unreadable file or one without certificates is an error. */
-static int read_deny_dir(const char *flag, const char *dir, spans *certs, strs *inputs) {
+/* Every *.pem in DIR, each holding one or more certificates, into certs; with der, also every
+ * *.der, each holding one certificate's bytes. A missing directory, an unreadable file or a
+ * *.pem without certificates is an error. An empty directory is fine. */
+static int read_cert_dir(const char *flag, const char *dir, int der, spans *certs, strs *inputs) {
   DIR *d; struct dirent *de; strs names = { NULL, 0, 0 }; int i, rc = -1;
   if (!(d = opendir(dir))) {
     fprintf(stderr, "ca-certs-compile: %s %s: %s\n", flag, dir, strerror(errno));
     return -1;
   }
   while ((de = readdir(d))) {
-    if (ends_pem(de->d_name) && strs_add(&names, dupstr(de->d_name))) {
+    if ((ends_with(de->d_name, ".pem") || (der && ends_with(de->d_name, ".der")))
+        && strs_add(&names, dupstr(de->d_name))) {
       fprintf(stderr, "ca-certs-compile: out of memory\n"); closedir(d); goto out;
     }
   }
@@ -144,7 +151,8 @@ static int read_deny_dir(const char *flag, const char *dir, spans *certs, strs *
     }
     close(fd);
     t.p = text; t.n = len;
-    got = pem_each_cert(t, spans_cb, certs);
+    if (ends_with(names.v[i], ".der")) got = spans_cb(t, certs) ? -1 : 1;
+    else got = pem_each_cert(t, spans_cb, certs);
     free(text);
     if (got <= 0) {
       fprintf(stderr, "ca-certs-compile: %s: no readable certificate\n", path);
@@ -156,6 +164,37 @@ static int read_deny_dir(const char *flag, const char *dir, spans *certs, strs *
   rc = 0;
 out:
   strs_free(&names);
+  return rc;
+}
+
+/* A trust-settings plist (FILE, given as FLAG) into es, for domain d, with candidates from the
+ * certificates in CERTDIR and then cands. 0, or -1 with a message naming the file. */
+static int read_plist(const char *flag, const char *file, const char *certflag, const char *certdir,
+                      enum domain d, span *cands, int ncands, entries *es, strs *inputs) {
+  spans dir = { NULL, 0, 0 }; span *all = NULL, x; uint8_t *text = NULL; size_t len; struct stat st;
+  char err[512]; int fd, i, rc = -1;
+  if (read_cert_dir(certflag, certdir, 1, &dir, inputs)) return -1;
+  if ((fd = open(file, O_RDONLY)) < 0 || fstat(fd, &st) != 0 || slurp_fd(fd, &text, &len) != 0) {
+    fprintf(stderr, "ca-certs-compile: %s %s: %s\n", flag, file, strerror(errno));
+    if (fd >= 0) close(fd);
+    goto out;
+  }
+  close(fd);
+  if (add_input(inputs, file, &st)) { fprintf(stderr, "ca-certs-compile: out of memory\n"); goto out; }
+  if (dir.n + ncands > 0 && !(all = malloc((size_t)(dir.n + ncands) * sizeof *all))) {
+    fprintf(stderr, "ca-certs-compile: out of memory\n"); goto out;
+  }
+  for (i = 0; i < dir.n; i++) all[i] = dir.v[i];
+  for (i = 0; i < ncands; i++) all[dir.n + i] = cands[i];
+  x.p = text; x.n = len;
+  if (tsplist_entries(x, d, all, dir.n + ncands, es, err, sizeof err) != 0) {
+    fprintf(stderr, "ca-certs-compile: %s %s: %s\n", flag, file, err);
+    goto out;
+  }
+  rc = 0;
+out:
+  free(all); free(text);
+  spans_free(&dir);
   return rc;
 }
 
@@ -245,13 +284,17 @@ static int parse_uid(const char *s, long *uid) {
 int main(int argc, char **argv) {
   /* Options, each taking one value. Add a flag by adding a row. */
   const char *o_entries = NULL, *o_bundle = NULL, *o_distrust = NULL, *o_blocked = NULL,
-             *o_out = NULL, *o_uid = NULL;
+             *o_out = NULL, *o_uid = NULL, *o_aplist = NULL, *o_acerts = NULL, *o_uplist = NULL,
+             *o_ucerts = NULL;
   struct { const char *name; const char **val; } opts[] = {
     { "--entries", &o_entries }, { "--bundle", &o_bundle }, { "--distrust", &o_distrust },
     { "--blocked", &o_blocked }, { "--out", &o_out }, { "--uid", &o_uid },
+    { "--admin-plist", &o_aplist }, { "--admin-certs", &o_acerts },
+    { "--user-plist", &o_uplist }, { "--user-certs", &o_ucerts },
   };
   const int nopts = (int)(sizeof opts / sizeof opts[0]);
-  entries ents; resolved r; spans ca = { NULL, 0, 0 }; strs inputs = { NULL, 0, 0 };
+  entries ents; resolved r; spans ca = { NULL, 0, 0 }, bcerts = { NULL, 0, 0 }; strs inputs = { NULL, 0, 0 };
+  span *cands = NULL;
   uint8_t *btext = NULL; size_t blen = 0; int bok = 0, i, k, rc = 1;
   char err[512], *casedir = NULL, *slash, sub[64], *itext = NULL; size_t ilen = 0;
   long uid = -1; span bt; int production = 0;
@@ -267,7 +310,10 @@ int main(int argc, char **argv) {
     *opts[k].val = argv[++i];
   }
   if (o_uid && parse_uid(o_uid, &uid)) return usage("--uid wants a number: ", o_uid);
-  if (!o_entries) {
+  if (!o_aplist != !o_acerts) return usage("--admin-plist and --admin-certs go together", NULL);
+  if (!o_uplist != !o_ucerts) return usage("--user-plist and --user-certs go together", NULL);
+  if (o_uplist && !o_uid) return usage("--user-plist needs ", "--uid");
+  if (!o_entries && !o_aplist && !o_uplist) {
 #ifdef __APPLE__
     if (o_bundle) return usage("production mode takes no ", "--bundle");
     if (o_distrust) return usage("production mode takes no ", "--distrust");
@@ -275,7 +321,7 @@ int main(int argc, char **argv) {
     if (o_uid) return usage("production mode with --uid is not available in this build", NULL);
     production = 1;
 #else
-    return usage("production mode (no --entries) is not available in this build", NULL);
+    return usage("production mode (no --entries, --admin-plist or --user-plist) is not available in this build", NULL);
 #endif
   } else {
     if (!o_bundle) return usage("portable mode needs ", "--bundle");
@@ -302,7 +348,7 @@ int main(int argc, char **argv) {
     if (add_system_inputs(&inputs)) goto oom;
   }
 #endif
-  if (!production) {
+  if (!production && o_entries) {
     /* --entries cert paths are relative to the file's directory. */
     if (!(casedir = malloc(strlen(o_entries) + 2))) goto oom;
     strcpy(casedir, o_entries);
@@ -316,8 +362,24 @@ int main(int argc, char **argv) {
   }
 
   if (read_bundle(o_bundle, &btext, &blen, &bok, &inputs)) goto out;
-  if (read_deny_dir("--distrust", o_distrust, &ca, &inputs)) goto out;
-  if (read_deny_dir("--blocked", o_blocked, &ca, &inputs)) goto out;
+  if (read_cert_dir("--distrust", o_distrust, 0, &ca, &inputs)) goto out;
+  if (read_cert_dir("--blocked", o_blocked, 0, &ca, &inputs)) goto out;
+
+  /* The plists' candidates beyond their own directories: the bundle (when good), then
+   * ca-certs' distrust and blocked certificates. Their entries follow --entries'. */
+  if (o_aplist || o_uplist) {
+    if (bok) {
+      bt.p = btext; bt.n = blen;
+      if (pem_each_cert(bt, spans_cb, &bcerts) < 0) goto oom;
+    }
+    if (bcerts.n + ca.n > 0 && !(cands = malloc((size_t)(bcerts.n + ca.n) * sizeof *cands))) goto oom;
+    for (i = 0; i < bcerts.n; i++) cands[i] = bcerts.v[i];
+    for (i = 0; i < ca.n; i++) cands[bcerts.n + i] = ca.v[i];
+    if (o_aplist && read_plist("--admin-plist", o_aplist, "--admin-certs", o_acerts, D_ADMIN,
+                               cands, bcerts.n + ca.n, &ents, &inputs)) goto out;
+    if (o_uplist && read_plist("--user-plist", o_uplist, "--user-certs", o_ucerts, D_USER,
+                               cands, bcerts.n + ca.n, &ents, &inputs)) goto out;
+  }
 
   if (inputs.n) qsort(inputs.v, (size_t)inputs.n, sizeof *inputs.v, cmp_str);
   for (i = 0; i < inputs.n; i++) ilen += strlen(inputs.v[i]) + 1;
@@ -342,6 +404,8 @@ out:
   resolved_free(&r);
   entries_free(&ents);
   spans_free(&ca);
+  spans_free(&bcerts);
+  free(cands);
   strs_free(&inputs);
   free(btext); free(casedir); free(itext);
 #ifdef __APPLE__

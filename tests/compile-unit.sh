@@ -19,6 +19,9 @@ for name in sha_vectors der_fields_selfsigned der_fields_intermediate der_garbag
     deny_removes_from_both ca_deny_adds same_subject_only_denied_dropped domain_fails_keeps_others system_output_ignores_user deny_has_both_hashes bad_bundle_empty \
     dup_entries_first_definitive missing_user_trustroot_over_admin_deny missing_user_deny_over_admin_trustroot system_deny_dict_still_trustroot \
     entries_add_in_memory unread_settings_unspecified \
+    plist_xml_subset plist_parse_export_fixture plist_policy_oid_ssl plist_policystring_skips plist_result_nonnumber_invalid \
+    plist_empty_and_missing_settings_trustroot plist_nondict_element_invalid candidate_sha1_match_wrong_issuer_ignored \
+    candidate_sha1_match_wrong_serial_ignored candidate_match_gives_bytes no_candidate_deny_is_sha1 plist_rejects_garbage \
     remove_uid_removes_dir; do
   grep -qx "ok $name" "$T/out" || fail "missing: ok $name"
 done

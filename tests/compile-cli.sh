@@ -207,3 +207,158 @@ rc=0; bounded "$T/stdout" "$T/err" --entries "$T/case/entries" --bundle "$T/bund
 grep -qF "$T/no-such-dir" "$T/err" || fail "missing_deny_dir_fails: message: $(cat "$T/err")"
 [ ! -e "$O/system/current" ] || fail "missing_deny_dir_fails: published"
 echo "ok missing_deny_dir_fails"
+
+# --- the trust-settings plist path (--admin-plist/--user-plist)
+# spec: "Amendment (2026-12-13)", "User domain"
+# tbs N DER -- "offset header-length length" of the Nth INTEGER (N=i1) or SEQUENCE (N=s2) at depth 2
+tbs() {
+  openssl asn1parse -inform DER -in "$2" | awk -v want="$1" '
+    /:d=2 / {
+      split($1, a, ":"); off = a[1]
+      hl = $0; sub(/.*hl=/, "", hl); sub(/ .*/, "", hl)
+      l = $0; sub(/.* l= */, "", l); sub(/ .*/, "", l)
+      if ($0 ~ /prim: INTEGER/) ni++
+      if ($0 ~ /cons: SEQUENCE/) ns++
+      if ((want == "i1" && $0 ~ /prim: INTEGER/ && ni == 1) || (want == "s2" && $0 ~ /cons: SEQUENCE/ && ns == 2)) {
+        print off, hl, l; exit
+      }
+    }'
+}
+cut_b64() { dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null | openssl base64 -A; }
+# tsentry DER SETTINGS -- a trustList entry: key the SHA-1 (uppercase), issuerName (the issuer TLV)
+# and serialNumber (the INTEGER contents) cut from DER; SETTINGS (if any) as its trustSettings
+tsentry() {
+  set -- "$1" "$2" $(tbs s2 "$1") $(tbs i1 "$1")
+  printf '\t\t<key>%s</key>\n\t\t<dict>\n' "$(fp sha1 "$1" | tr 'a-f' 'A-F')"
+  printf '\t\t\t<key>issuerName</key>\n\t\t\t<data>%s</data>\n' "$(cut_b64 "$1" "$3" "$(($4 + $5))")"
+  printf '\t\t\t<key>modDate</key>\n\t\t\t<date>2026-10-12T16:54:28Z</date>\n'
+  printf '\t\t\t<key>serialNumber</key>\n\t\t\t<data>%s</data>\n' "$(cut_b64 "$1" "$(($6 + $7))" "$8")"
+  [ -z "$2" ] || printf '\t\t\t<key>trustSettings</key>\n\t\t\t%s\n' "$2"
+  printf '\t\t</dict>\n'
+}
+# tsplist OUT ENTRY... -- a whole trust-settings plist, as `security trust-settings-export` writes it
+tsplist() {
+  o="$1"; shift
+  { printf '<?xml version="1.0" encoding="UTF-8"?>\n'
+    printf '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+    printf '<plist version="1.0">\n<dict>\n\t<key>trustList</key>\n\t<dict>\n'
+    for e in "$@"; do printf '%s\n' "$e"; done
+    printf '\t</dict>\n\t<key>trustVersion</key>\n\t<integer>1</integer>\n</dict>\n</plist>\n'
+  } > "$o"
+}
+DENY='<array><dict><key>kSecTrustSettingsPolicy</key><data>KoZIhvdjZAED</data><key>kSecTrustSettingsResult</key><integer>3</integer></dict></array>'
+mkdir "$T/nocerts" "$T/noblocked" "$T/blocked2"
+pem "$FX/root2.der" > "$T/blocked2/root2.pem"
+# pcompile OUT BUNDLE BLOCKED [EXTRA ARGS...] -- portable mode without --entries; stderr in $T/err
+pcompile() {
+  out="$1" bundle="$2" blk="$3"; shift 3
+  bounded "$T/stdout" "$T/err" --bundle "$bundle" --distrust "$T/distrust" --blocked "$blk" --out "$out" "$@"
+}
+deny_lines() { for d in "$@"; do printf '%s\n' "$d"; done | LC_ALL=C sort > "$T/want-deny"; }
+INTER_DENY="sha1 $(fp sha1 "$FX/inter.der")
+sha256 $(fp sha256 "$FX/inter.der")"
+
+# --- admin_plist_deny_blocked_cert: the Deny's certificate is only in --blocked
+O="$T/p1"
+tsplist "$T/p1.plist" "$(tsentry "$FX/root2.der" "$DENY")"
+pcompile "$O" "$T/root.pem" "$T/blocked2" --admin-plist "$T/p1.plist" --admin-certs "$T/nocerts" \
+  || fail "admin_plist_deny_blocked_cert: exit $?: $(cat "$T/err")"
+[ ! -s "$T/err" ] || fail "admin_plist_deny_blocked_cert: stderr: $(cat "$T/err")"
+deny_lines "$INTER_DENY" "sha1 $(fp sha1 "$FX/root2.der")" "sha256 $(fp sha256 "$FX/root2.der")"
+cmp -s "$O/system/current/deny" "$T/want-deny" || fail "admin_plist_deny_blocked_cert: deny: $(cat "$O/system/current/deny")"
+[ ! -s "$O/system/current/keychain-anchors.pem" ] || fail "admin_plist_deny_blocked_cert: keychain anchors"
+cmp -s "$O/system/current/bundle-anchors.pem" "$T/root.pem" || fail "admin_plist_deny_blocked_cert: bundle anchors"
+echo "ok admin_plist_deny_blocked_cert"
+
+# --- admin_plist_deny_bundle_cert: the Deny's certificate is only in the bundle; it is the
+# candidate that gives sha256 (nothing else denies root2 here)
+O="$T/p2"
+pcompile "$O" "$T/bundle.pem" "$T/noblocked" --admin-plist "$T/p1.plist" --admin-certs "$T/nocerts" \
+  || fail "admin_plist_deny_bundle_cert: exit $?: $(cat "$T/err")"
+cmp -s "$O/system/current/deny" "$T/want-deny" || fail "admin_plist_deny_bundle_cert: deny: $(cat "$O/system/current/deny")"
+[ ! -s "$O/system/current/bundle-anchors.pem" ] || fail "admin_plist_deny_bundle_cert: root2 still in bundle anchors"
+echo "ok admin_plist_deny_bundle_cert"
+
+# --- admin_plist_deny_nowhere: no candidate anywhere gives sha1 only
+O="$T/p3"
+tsplist "$T/p3.plist" "$(tsentry "$FX/root.der" "$DENY")"
+pcompile "$O" "$T/bundle.pem" "$T/noblocked" --admin-plist "$T/p3.plist" --admin-certs "$T/nocerts" \
+  || fail "admin_plist_deny_nowhere: exit $?: $(cat "$T/err")"
+deny_lines "$INTER_DENY" "sha1 $(fp sha1 "$FX/root.der")"
+cmp -s "$O/system/current/deny" "$T/want-deny" || fail "admin_plist_deny_nowhere: deny: $(cat "$O/system/current/deny")"
+cmp -s "$O/system/current/bundle-anchors.pem" "$T/bundle.pem" || fail "admin_plist_deny_nowhere: bundle anchors"
+echo "ok admin_plist_deny_nowhere"
+
+# --- admin_plist_trust_from_certs_dir: *.der and multi-cert *.pem candidates; a TrustRoot anchors
+O="$T/p4"
+mkdir "$T/acerts"
+cp "$FX/root.der" "$T/acerts/a.der"
+{ pem "$FX/inter.der"; pem "$FX/root2.der"; } > "$T/acerts/b.pem"
+printf 'not a candidate\n' > "$T/acerts/readme.txt"
+tsplist "$T/p4.plist" "$(tsentry "$FX/root.der" '<array/>')" "$(tsentry "$FX/root2.der" '<array/>')"
+pcompile "$O" "$T/no-such-bundle.pem" "$T/noblocked" --admin-plist "$T/p4.plist" --admin-certs "$T/acerts" \
+  || fail "admin_plist_trust_from_certs_dir: exit $?: $(cat "$T/err")"
+[ ! -s "$T/err" ] || fail "admin_plist_trust_from_certs_dir: stderr: $(cat "$T/err")"
+{ pem "$FX/root.der"; pem "$FX/root2.der"; } > "$T/want-anchors"
+# sort_pem FILE -- each PEM block as one line, sorted: the set of certificates, in any order
+sort_pem() { awk '/BEGIN/{b=""} {b=b $0 "|"} /END/{print b}' "$1" | LC_ALL=C sort; }
+[ "$(sort_pem "$O/system/current/keychain-anchors.pem")" = "$(sort_pem "$T/want-anchors")" ] \
+  || fail "admin_plist_trust_from_certs_dir: keychain anchors: $(cat "$O/system/current/keychain-anchors.pem")"
+I="$O/system/current/inputs"
+for f in "$T/p4.plist" "$T/acerts/a.der" "$T/acerts/b.pem"; do
+  grep -q "^$f $(wc -c < "$f" | tr -d ' ') [0-9][0-9]*\$" "$I" || fail "admin_plist_trust_from_certs_dir: inputs lack $f: $(cat "$I")"
+done
+! grep -q readme "$I" || fail "admin_plist_trust_from_certs_dir: readme.txt read"
+echo "ok admin_plist_trust_from_certs_dir"
+
+# --- user_plist_cli_end_to_end: --entries anchors root for admin; the user's plist denies it
+O="$T/p5"
+mkdir "$T/ucerts"
+pem "$FX/root.der" > "$T/ucerts/root.pem"
+tsplist "$T/p5.plist" "$(tsentry "$FX/root.der" "$DENY")"
+printf 'entry=admin certs/root.der []\n' > "$T/case/entries"
+compile "$O" "$T/bundle.pem" --uid 501 --user-plist "$T/p5.plist" --user-certs "$T/ucerts" \
+  || fail "user_plist_cli_end_to_end: exit $?: $(cat "$T/err")"
+[ ! -s "$T/err" ] || fail "user_plist_cli_end_to_end: stderr: $(cat "$T/err")"
+deny_lines "$INTER_DENY" "sha1 $(fp sha1 "$FX/root.der")" "sha256 $(fp sha256 "$FX/root.der")"
+cmp -s "$O/uid/501/current/deny" "$T/want-deny" || fail "user_plist_cli_end_to_end: deny: $(cat "$O/uid/501/current/deny")"
+[ ! -s "$O/uid/501/current/keychain-anchors.pem" ] || fail "user_plist_cli_end_to_end: root still anchored"
+[ ! -e "$O/system" ] || fail "user_plist_cli_end_to_end: system/ was written"
+echo "ok user_plist_cli_end_to_end"
+
+# --- plist_debug_silent: CA_CERTS_COMPILE_DEBUG=1 prints nothing new in portable mode
+O="$T/p6"
+rc=0; ( CA_CERTS_COMPILE_DEBUG=1; export CA_CERTS_COMPILE_DEBUG
+  pcompile "$O" "$T/bundle.pem" "$T/noblocked" --admin-plist "$T/p4.plist" --admin-certs "$T/acerts" ) || rc=$?
+[ "$rc" = 0 ] || fail "plist_debug_silent: exit $rc"
+[ ! -s "$T/err" ] && [ ! -s "$T/stdout" ] || fail "plist_debug_silent: output: $(cat "$T/err" "$T/stdout")"
+echo "ok plist_debug_silent"
+
+# --- plist_flag_errors
+O="$T/p7"
+for args in "--user-plist $T/p5.plist --user-certs $T/ucerts" \
+            "--admin-plist $T/p1.plist" \
+            "--admin-certs $T/nocerts" \
+            "--uid 501 --user-plist $T/p5.plist" \
+            "--uid 501 --user-certs $T/ucerts" \
+            "--admin-plist $T/p1.plist --admin-certs $T/nocerts --admin-plist $T/p1.plist"; do
+  # shellcheck disable=SC2086
+  rc=0; pcompile "$O" "$T/bundle.pem" "$T/noblocked" $args || rc=$?
+  [ "$rc" = 2 ] || fail "plist_flag_errors: '$args' exit $rc"
+  [ -s "$T/err" ] || fail "plist_flag_errors: '$args' gave no message"
+done
+printf '<plist><dict><key>trustList</key><dict>\n' > "$T/bad.plist"
+for args in "--admin-plist $T/p1.plist --admin-certs $T/no-such-dir" \
+            "--admin-plist $T/no-such.plist --admin-certs $T/nocerts" \
+            "--admin-plist $T/bad.plist --admin-certs $T/nocerts" \
+            "--uid 501 --user-plist $T/bad.plist --user-certs $T/nocerts"; do
+  # shellcheck disable=SC2086
+  rc=0; pcompile "$O" "$T/bundle.pem" "$T/noblocked" $args || rc=$?
+  [ "$rc" = 1 ] || fail "plist_flag_errors: '$args' exit $rc"
+  case "$args" in
+    *no-such-dir*) want="$T/no-such-dir" ;; *no-such.plist*) want="$T/no-such.plist" ;; *) want="$T/bad.plist" ;;
+  esac
+  grep -qF "$want" "$T/err" || fail "plist_flag_errors: '$args' message: $(cat "$T/err")"
+done
+[ ! -e "$O/system/current" ] && [ ! -e "$O/uid" ] || fail "plist_flag_errors: published"
+echo "ok plist_flag_errors"
