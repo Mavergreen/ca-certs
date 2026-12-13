@@ -1893,7 +1893,7 @@ static int t_watchdog_exits(void) {
   }
   for (i = 0; i < 100; i++) {           /* at most 10 s */
     if (waitpid(p, &st, WNOHANG) == p) break;
-    usleep(100000);
+    { struct timespec ts = { 0, 100000000L }; nanosleep(&ts, NULL); }
   }
   if (i == 100) { kill(p, SIGKILL); waitpid(p, &st, 0); return 0; }
   CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 1);
