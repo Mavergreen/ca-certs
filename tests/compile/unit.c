@@ -10,6 +10,7 @@
 #include "../../src/compile/der.h"
 #include "../../src/compile/pem.h"
 #include "../../src/compile/entries.h"
+#include "../../src/compile/resolve.h"
 #include <unistd.h>
 #include <sys/stat.h>
 
@@ -255,6 +256,281 @@ static int t_ssl_result_rules(void) {
   return 1;
 }
 
+/* --- resolution --- */
+static span F_root, F_inter, F_root2, F_junk;
+
+static int load_fixtures(void) {
+  size_t n; uint8_t *b;
+  if (!(b = slurp("root.der", &n))) return 0;
+  F_root.p = b; F_root.n = n;
+  if (!(b = slurp("inter.der", &n))) return 0;
+  F_inter.p = b; F_inter.n = n;
+  if (!(b = slurp("root2.der", &n))) return 0;
+  F_root2.p = b; F_root2.n = n;
+  F_junk.p = (const uint8_t *)"not a certificate"; F_junk.n = 17;
+  return 1;
+}
+
+/* An entries built in code: up to 8 entries, each with at most one settings dict. */
+typedef struct { entries es; entry e[8]; tsdict d[8]; } rcase;
+
+static void rc_init(rcase *c) { memset(c, 0, sizeof *c); c->es.e = c->e; }
+
+/* result < 0: an empty settings array; otherwise one dict with that numeric Result. */
+static void rc_add(rcase *c, enum domain dom, span der, int result) {
+  entry *e = &c->e[c->es.n]; tsdict *d = &c->d[c->es.n];
+  span i, s, ser;
+  e->dom = dom; e->der = der;
+  e->der_parseable = der_cert_fields(der, &i, &s, &ser) == 0;
+  if (result < 0) e->empty_array = 1;
+  else {
+    d->result_present = 1; d->result_numeric = 1; d->result = result;
+    e->dicts = d; e->ndicts = 1;
+  }
+  c->es.n++;
+}
+
+/* A missing:<sha1> entry. */
+static void rc_add_missing(rcase *c, enum domain dom, span of, int result) {
+  entry *e = &c->e[c->es.n];
+  span none; none.p = NULL; none.n = 0;
+  rc_add(c, dom, none, result);
+  e->der_parseable = 0;
+  sha1(of.p, of.n, e->sha1); e->have_sha1 = 1;
+}
+
+static int has_deny(const resolved *r, const char *alg, span der) {
+  uint8_t d[32]; char line[80]; int i, is256 = strcmp(alg, "sha256") == 0;
+  if (is256) sha256(der.p, der.n, d); else sha1(der.p, der.n, d);
+  strcpy(line, alg); strcat(line, " ");
+  hex(d, is256 ? 32 : 20, line + strlen(line));
+  for (i = 0; i < r->nd; i++) if (strcmp(r->deny[i], line) == 0) return 1;
+  return 0;
+}
+
+static int denies_both(const resolved *r, span der) {
+  return has_deny(r, "sha256", der) && has_deny(r, "sha1", der);
+}
+
+static int in_list(const span *l, int n, span der) {
+  int i;
+  for (i = 0; i < n; i++) if (l[i].n == der.n && memcmp(l[i].p, der.p, der.n) == 0) return 1;
+  return 0;
+}
+
+/* A PEM bundle of up to four certificates, in a static buffer. */
+static span bundle_of(span a, span b, span c) {
+  static char t[16384]; size_t k = 0; span s;
+  k += sprintf(t, "# a bundle\n");
+  if (a.n) k += block(t + k, a.p, a.n, "\n");
+  if (b.n) k += block(t + k, b.p, b.n, "\n");
+  if (c.n) k += block(t + k, c.p, c.n, "\n");
+  s.p = (const uint8_t *)t; s.n = k; return s;
+}
+
+static span NONE = { NULL, 0 };
+
+static int sorted_unique(const resolved *r) {
+  int i;
+  for (i = 1; i < r->nd; i++) if (strcmp(r->deny[i - 1], r->deny[i]) >= 0) return 0;
+  return 1;
+}
+
+static int t_user_definitive_beats_admin(void) {
+  rcase c; resolved r;
+  rc_init(&c);
+  rc_add(&c, D_USER, F_root, R_TRUST_ROOT);
+  rc_add(&c, D_ADMIN, F_root, R_DENY);
+  CHECK(resolve(&c.es, bundle_of(F_root, NONE, NONE), 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 0);
+  CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_root));
+  CHECK(r.nb == 1 && in_list(r.bundle, r.nb, F_root));
+  resolved_free(&r); return 1;
+}
+
+static int t_user_unspecified_falls_through(void) {
+  rcase c; resolved r;
+  rc_init(&c);
+  rc_add(&c, D_USER, F_root, R_UNSPECIFIED);
+  rc_add(&c, D_ADMIN, F_root, R_DENY);
+  CHECK(resolve(&c.es, bundle_of(F_root, NONE, NONE), 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root));
+  CHECK(r.nk == 0 && r.nb == 0);
+  resolved_free(&r);
+  /* an Invalid user result is not definitive either */
+  rc_init(&c);
+  rc_add(&c, D_USER, F_root, R_INVALID);
+  rc_add(&c, D_ADMIN, F_root, R_DENY);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  resolved_free(&r); return 1;
+}
+
+static int t_system_is_trustroot(void) {
+  rcase c; resolved r;
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_root, -1);
+  rc_add(&c, D_SYSTEM, F_inter, -1);      /* TrustRoot, but not self-signed */
+  rc_add(&c, D_ADMIN, F_root, R_TRUST_ROOT); /* the same root again: anchored once */
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_root));
+  CHECK(r.nd == 0 && r.nb == 0);
+  resolved_free(&r); return 1;
+}
+
+static int t_trustroot_needs_selfsigned(void) {
+  rcase c; resolved r;
+  rc_init(&c);
+  rc_add(&c, D_ADMIN, F_inter, R_TRUST_ROOT);
+  rc_add(&c, D_USER, F_root, R_TRUST_ROOT);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_root) && r.nd == 0);
+  resolved_free(&r); return 1;
+}
+
+static int t_trustasroot_needs_not_selfsigned(void) {
+  rcase c; resolved r;
+  rc_init(&c);
+  rc_add(&c, D_ADMIN, F_root, R_TRUST_AS_ROOT);
+  rc_add(&c, D_USER, F_inter, R_TRUST_AS_ROOT);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_inter));
+  CHECK(r.nd == 0);
+  resolved_free(&r); return 1;
+}
+
+static int t_deny_unparseable_by_sha256(void) {
+  rcase c; resolved r;
+  rc_init(&c);
+  rc_add(&c, D_ADMIN, F_junk, R_DENY);
+  CHECK(!c.e[0].der_parseable);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 2 && has_deny(&r, "sha256", F_junk) && has_deny(&r, "sha1", F_junk));
+  CHECK(r.nk == 0);
+  resolved_free(&r);
+  /* unparseable bytes never anchor */
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_junk, -1);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nk == 0 && r.nd == 0);
+  resolved_free(&r); return 1;
+}
+
+static int t_deny_missing_by_sha1(void) {
+  rcase c; resolved r;
+  rc_init(&c);
+  rc_add_missing(&c, D_USER, F_root, R_DENY);
+  rc_add(&c, D_SYSTEM, F_root, -1);
+  rc_add(&c, D_SYSTEM, F_root2, -1);
+  CHECK(resolve(&c.es, bundle_of(F_root, F_root2, NONE), 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 1 && has_deny(&r, "sha1", F_root));
+  CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_root2));
+  CHECK(r.nb == 1 && in_list(r.bundle, r.nb, F_root2));
+  resolved_free(&r); return 1;
+}
+
+static int t_deny_removes_from_both(void) {
+  rcase c; resolved r;
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_root, -1);
+  rc_add(&c, D_ADMIN, F_root, R_DENY);
+  CHECK(resolve(&c.es, bundle_of(F_root, F_inter, NONE), 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root));
+  CHECK(r.nk == 0);
+  CHECK(r.nb == 1 && in_list(r.bundle, r.nb, F_inter));
+  resolved_free(&r); return 1;
+}
+
+static int t_ca_deny_adds(void) {
+  rcase c; resolved r; span ca[1];
+  rc_init(&c);
+  rc_add(&c, D_ADMIN, F_inter, R_TRUST_AS_ROOT);
+  ca[0] = F_inter;
+  CHECK(resolve(&c.es, bundle_of(F_root, F_inter, NONE), 1, ca, 1, 1, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_inter));
+  CHECK(r.nk == 0);
+  CHECK(r.nb == 1 && in_list(r.bundle, r.nb, F_root));
+  resolved_free(&r); return 1;
+}
+
+static int t_same_subject_only_denied_dropped(void) {
+  rcase c; resolved r;
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_root, -1);
+  rc_add(&c, D_SYSTEM, F_root2, -1);
+  rc_add(&c, D_ADMIN, F_root2, R_DENY);
+  CHECK(resolve(&c.es, bundle_of(F_root, F_root2, NONE), 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root2));
+  CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_root));
+  CHECK(r.nb == 1 && in_list(r.bundle, r.nb, F_root));
+  resolved_free(&r); return 1;
+}
+
+static int t_domain_fails_keeps_others(void) {
+  rcase c; resolved r;
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_root, -1);
+  rc_add(&c, D_ADMIN, F_root, R_DENY);
+  rc_add(&c, D_USER, F_inter, R_TRUST_AS_ROOT);
+  c.es.domain_fails[D_ADMIN] = 1;
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 0);
+  CHECK(r.nk == 2 && in_list(r.keychain, r.nk, F_root) && in_list(r.keychain, r.nk, F_inter));
+  resolved_free(&r);
+  c.es.domain_fails[D_ADMIN] = 0; c.es.domain_fails[D_SYSTEM] = 1;
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root));
+  CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_inter));
+  resolved_free(&r); return 1;
+}
+
+static int t_system_output_ignores_user(void) {
+  rcase c; resolved r;
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_root, -1);
+  rc_add(&c, D_USER, F_root, R_DENY);
+  rc_add(&c, D_USER, F_inter, R_TRUST_AS_ROOT);
+  CHECK(resolve(&c.es, bundle_of(F_root, NONE, NONE), 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0);
+  CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_root));
+  CHECK(r.nb == 1);
+  resolved_free(&r);
+  CHECK(resolve(&c.es, bundle_of(F_root, NONE, NONE), 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root));
+  CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_inter));
+  CHECK(r.nb == 0);
+  resolved_free(&r); return 1;
+}
+
+static int t_deny_has_both_hashes(void) {
+  rcase c; resolved r; span ca[2]; int i;
+  rc_init(&c);
+  rc_add(&c, D_ADMIN, F_root, R_DENY);
+  rc_add(&c, D_USER, F_inter, R_DENY);
+  rc_add(&c, D_ADMIN, F_junk, R_DENY);
+  ca[0] = F_root; ca[1] = F_root2;          /* root twice over: no duplicate lines */
+  CHECK(resolve(&c.es, NONE, 1, ca, 2, 1, &r) == 0);
+  CHECK(r.nd == 8);
+  CHECK(denies_both(&r, F_root) && denies_both(&r, F_inter));
+  CHECK(denies_both(&r, F_root2) && denies_both(&r, F_junk));
+  CHECK(sorted_unique(&r));
+  for (i = 0; i < r.nd; i++) {
+    size_t L = strlen(r.deny[i]), j, h0 = strncmp(r.deny[i], "sha256 ", 7) == 0 ? 7 : 5;
+    CHECK(h0 == 7 ? L == 7 + 64 : (strncmp(r.deny[i], "sha1 ", 5) == 0 && L == 5 + 40));
+    for (j = h0; j < L; j++) CHECK(strchr("0123456789abcdef", r.deny[i][j]));
+  }
+  resolved_free(&r); return 1;
+}
+
+static int t_bad_bundle_empty(void) {
+  rcase c; resolved r;
+  rc_init(&c);
+  rc_add(&c, D_ADMIN, F_inter, R_DENY);
+  CHECK(resolve(&c.es, bundle_of(F_root, NONE, NONE), 0, NULL, 0, 1, &r) == 0);
+  CHECK(r.nb == 0 && r.nd == 2);
+  resolved_free(&r); return 1;
+}
+
 #define RUN(name) do { if (t_##name()) printf("ok %s\n", #name); else { printf("not ok %s\n", #name); failures++; } } while (0)
 
 int main(int argc, char **argv) {
@@ -273,5 +549,20 @@ int main(int argc, char **argv) {
   RUN(parse_rejects_unknown_key);
   RUN(ssl_result_rules);
   teardown_case();
+  if (!load_fixtures()) { fprintf(stderr, "cannot load fixtures\n"); return 2; }
+  RUN(user_definitive_beats_admin);
+  RUN(user_unspecified_falls_through);
+  RUN(system_is_trustroot);
+  RUN(trustroot_needs_selfsigned);
+  RUN(trustasroot_needs_not_selfsigned);
+  RUN(deny_unparseable_by_sha256);
+  RUN(deny_missing_by_sha1);
+  RUN(deny_removes_from_both);
+  RUN(ca_deny_adds);
+  RUN(same_subject_only_denied_dropped);
+  RUN(domain_fails_keeps_others);
+  RUN(system_output_ignores_user);
+  RUN(deny_has_both_hashes);
+  RUN(bad_bundle_empty);
   return failures ? 1 : 0;
 }
