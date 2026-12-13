@@ -38,10 +38,11 @@ bounded() {
   return "$rc"
 }
 
-scenario "setup: entries anchoring root.der, a bundle holding root2.der, inter.der withdrawn, nothing blocked."
+scenario "setup: entries anchoring root.der (admin and user), a bundle holding root2.der, inter.der withdrawn, nothing blocked."
 mkdir -p "$T/case/certs" "$T/distrust" "$T/blocked"
 cp "$FX/root.der" "$FX/inter.der" "$T/case/certs/"
-printf 'entry=admin certs/root.der []\n' > "$T/case/entries"
+printf 'entry=admin certs/root.der []\nentry=user certs/root.der []\n' > "$T/case/entries"
+printf 'entry=admin certs/root.der []\n' > "$T/case/entries-admin"
 pem() { openssl x509 -inform DER -in "$1"; }
 pem "$FX/root.der" > "$T/root.pem"
 pem "$FX/root2.der" > "$T/bundle.pem"
@@ -162,6 +163,23 @@ for d in "$O/uid" "$O/uid/501"; do
 done
 echo "ok uid_output"
 
+scenario "no_user_settings_no_uid: --uid with no user-domain entry and no --user-plist writes no uid/N, and takes away one left from before (spec \"Outputs\": uid/<uid>/ exists only while that user has user-domain trust settings; trust-cases 061)"
+O="$T/o8b"
+compile "$O" "$T/bundle.pem" --uid 501 || fail "no_user_settings_no_uid: first run: exit $?"
+[ -L "$O/uid/501/current" ] || fail "no_user_settings_no_uid: setup wrote no uid/501"
+rc=0; bounded "$T/stdout" "$T/err" --entries "$T/case/entries-admin" --bundle "$T/bundle.pem" \
+  --distrust "$T/distrust" --blocked "$T/blocked" --out "$O" --uid 501 || rc=$?
+[ "$rc" = 0 ] || fail "no_user_settings_no_uid: exit $rc: $(cat "$T/err")"
+[ ! -s "$T/err" ] || fail "no_user_settings_no_uid: stderr: $(cat "$T/err")"
+[ ! -e "$O/uid/501" ] || fail "no_user_settings_no_uid: uid/501 is still there"
+[ ! -e "$O/system" ] || fail "no_user_settings_no_uid: system/ was written"
+O="$T/o8c"
+rc=0; bounded "$T/stdout" "$T/err" --entries "$T/case/entries-admin" --bundle "$T/bundle.pem" \
+  --distrust "$T/distrust" --blocked "$T/blocked" --out "$O" --uid 501 || rc=$?
+[ "$rc" = 0 ] || fail "no_user_settings_no_uid: fresh: exit $rc: $(cat "$T/err")"
+[ ! -e "$O/uid/501" ] && [ ! -e "$O/system" ] || fail "no_user_settings_no_uid: fresh: wrote an output"
+echo "ok no_user_settings_no_uid"
+
 scenario "inputs_sorted"
 O="$T/o9"
 pem "$FX/root2.der" > "$T/blocked/b.pem"
@@ -224,6 +242,21 @@ rc=0; bounded "$T/stdout" "$T/err" --entries "$T/case/entries" --bundle "$T/bund
 grep -qF "$T/no-such-dir" "$T/err" || fail "missing_deny_dir_fails: message: $(cat "$T/err")"
 [ ! -e "$O/system/current" ] || fail "missing_deny_dir_fails: published"
 echo "ok missing_deny_dir_fails"
+
+scenario "deny_dirs_take_der: --distrust and --blocked read *.der as well as *.pem, as the candidate dirs do (the shared runner copies certs/x.der into them)"
+O="$T/o12"
+mkdir -p "$T/ddist" "$T/dblk"
+cp "$FX/root2.der" "$T/ddist/"; cp "$FX/inter.der" "$T/dblk/"
+rc=0; bounded "$T/stdout" "$T/err" --entries "$T/case/entries" --bundle "$T/bundle.pem" \
+  --distrust "$T/ddist" --blocked "$T/dblk" --out "$O" || rc=$?
+[ "$rc" = 0 ] || fail "deny_dirs_take_der: exit $rc: $(cat "$T/err")"
+[ ! -s "$T/err" ] || fail "deny_dirs_take_der: stderr: $(cat "$T/err")"
+printf '%s\n' "sha1 $(fp sha1 "$FX/inter.der")" "sha1 $(fp sha1 "$FX/root2.der")" \
+  "sha256 $(fp sha256 "$FX/inter.der")" "sha256 $(fp sha256 "$FX/root2.der")" | LC_ALL=C sort > "$T/want-der-deny"
+cmp -s "$O/system/current/deny" "$T/want-der-deny" || fail "deny_dirs_take_der: deny: $(cat "$O/system/current/deny")"
+[ ! -s "$O/system/current/bundle-anchors.pem" ] || fail "deny_dirs_take_der: root2 still in bundle anchors"
+grep -qF "$T/ddist/root2.der " "$O/system/current/inputs" || fail "deny_dirs_take_der: inputs lacks root2.der"
+echo "ok deny_dirs_take_der"
 
 scenario "the trust-settings plist path (--admin-plist/--user-plist)"
 # spec: src/compile/tsplist.c, src/compile/userplist.c -- the admin and user domains read from trust-settings plists
@@ -326,9 +359,11 @@ O="$T/p5"
 mkdir "$T/ucerts"
 pem "$FX/root.der" > "$T/ucerts/root.pem"
 tsplist "$T/p5.plist" "$(tsentry "$FX/root.der" "$DENY")"
-printf 'entry=admin certs/root.der []\n' > "$T/case/entries"
+cp "$T/case/entries" "$T/case/entries-both"
+cp "$T/case/entries-admin" "$T/case/entries"
 compile "$O" "$T/bundle.pem" --uid 501 --user-plist "$T/p5.plist" --user-certs "$T/ucerts" \
   || fail "user_plist_cli_end_to_end: exit $?: $(cat "$T/err")"
+cp "$T/case/entries-both" "$T/case/entries"
 [ ! -s "$T/err" ] || fail "user_plist_cli_end_to_end: stderr: $(cat "$T/err")"
 deny_lines "$INTER_DENY" "sha1 $(fp sha1 "$FX/root.der")" "sha256 $(fp sha256 "$FX/root.der")"
 cmp -s "$O/uid/501/current/deny" "$T/want-deny" || fail "user_plist_cli_end_to_end: deny: $(cat "$O/uid/501/current/deny")"

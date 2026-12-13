@@ -41,6 +41,13 @@ static int usage(const char *why, const char *arg) {
   return 2;
 }
 
+/* 1 when es holds any user-domain entry. */
+static int has_user_entries(const entries *es) {
+  int i;
+  for (i = 0; i < es->n; i++) if (es->e[i].dom == D_USER) return 1;
+  return 0;
+}
+
 /* --- a list of strings --- */
 typedef struct { char **v; int n, cap; } strs;
 
@@ -588,8 +595,8 @@ int main(int argc, char **argv) {
   }
 
   if (read_bundle(o_bundle, &btext, &blen, &bok, &inputs)) goto out;
-  if (read_cert_dir("--distrust", o_distrust, 0, &ca, &inputs)) goto out;
-  if (read_cert_dir("--blocked", o_blocked, 0, &ca, &inputs)) goto out;
+  if (read_cert_dir("--distrust", o_distrust, 1, &ca, &inputs)) goto out;
+  if (read_cert_dir("--blocked", o_blocked, 1, &ca, &inputs)) goto out;
 
   /* The plists' candidates beyond their own directories (or, in production, Security.framework's):
    * the bundle (when good), then ca-certs' distrust and blocked certificates. Their entries follow
@@ -617,7 +624,11 @@ int main(int argc, char **argv) {
 
   bt.p = btext; bt.n = blen;
   /* Production with --uid writes just that user (below); otherwise system/, or portable's uid/N. */
-  if (!production || uid < 0) {
+  if (!production && uid >= 0 && !o_uplist && !has_user_entries(&ents)) {
+    /* uid/<uid>/ exists only while that user has user-domain trust settings (the design's
+     * "Outputs"): in portable mode, a user plist or a user entry. None: any old one goes. */
+    wrc = remove_uid(o_out, (int)uid);
+  } else if (!production || uid < 0) {
     if (!(itext = inputs_text(inputs.v, inputs.n, NULL, 0))) goto oom;
     if (resolve(&ents, bt, bok, ca.v, ca.n, !production && uid >= 0, &r) != 0) goto oom;
     if (uid >= 0) snprintf(sub, sizeof sub, "uid/%ld", uid);

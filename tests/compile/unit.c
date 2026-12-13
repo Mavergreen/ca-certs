@@ -222,6 +222,38 @@ static int t_parse_missing_and_unparseable(void) {
   return 1;
 }
 
+/* the shared runner (tests/trust-cases/run-compiler-table.sh) names every certificate by its
+ * absolute path, unparseable: ones too; a relative path other than certs/... is still refused */
+static int t_parse_absolute_cert_paths(void) {
+  entries e; char err[200], text[3000]; size_t n; uint8_t *b = slurp("root.der", &n);
+  CHECK(b);
+  snprintf(text, sizeof text, "entry=admin %s/certs/root.der []\nentry=user unparseable:%s/junk.bin result:Deny\n",
+           casedir, casedir);
+  CHECK(parse_text(text, &e, err, sizeof err) == 0);
+  CHECK(e.n == 2);
+  CHECK(e.e[0].der.n == n && memcmp(e.e[0].der.p, b, n) == 0 && e.e[0].der_parseable == 1);
+  CHECK(e.e[1].der.n == 17 && e.e[1].der_parseable == 0);
+  entries_free(&e);
+  CHECK(parse_text("entry=admin root.der []\n", &e, err, sizeof err) == -1);
+  entries_free(&e);
+  free(b); return 1;
+}
+
+/* AllowedError is an SInt32 and is negative in practice (CSSMERR_TP_CERT_EXPIRED is
+ * -2147409654); keyusage:/allowederror: take a sign, and are still ignored (trust-cases 013) */
+static int t_parse_signed_allowederror(void) {
+  entries e; char err[200];
+  CHECK(parse_text("entry=admin certs/root.der policy:ssl,keyusage:4,allowederror:-2147409654,result:TrustRoot\n",
+                   &e, err, sizeof err) == 0);
+  CHECK(e.n == 1 && tsdicts_ssl_result(&e.e[0]) == R_TRUST_ROOT);
+  entries_free(&e);
+  CHECK(parse_text("entry=admin certs/root.der allowederror:-,result:TrustRoot\n", &e, err, sizeof err) == -1);
+  entries_free(&e);
+  CHECK(parse_text("entry=admin certs/root.der keyusage:4x,result:TrustRoot\n", &e, err, sizeof err) == -1);
+  entries_free(&e);
+  return 1;
+}
+
 static int t_parse_domain_fails(void) {
   entries e; char err[200];
   CHECK(parse_text("domain-fails=user\ndomain-fails=system\n", &e, err, sizeof err) == 0);
@@ -1523,6 +1555,8 @@ int main(int argc, char **argv) {
   RUN(parse_minimal);
   RUN(parse_empty_array);
   RUN(parse_missing_and_unparseable);
+  RUN(parse_absolute_cert_paths);
+  RUN(parse_signed_allowederror);
   RUN(parse_domain_fails);
   RUN(parse_rejects_unknown_key);
   RUN(ssl_result_rules);

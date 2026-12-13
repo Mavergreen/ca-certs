@@ -16,7 +16,9 @@ static int hexval(int c) {
   return -1;
 }
 
+/* an optionally signed decimal: KeyUsage and AllowedError are SInt32s, AllowedError negative in practice */
 static int is_number(const char *s) {
+  if (*s == '-') s++;
   if (!*s) return 0;
   for (; *s; s++) if (!isdigit((unsigned char)*s)) return 0;
   return 1;
@@ -120,11 +122,13 @@ static int parse_entry(char *rest, const char *casedir, entry *e, const char **w
     const char *rel = cert; char *path; uint8_t *buf; size_t n; span s, i1, s1, s2;
     int unp = !strncmp(cert, "unparseable:", 12);
     if (unp) rel = cert + 12;
-    else if (strncmp(cert, "certs/", 6)) { *why = "bad cert"; return -1; }
+    else if (strncmp(cert, "certs/", 6) && cert[0] != '/') { *why = "bad cert"; return -1; }
     if (!*rel) { *why = "bad cert"; return -1; }
+    /* an absolute path (the shared runner's) stands as it is; anything else is from casedir */
     path = malloc(strlen(casedir) + strlen(rel) + 2);
     if (!path) { *why = "out of memory"; return -1; }
-    sprintf(path, "%s/%s", casedir, rel);
+    if (rel[0] == '/') strcpy(path, rel);
+    else sprintf(path, "%s/%s", casedir, rel);
     if (read_file(path, &buf, &n) < 0) { free(path); *why = "cannot read cert file"; return -1; }
     free(path);
     e->der.p = buf; e->der.n = n;
