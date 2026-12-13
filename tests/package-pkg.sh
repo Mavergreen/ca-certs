@@ -143,4 +143,9 @@ cmp -s "$T/root/$ld" "$R/payload/$ld" || fail "$ld must ship as committed in pay
 grep -q '<string>dev.mavergreen.ca-certs.compile</string>' "$T/root/$ld" || fail "$ld has the wrong Label"
 grep -q '<string>/usr/local/mavergreen/ca-certs/libexec/ca-certs-compile</string>' "$T/root/$ld" \
   || fail "$ld must run libexec/ca-certs-compile by its installed path"
+# spec: final review minors -- the daemon's stderr (a voided domain, a watchdog expiry) goes to var/log, which the pkg ships
+grep -A1 '<key>StandardErrorPath</key>' "$T/root/$ld" | grep -q '<string>/usr/local/mavergreen/ca-certs/var/log/ca-certs-compile.log</string>' \
+  || fail "$ld must send stderr to var/log/ca-certs-compile.log"
+[ "$(awk -F '\t' '$1 == "./usr/local/mavergreen/ca-certs/var/log" { print $2 " " $3 "/" $4 }' "$T/list")" = "40755 0/0" ] \
+  || fail "the pkg must ship var/log, root:wheel 0755, for the daemon's stderr"
 echo "package-pkg: ok ($n roots, $nd denied certificates in build-0)"

@@ -242,8 +242,10 @@ if grep -qx "$BE" "$SEC/keychain"; then fail "BE's keychain copy must go: $(cat 
 scenario uninstall_removes_var_trust
 setup_applied
 [ -d "$TREE/var/trust/system" ] || fail "setup: the apply must have compiled var/trust: $(ls -R "$TREE/var" 2>&1)"
+mkdir -p "$TREE/var/log"; printf 'a line\n' > "$TREE/var/log/ca-certs-compile.log"
 hook 2>/dev/null || fail "the hook failed"
 [ ! -e "$TREE/var/trust" ] || fail "uninstall must remove var/trust: $(ls -R "$TREE/var/trust")"
+[ ! -e "$TREE/var/log" ] || fail "uninstall must remove var/log, the daemon's stderr: $(ls -R "$TREE/var/log")"
 scenario "...also when nothing is recorded"
 setup_applied
 hook 2>/dev/null || fail "clearing the setup's receipt failed"
@@ -257,6 +259,10 @@ scenario "...but a refusal keeps it"
 setup_applied
 if hook CA_CERTS_BOOTED_ROOT=/ 2>/dev/null; then fail "changes made to another system must not be reported undone"; fi
 [ -d "$TREE/var/trust/system" ] || fail "a refused uninstall removes nothing, var/trust included"
+scenario "...and a refusal keeps var/log too"
+mkdir -p "$TREE/var/log"
+if hook CA_CERTS_BOOTED_ROOT=/ 2>/dev/null; then fail "changes made to another system must not be reported undone"; fi
+[ -d "$TREE/var/log" ] || fail "a refused uninstall removes nothing, var/log included"
 
 scenario uninstall_unloads_daemon_first
 setup_applied
@@ -274,5 +280,23 @@ setup_applied
 printf '%s\n' "$JOB" > "$SEC/launchd/loaded"
 hook CA_CERTS_BOOTED_ROOT=/ 2>/dev/null || :
 [ ! -s "$SEC/launchd/log" ] || fail "another disk's uninstall must not reach launchd: $(cat "$SEC/launchd/log")"
+
+scenario uninstall_failed_undo_reloads_daemon
+# spec: final review I5 -- a hook that stopped the daemon and then dies starts it again, so a failed uninstall doesn't leave trust uncompiled until the next boot
+setup_applied
+mkdir -p "$ROOT/Library/LaunchDaemons"; cp "$R/payload/Library/LaunchDaemons/$JOB.plist" "$ROOT/Library/LaunchDaemons/"
+printf '%s\n' "$JOB" > "$SEC/launchd/loaded"; : > "$SEC/launchd/log"
+if hook FAKE_SEC_FAIL_REMOVE="$D" 2>/dev/null; then fail "a failed removal must fail the hook"; fi
+grep -qx "$JOB" "$SEC/launchd/loaded" || fail "the daemon must be loaded again after a failed undo: $(cat "$SEC/launchd/log")"
+[ "$(sed -n 2p "$SEC/launchd/log")" = "launchctl unload $ROOT/Library/LaunchDaemons/$JOB.plist" ] \
+  && [ "$(tail -1 "$SEC/launchd/log")" = "launchctl load $ROOT/Library/LaunchDaemons/$JOB.plist" ] \
+  || fail "unload, then load again (not -w): $(cat "$SEC/launchd/log")"
+scenario "...and a successful undo leaves it unloaded, as does one that never unloaded it"
+hook 2>/dev/null || fail "the retry failed"
+[ ! -s "$SEC/launchd/loaded" ] || fail "a finished undo must leave the daemon unloaded: $(cat "$SEC/launchd/loaded")"
+setup_applied
+: > "$SEC/launchd/log"
+if hook FAKE_SEC_FAIL_REMOVE="$D" 2>/dev/null; then fail "a failed removal must fail the hook"; fi
+if grep -q 'launchctl load' "$SEC/launchd/log"; then fail "a daemon this hook didn't stop must not be loaded: $(cat "$SEC/launchd/log")"; fi
 
 echo "pre-uninstall: ok"

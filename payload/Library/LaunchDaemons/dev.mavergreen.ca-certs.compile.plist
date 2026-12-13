@@ -8,6 +8,8 @@
 	<array>
 		<string>/usr/local/mavergreen/ca-certs/libexec/ca-certs-compile</string>
 	</array>
+	<key>StandardErrorPath</key>
+	<string>/usr/local/mavergreen/ca-certs/var/log/ca-certs-compile.log</string>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>ThrottleInterval</key>

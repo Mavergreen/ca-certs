@@ -14,13 +14,31 @@ CA_ROOT="${MAVERGREEN_ROOT:-/}"; CA_ROOT="${CA_ROOT%/}"
 #       only after this hook; stopped first, no compile of its own rewrites the receipt while the undo
 #       does, or writes var/trust/ again. Not with -w: a failed uninstall leaves it to start at the next boot
 CA_COMPILE_JOB=dev.mavergreen.ca-certs.compile
+CA_COMPILE_PLIST="$CA_ROOT/Library/LaunchDaemons/$CA_COMPILE_JOB.plist"
+# spec: tests/pre-uninstall.sh uninstall_failed_undo_reloads_daemon -- a hook that stopped the daemon and
+#       then fails starts it again (final review I5), so a failed uninstall leaves trust compiled as before
+unloaded=no; work=""
+on_exit() {
+  rc=$?
+  [ -z "$work" ] || rm -rf "$work"
+  if [ "$rc" != 0 ] && [ "$unloaded" = yes ]; then
+    "$LAUNCHCTL" load "$CA_COMPILE_PLIST" \
+      || echo "ca-certs: could not restart $CA_COMPILE_JOB; it starts again at the next boot" >&2
+  fi
+  exit "$rc"
+}
+trap on_exit EXIT
 if ca_is_booted_root && "$LAUNCHCTL" list "$CA_COMPILE_JOB" >/dev/null 2>&1; then
-  "$LAUNCHCTL" unload "$CA_ROOT/Library/LaunchDaemons/$CA_COMPILE_JOB.plist" \
-    || echo "ca-certs: could not stop $CA_COMPILE_JOB; it may compile while the undo runs" >&2
+  if "$LAUNCHCTL" unload "$CA_COMPILE_PLIST"; then unloaded=yes
+  else echo "ca-certs: could not stop $CA_COMPILE_JOB; it may compile while the undo runs" >&2
+  fi
 fi
 # spec: tests/pre-uninstall.sh uninstall_removes_var_trust -- var/trust/ goes, so consumers fall back to their
 #       upstream behaviour (contract rule 6); a refused or failed undo keeps it, with everything else
-ca_remove_outputs() { rm -rf "$CA_TREE/var/trust" || ca_die "could not remove $CA_TREE/var/trust"; }
+ca_remove_outputs() {
+  rm -rf "$CA_TREE/var/trust" || ca_die "could not remove $CA_TREE/var/trust"
+  rm -rf "$CA_TREE/var/log" || ca_die "could not remove $CA_TREE/var/log"
+}
 # spec: docs/TRUST-POLICY.md #9 -- a receipt that exists but cannot be read dies here
 #       (ca_receipt_changes exits 1), so the uninstall stops with the record and every change in place
 ca_receipt_changes || { ca_remove_outputs; exit 0; }
@@ -29,7 +47,6 @@ ca_cede_to_aquatransport
 # spec: docs/TRUST-POLICY.md #8 and #9 -- the blocked intermediates' settings come off in one import;
 #       a key still there stops the uninstall with its line kept. preexisting ones are never listed
 work="$(mktemp -d "${TMPDIR:-/tmp}/ca-certs-uninstall.XXXXXX")" || ca_die "could not make a temporary directory"
-trap 'rm -rf "$work"' EXIT
 ca_receipt_list blocked > "$work/blocked"
 ca_retire_blocked "$work/blocked" "$work"
 for kind in trusted denied; do

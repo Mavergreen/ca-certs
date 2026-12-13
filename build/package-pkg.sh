@@ -57,6 +57,8 @@ for f in "$S"/distrust/*.pem "$S"/blocked/*.pem; do [ ! -f "$f" ] || set -- "$@"
 perl -e '$t = shift; utime($t, $t, @ARGV) == @ARGV or die "utime: $!\n"' "$EPOCH" "$@" \
   || build_die "could not stamp build-0's inputs"
 T="$P/var/trust"; mkdir -p "$P/var"
+# the LaunchDaemon's StandardErrorPath, var/log/ca-certs-compile.log: launchd won't make the directory
+mkdir -p "$P/var/log"; chmod 755 "$P/var/log"
 "$CA_BUILD/compile-host" --entries /dev/null --bundle "$S/ca-certificates.crt" \
   --distrust "$S/distrust" --blocked "$S/blocked" --out "$T" \
   --inputs-prefix "$P=/usr/local/mavergreen/ca-certs" || build_die "the compiler could not write build-0"
