@@ -282,7 +282,7 @@ hook CA_CERTS_BOOTED_ROOT=/ 2>/dev/null || :
 [ ! -s "$SEC/launchd/log" ] || fail "another disk's uninstall must not reach launchd: $(cat "$SEC/launchd/log")"
 
 scenario uninstall_failed_undo_reloads_daemon
-# spec: final review I5 -- a hook that stopped the daemon and then dies starts it again, so a failed uninstall doesn't leave trust uncompiled until the next boot
+# spec: payload/libexec/mavergreen/pre-uninstall -- a hook that stopped the daemon and then dies starts it again, so a failed uninstall doesn't leave trust uncompiled until the next boot
 setup_applied
 mkdir -p "$ROOT/Library/LaunchDaemons"; cp "$R/payload/Library/LaunchDaemons/$JOB.plist" "$ROOT/Library/LaunchDaemons/"
 printf '%s\n' "$JOB" > "$SEC/launchd/loaded"; : > "$SEC/launchd/log"

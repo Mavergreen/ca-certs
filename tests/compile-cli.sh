@@ -467,7 +467,7 @@ deny_lines "$INTER_DENY" "$ROOT_DENY"
 cmp -s "$O/system/current/deny" "$T/want-deny" || fail "system_plist_records: deny: $(cat "$O/system/current/deny")"
 [ ! -s "$O/system/current/keychain-anchors.pem" ] || fail "system_plist_records: root still anchored"
 grep -q "^$T/sys/deny.plist " "$O/system/current/inputs" || fail "system_plist_records: inputs lack the plist"
-# an admin TrustRoot decides first
+scenario "an admin TrustRoot decides first"
 O="$T/s2"
 pcompile "$O" "$T/bundle.pem" "$T/noblocked" --entries "$T/sys/entries" --admin-plist "$T/sys/trust.plist" \
   --admin-certs "$T/scerts" --system-plist "$T/sys/deny.plist" --system-certs "$T/scerts" \
@@ -475,14 +475,14 @@ pcompile "$O" "$T/bundle.pem" "$T/noblocked" --entries "$T/sys/entries" --admin-
 deny_lines "$INTER_DENY"
 cmp -s "$O/system/current/deny" "$T/want-deny" || fail "system_plist_records: admin: deny: $(cat "$O/system/current/deny")"
 cmp -s "$O/system/current/keychain-anchors.pem" "$T/root.pem" || fail "system_plist_records: admin: root not anchored"
-# a void system plist: one stderr line, and the root store's TrustRoot stands
+scenario "a void system plist: one stderr line, and the root store's TrustRoot stands"
 O="$T/s3"
 pcompile "$O" "$T/bundle.pem" "$T/noblocked" --entries "$T/sys/entries" \
   --system-plist "$T/void.plist" --system-certs "$T/scerts" || fail "system_plist_records: void: exit $?"
 [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF -- "--system-plist $T/void.plist: domain void" "$T/err" \
   || fail "system_plist_records: void: stderr: $(cat "$T/err")"
 cmp -s "$O/system/current/keychain-anchors.pem" "$T/root.pem" || fail "system_plist_records: void: root not anchored"
-# the pair goes together
+scenario "the pair goes together"
 for args in "--system-plist $T/sys/deny.plist" "--system-certs $T/scerts"; do
   # shellcheck disable=SC2086
   rc=0; pcompile "$T/s4" "$T/bundle.pem" "$T/noblocked" --entries "$T/sys/entries" $args || rc=$?
@@ -513,7 +513,7 @@ pcompile "$O" "$T/bundle.pem" "$T/noblocked" --admin-plist "$T/sys/default-deny.
 deny_lines "$INTER_DENY" "$ROOT_DENY" "sha1 $(fp sha1 "$FX/root2.der")" "sha256 $(fp sha256 "$FX/root2.der")"
 cmp -s "$O/system/current/deny" "$T/want-deny" || fail "default_root_record_cli: deny: $(cat "$O/system/current/deny")"
 [ ! -s "$O/system/current/bundle-anchors.pem" ] || fail "default_root_record_cli: root2 still a bundle anchor"
-# a record of root's own in admin keeps the default off it
+scenario "a record of root's own in admin keeps the default off it"
 O="$T/d2"
 tsplist "$T/sys/default-and-own.plist" "$DEFREC" "$(tsentry "$FX/root.der" "$TRUST")"
 pcompile "$O" "$T/no-such-bundle.pem" "$T/noblocked" --admin-plist "$T/sys/default-and-own.plist" --admin-certs "$T/dcerts" \
@@ -535,7 +535,7 @@ pcompile "$O" "$T/bundle.pem" "$T/noblocked" --entries "$T/sys/entries" --admin-
 deny_lines "$INTER_DENY"
 cmp -s "$O/system/current/deny" "$T/want-deny" || fail "plist_key_and_result_rules_cli: lower: deny: $(cat "$O/system/current/deny")"
 cmp -s "$O/system/current/keychain-anchors.pem" "$T/root.pem" || fail "plist_key_and_result_rules_cli: lower: root not anchored"
-# admin Result 7 then Deny: 7 is final and decides; the system Deny never counts, and nothing anchors
+scenario "admin Result 7 then Deny: 7 is final and decides; the system Deny never counts, and nothing anchors"
 O="$T/k2"
 R7='<array><dict><key>kSecTrustSettingsResult</key><integer>7</integer></dict><dict><key>kSecTrustSettingsResult</key><integer>3</integer></dict></array>'
 tsplist "$T/sys/r7.plist" "$(tsentry "$FX/root.der" "$R7")"
@@ -757,7 +757,7 @@ if [ "$darwin" = yes ]; then
       I="$O/uid/$me/current/inputs"
       grep -q "^$UP $(wc -c < "$UP" | tr -d ' ') " "$I" || fail "production_user_outputs: $form: inputs lack the plist: $(cat "$I")"
       LC_ALL=C sort -u "$I" | cmp -s - "$I" || fail "production_user_outputs: $form: inputs not sorted and unique"
-      # spec: final review I4 -- the daemon doesn't watch the user's keychains, so they stay out of inputs
+      # spec: payload/Library/LaunchDaemons/dev.mavergreen.ca-certs.compile.plist WatchPaths -- the daemon does not watch a user's keychains, so they stay out of inputs
       ! grep -qF "$HOME/Library/Keychains/" "$I" || fail "production_user_outputs: $form: inputs name a user keychain: $(grep -F "$HOME/Library/Keychains/" "$I")"
     else
       [ -z "$(uids "$O")" ] || fail "production_user_outputs: macOS 11+: uid/ holds $(uids "$O")"
