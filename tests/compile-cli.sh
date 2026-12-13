@@ -1,6 +1,6 @@
 #!/bin/sh
 # platform: host-agnostic -- portable mode of ca-certs-compile, built with the host cc
-# spec: .superpowers/specs/2026-12-13-trust-compiler-design.md "Outputs", "Command line", "Resolution" step 6
+# spec: src/compile/main.c (command line), src/compile/write.c (outputs), src/compile/resolve.c (resolution)
 set -eu
 R="$(cd "$(dirname "$0")/.." && pwd)"
 . "$R/tests/lib/assert.sh"
@@ -226,7 +226,7 @@ grep -qF "$T/no-such-dir" "$T/err" || fail "missing_deny_dir_fails: message: $(c
 echo "ok missing_deny_dir_fails"
 
 scenario "the trust-settings plist path (--admin-plist/--user-plist)"
-# spec: .superpowers/specs/2026-12-13-trust-compiler-design.md "Amendment (2026-12-13)", "User domain"
+# spec: src/compile/tsplist.c, src/compile/userplist.c -- the admin and user domains read from trust-settings plists
 tbs() {
   openssl asn1parse -inform DER -in "$2" | awk -v want="$1" '
     /:d=2 / {
@@ -392,7 +392,7 @@ for args in "--admin-plist $T/bad.plist --admin-certs $T/nocerts" \
   grep -qF "$want" "$T/err" || fail "plist_void_one_stderr_line: '$args' message: $(cat "$T/err")"
   case "$args" in --uid*) sub=uid/501 ;; *) sub=system ;; esac
   [ -f "$O/$sub/current/format" ] || fail "plist_void_one_stderr_line: '$args' not published"
-  # spec: .superpowers/specs/2026-12-13-trust-compiler-design.md "Amendment (2026-12-13, shipyard ruling A)" -- root2's Deny went with its domain: only ca-certs' own denies remain, and root2 stays a bundle anchor
+  # spec: src/compile/tsplist.c -- a plist Apple would refuse voids its domain; root2's Deny went with its domain: only ca-certs' own denies remain, and root2 stays a bundle anchor
   deny_lines "$INTER_DENY"
   cmp -s "$O/$sub/current/deny" "$T/want-deny" || fail "plist_void_one_stderr_line: '$args' deny: $(cat "$O/$sub/current/deny")"
   cmp -s "$O/$sub/current/bundle-anchors.pem" "$T/bundle.pem" || fail "plist_void_one_stderr_line: '$args' bundle anchors"
@@ -444,7 +444,7 @@ if [ "$darwin" = yes ]; then
   me="$(id -u)"
   guid="$(dscl . -read "/Users/$(id -un)" GeneratedUID | sed 's/^GeneratedUID: *//')"
   case "$guid" in ????????-????-????-????-????????????) ;; *) fail "production: no GeneratedUID for $(id -un): $guid" ;; esac
-  # spec: .superpowers/specs/2026-12-13-trust-compiler-design.md "Spike first" -- outcome (b): from macOS 11 (Darwin 20) on, no per-user outputs
+  # spec: src/compile/main.c user_outputs_supported -- outcome (b): from macOS 11 (Darwin 20) on, no per-user outputs
   if [ "$(uname -r | cut -d. -f1)" -ge 20 ]; then users=no; else users=yes; fi
   TS="$T/ts"; PT="$T/ptree"
   mkdir -p "$TS" "$PT/share/ca-certs/distrust" "$PT/share/ca-certs/blocked"

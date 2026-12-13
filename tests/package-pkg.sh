@@ -80,10 +80,35 @@ for pem in "$tree"/share/ca-certs/distrust/*.pem "$tree"/share/ca-certs/blocked/
   for alg in sha256 sha1; do
     h="$(fp "$alg" "$pem")" || fail "openssl cannot read $pem"
     grep -qx "$alg $h" "$b0/deny" || fail "build-0's deny lacks '$alg $h' for ${pem#"$tree"/}"
+    [ "$alg" = sha1 ] || printf '%s\n' "$h" >> "$T/denied-all"
   done
   nd=$((nd + 1))
 done
 [ "$nd" -gt 0 ] || fail "no distrust or blocked certificates to check build-0's deny against"
+LC_ALL=C sort -u "$T/denied-all" > "$T/denied"
+nu="$(wc -l < "$T/denied" | tr -d ' ')"
+[ "$(wc -l < "$b0/deny" | tr -d ' ')" = "$((2 * nu))" ] \
+  || fail "build-0's deny must hold exactly a sha256 and a sha1 line for each of the $nu distinct distrust and blocked certificates ($((2 * nu)) lines), holds $(wc -l < "$b0/deny" | tr -d ' ')"
+fps() {
+  rm -rf "$T/split"; mkdir "$T/split"
+  awk -v d="$T/split" '/-----BEGIN CERTIFICATE-----/ { n++; f = d "/" n ".pem" } f { print > f } /-----END CERTIFICATE-----/ { close(f); f = "" }' "$1"
+  : > "$2"
+  for c in "$T"/split/*.pem; do
+    [ -f "$c" ] || continue
+    fp sha256 "$c" >> "$2" || fail "openssl cannot read a certificate in $1"
+  done
+}
+fps "$b0/bundle-anchors.pem" "$T/anchors"
+fps "$tree/share/ca-certs/ca-certificates.crt" "$T/bundle-all"
+LC_ALL=C sort -u "$T/bundle-all" > "$T/bundle"
+if grep -qx -F -f "$T/anchors" "$T/denied"; then
+  fail "build-0's bundle-anchors.pem holds a certificate its deny names: $(grep -x -F -f "$T/anchors" "$T/denied" | head -1)"
+fi
+nb="$(wc -l < "$T/bundle" | tr -d ' ')"
+nbd="$(LC_ALL=C comm -12 "$T/bundle" "$T/denied" | wc -l | tr -d ' ')"
+na="$(wc -l < "$T/anchors" | tr -d ' ')"
+[ "$na" = "$((nb - nbd))" ] \
+  || fail "build-0's bundle-anchors.pem must hold each of the bundle's $nb certificates but the $nbd it denies ($((nb - nbd))), holds $na"
 awk -F '\t' '$1 ~ /^\.\/usr\/local\/mavergreen\/ca-certs\/var\/trust\// && $2 ~ /^100/ && $2 != "100644" { bad = 1 } END { exit bad }' "$T/list" \
   || fail "every file under var/trust must be mode 0644, as the compiler writes them"
 

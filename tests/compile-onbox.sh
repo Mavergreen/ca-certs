@@ -1,6 +1,6 @@
 #!/bin/sh
 # platform: macOS-only -- reads this Mac's trust settings; run as root on the 10.9 VM and the booked macOS runners
-# spec: .superpowers/specs/2026-12-13-trust-compiler-design.md "Inputs", "Resolution", "User domain", "Outputs", "Tests" (on-box)
+# spec: src/compile/macos_sec.c, src/compile/userplist.c, src/compile/resolve.c, src/compile/write.c -- production mode held against Security.framework on a real Mac
 #   usage: CA_CERTS_ONBOX=1 compile-onbox.sh
 #          Builds ca-certs-compile with the host cc (or uses $CA_CERTS_COMPILE) and runs its production
 #          mode against this Mac's trust settings, with a temporary tree standing in for the installed
@@ -65,7 +65,7 @@ admin_xml() {
   fi
 }
 
-# spec: .superpowers/specs/2026-12-13-trust-compiler-design.md "Amendment (2026-12-13)" -- since the admin domain is read through its external representation, the debug lines cover every one of the export's entries, whether or not its certificate is in a keychain: every SHA-1, and whether it is TLS-denied by ca_ssl_denied_in_xml's rules.
+# spec: src/compile/macos_sec.c sec_admin_export -- since the admin domain is read through its external representation, the debug lines cover every one of the export's entries, whether or not its certificate is in a keychain: every SHA-1, and whether it is TLS-denied by ca_ssl_denied_in_xml's rules.
 scenario "admin_matches_security: the reader's admin results agree with all of trust-settings-export and today's shell rules"
 compile
 admin_xml > "$T/admin.xml"
@@ -107,7 +107,7 @@ case "$(sw_vers -productVersion)" in
   ;;
 *) echo "    never_trust_reaches_deny: 10.9 only -- skipped on $(sw_vers -productVersion)" ;;
 esac
-# spec: .superpowers/specs/2026-12-13-trust-compiler-design.md "User domain" -- the user domain is read from the user's plist as root, not through Security.framework; here it is held against SecTrustSettingsCopyTrustSettings run as that user. The test user is CA_CERTS_ONBOX_USER, else the user sudo ran this for.
+# spec: src/compile/userplist.c -- the user domain is read from the user's plist as root, not through Security.framework; here it is held against SecTrustSettingsCopyTrustSettings run as that user. The test user is CA_CERTS_ONBOX_USER, else the user sudo ran this for.
 scenario "user_matches_security: root's plist path agrees with Security.framework run as the user"
 if [ "$(uname -r | cut -d. -f1)" -ge 20 ]; then
   echo "SKIP user_matches_security: macOS 11 and later get no per-user outputs (outcome (b) of the Task 0 spike)"
@@ -121,7 +121,7 @@ else
   want=""
   case "$(sw_vers -productVersion)" in
   10.9|10.9.*)
-    # spec: .superpowers/specs/2026-12-13-trust-compiler-design.md "Tests" (on-box) -- two known settings, so the comparison can't pass on nothing: a Deny (SSL) on one test root and a TrustRoot on another, both self-signed, in $TU's user domain. cleanup removes them.
+    # spec: tests/compile-onbox.sh user_matches_security -- two known settings, so the comparison can't pass on nothing: a Deny (SSL) on one test root and a TrustRoot on another, both self-signed, in $TU's user domain. cleanup removes them.
     for kind in deny trust; do
       openssl req -x509 -newkey rsa:2048 -nodes -keyout "$T/u-$kind.key" -out "$T/u-$kind.pem" -days 2 \
         -subj "/CN=ca-certs-compile onbox user $kind $$" >/dev/null 2>&1 || fail "could not make the user $kind root"
@@ -146,7 +146,7 @@ $T/u-$kind.pem $h"
   CA_CERTS_TREE="$TREE" "$B" --out "$OUT" --uid "$tuid" 2> "$T/err" || { cat "$T/err" >&2; fail "production --uid $tuid failed"; }
   [ ! -s "$T/err" ] || { cat "$T/err" >&2; fail "user_matches_security: production --uid wrote stderr (above)"; }
   D="$OUT/uid/$tuid/current/deny"
-  # spec: .superpowers/specs/2026-12-13-trust-compiler-design.md "Tests" (on-box) -- the seeded two must be among what Security reports, with the results they were given
+  # spec: tests/compile-onbox.sh user_matches_security -- the seeded two must be among what Security reports, with the results they were given
   for w in $want; do
     grep -qx "${w%%:*} ${w##*:}" "$T/user-dump" \
       || fail "user_matches_security: Security does not report ${w%%:*} as ${w##*:} for $TU: $(cat "$T/user-dump")"
