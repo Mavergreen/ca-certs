@@ -44,5 +44,5 @@ against `libexec/ca-certs-compile` with `run-compiler-table.sh`. A product confo
 row gives the verdict its `case` file states, and passes the DANE-EE and pinned-key check `README`
 describes.
 
-The compiler's command line, test-only flags and environment hooks are in `docs/ca-certs-compile.md` in
-the ca-certs source tree.
+The compiler's command line, test-only flags and environment hooks are for people working on the compiler:
+https://github.com/Mavergreen/ca-certs/blob/main/docs/ca-certs-compile.md
