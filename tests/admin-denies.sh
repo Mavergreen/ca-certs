@@ -1,17 +1,16 @@
 #!/bin/sh
-# platform: macOS-only -- sources ca-certs-lib.sh, the applier's library, which only runs on macOS
+# platform: host-agnostic -- the on-box tests' TLS-deny oracle, tests/lib/ssl-denied.sh, is awk
 # spec: docs/TRUST-POLICY.md #13
 set -eu
 R="$(cd "$(dirname "$0")/.." && pwd)"
 . "$R/tests/lib/assert.sh"
 T="$(mktemp -d "${TMPDIR:-/tmp}/cadenies.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
-CA_ROOT="$T/root"
-. "$R/payload/libexec/ca-certs-lib.sh"
+. "$R/tests/lib/ssl-denied.sh"
 
 scenario "a real 10.9 export: the 25 withdrawn roots are denied for TLS, and nothing else is"
 for f in "$R"/withdrawn/*.pem; do openssl x509 -noout -fingerprint -sha1 -in "$f" | sed 's/.*=//' | tr -d :; done | sort > "$T/want"
-ca_ssl_denied_in_xml < "$R/tests/fixtures/admin-trust-settings-10.9.xml" | sort > "$T/got"
+ssl_denied_in_xml < "$R/tests/fixtures/admin-trust-settings-10.9.xml" | sort > "$T/got"
 diff "$T/want" "$T/got" || fail "the fixture holds ca-certs' 18 TLS-only denials and AquaTransport's 7 for every use; want exactly the 25 withdrawn roots (diff above)"
 
 xml() {  # one certificate's trustSettings array, as real exports write it
@@ -33,7 +32,7 @@ denied() {  # LABEL WANT(yes|no) SETTINGS...
 $*
 </array>
 "
-  got=no; [ -z "$(xml "$body" | ca_ssl_denied_in_xml)" ] || got=yes
+  got=no; [ -z "$(xml "$body" | ssl_denied_in_xml)" ] || got=yes
   [ "$got" = "$want" ] || fail "$label: want denied=$want, got $got"
 }
 scenario "settings apply in order, as Apple's and Go's evaluation do: the first one that decides TLS wins"
@@ -48,6 +47,6 @@ $(setting '' '' 3)"
 denied "a deny for email, then a deny for every use" yes "$(setting "$SMIME" '' 3)
 $(setting '' '' 3)"
 denied "a setting with no result is trust" no "$(setting "$SSL" '' '')"
-[ -z "$(xml '' | ca_ssl_denied_in_xml)" ] || fail "a certificate with no trustSettings is trusted for every use, not denied"
+[ -z "$(xml '' | ssl_denied_in_xml)" ] || fail "a certificate with no trustSettings is trusted for every use, not denied"
 
 echo "admin-denies: ok"

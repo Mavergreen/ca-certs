@@ -10,7 +10,7 @@ set -eu
 [ "${CA_CERTS_ONBOX:-}" = 1 ] || { echo "SKIP compile-onbox: set CA_CERTS_ONBOX=1 on a Mac whose trust settings it may change"; exit 77; }
 R="$(cd "$(dirname "$0")/.." && pwd)"
 . "$R/tests/lib/assert.sh"
-CA_ROOT="" . "$R/payload/libexec/ca-certs-lib.sh"
+. "$R/tests/lib/ssl-denied.sh"
 T="$(mktemp -d "${TMPDIR:-/tmp}/caonbox-compile.XXXXXX")"
 added=no
 user_added=""   # the user-domain test certificates added for $TU, as "PEM SHA1" lines
@@ -65,16 +65,16 @@ admin_xml() {
   fi
 }
 
-# spec: src/compile/macos_sec.c sec_admin_export -- since the admin domain is read through its external representation, the debug lines cover every one of the export's entries, whether or not its certificate is in a keychain: every SHA-1, and whether it is TLS-denied by ca_ssl_denied_in_xml's rules.
+# spec: src/compile/macos_sec.c sec_admin_export -- since the admin domain is read through its external representation, the debug lines cover every one of the export's entries, whether or not its certificate is in a keychain: every SHA-1, and whether it is TLS-denied by tests/lib/ssl-denied.sh's rules (the shell's own, kept apart from the compiler).
 scenario "admin_matches_security: the reader's admin results agree with all of trust-settings-export and today's shell rules"
 compile
 admin_xml > "$T/admin.xml"
 grep -o '<key>[0-9A-F]\{40\}</key>' "$T/admin.xml" | sed 's/<key>//; s/<\/key>//' | tr 'A-F' 'a-f' | LC_ALL=C sort > "$T/want-certs"
-ca_ssl_denied_in_xml < "$T/admin.xml" | tr 'A-F' 'a-f' | LC_ALL=C sort > "$T/want-denied"
+ssl_denied_in_xml < "$T/admin.xml" | tr 'A-F' 'a-f' | LC_ALL=C sort > "$T/want-denied"
 sed -n 's/^admin \([0-9a-f]\{40\}\) [0-9]*$/\1/p' "$T/err" | LC_ALL=C sort > "$T/got-certs"
 sed -n 's/^admin \([0-9a-f]\{40\}\) 3$/\1/p' "$T/err" | LC_ALL=C sort > "$T/got-denied"
 diff "$T/want-certs" "$T/got-certs" >&2 || fail "the reader's admin certificates are not trust-settings-export's (diff above)"
-diff "$T/want-denied" "$T/got-denied" >&2 || fail "the reader's admin TLS denies are not ca_ssl_denied_in_xml's (diff above)"
+diff "$T/want-denied" "$T/got-denied" >&2 || fail "the reader's admin TLS denies are not ssl_denied_in_xml's (diff above)"
 [ "$(wc -l < "$T/got-certs")" = "$(wc -l < "$T/want-certs")" ] || fail "the reader's admin entry count is not the export's"
 echo "    $(wc -l < "$T/got-certs" | tr -d ' ') admin certificates, $(wc -l < "$T/got-denied" | tr -d ' ') denied for TLS"
 

@@ -105,7 +105,10 @@ printf '%s\n' "$SMOKE" | grep -q 'sudo arch -arm64 "$tree/libexec/ca-certs-compi
   || fail "modern-smoke must run the installed compiler's arm64 slice by name (arch -arm64), so Rosetta cannot stand in for it"
 printf '%s\n' "$SMOKE" | grep -q 'mavergreen-trust 1' || fail "modern-smoke must check the format line"
 printf '%s\n' "$SMOKE" | grep -q 'openssl x509' || fail "modern-smoke must parse every anchor certificate"
-printf '%s\n' "$SMOKE" | grep -q 'build-0' || fail "modern-smoke must check the shipped build-0 survives the first compile"
+# spec: payload/libexec/ca-certs-lib.sh ca_compile -- the postinstall and the daemon's RunAtLoad compile too, so which build is current is not the smoke's to know
+if printf '%s\n' "$SMOKE" | grep -q 'build-[01]'; then fail "modern-smoke must not assume which build is current: the postinstall and RunAtLoad compile before it does"; fi
+printf '%s\n' "$SMOKE" | grep -qF 'build-[0-9]*' || fail "modern-smoke must check that current names a build-<n>"
+printf '%s\n' "$SMOKE" | grep -qF '[ -d "$b" ]' || fail "modern-smoke must check that the build current names exists"
 printf '%s\n' "$SMOKE" | tail -n 2 | head -n 1 | grep -qxF 'sudo /usr/local/bin/mavergreen uninstall ca-certs' \
   || fail "modern-smoke must uninstall after the checks, whatever they found, so the runner is left as it was"
 

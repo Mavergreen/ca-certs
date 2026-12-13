@@ -424,7 +424,7 @@ jobs:
           fi
           [ "$status" -eq 0 ] || { echo "acceptance-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
 
-      # spec: tests/package-pkg.sh pkg_has_build0 -- the outputs every consumer reads, compiled once from the shipped build-0
+      # spec: tests/package-pkg.sh pkg_has_build0 -- the outputs every consumer reads, compiled on the installed product
       - name: The arm64 compiler on the installed pkg
         run: |
           set -eu
@@ -438,15 +438,18 @@ jobs:
             rc=0; sudo arch -arm64 "$tree/libexec/ca-certs-compile" 2> "$RUNNER_TEMP/compile.err" || rc=$?
             cat "$RUNNER_TEMP/compile.err"
             [ "$rc" -eq 0 ] || err "the arm64 ca-certs-compile exited $rc"
+            # spec: payload/libexec/ca-certs-lib.sh ca_compile -- the postinstall and the daemon's RunAtLoad compile too, so any build-<n> may be current
             sys="$tree/var/trust/system"
-            [ "$(readlink "$sys/current")" = build-1 ] || err "system/current is $(readlink "$sys/current"), want build-1: the first compile follows the shipped build-0"
-            [ -d "$sys/build-0" ] || err "the first compile removed the shipped build-0, which it must keep as current's predecessor"
-            b="$sys/build-1"
-            [ "$(cat "$b/format")" = "mavergreen-trust 1" ] || err "build-1's format is not the single line 'mavergreen-trust 1'"
+            cur="$(readlink "$sys/current")" || err "system/current is not a symlink"
+            case "$cur" in build-[0-9]*) ;; *) err "system/current is '$cur', not build-<n>" ;; esac
+            case "${cur#build-}" in *[!0-9]*) err "system/current is '$cur', not build-<n>" ;; esac
+            b="$sys/$cur"
+            [ -d "$b" ] || err "system/current names $cur, which does not exist"
+            [ "$(cat "$b/format")" = "mavergreen-trust 1" ] || err "$cur's format is not the single line 'mavergreen-trust 1'"
             if grep -v -E '^(sha256 [0-9a-f]{64}|sha1 [0-9a-f]{40})$' "$b/deny" | grep -q .; then
-              err "build-1's deny has a line other than 'sha256 <hex>' or 'sha1 <hex>'"
+              err "$cur's deny has a line other than 'sha256 <hex>' or 'sha1 <hex>'"
             fi
-            LC_ALL=C sort -u -c "$b/deny" || err "build-1's deny is not sorted without duplicates"
+            LC_ALL=C sort -u -c "$b/deny" || err "$cur's deny is not sorted without duplicates"
             for f in keychain-anchors.pem bundle-anchors.pem; do
               d="$RUNNER_TEMP/split-$f"; mkdir -p "$d"
               awk -v d="$d" '/-----BEGIN CERTIFICATE-----/ { n++; o = sprintf("%s/%05d.pem", d, n) } o { print > o } /-----END CERTIFICATE-----/ { close(o); o = "" }' "$b/$f"
@@ -459,8 +462,8 @@ jobs:
               [ "$n" -eq "$(grep -c -e '-----BEGIN CERTIFICATE-----' "$b/$f" || :)" ] || err "$f has a BEGIN without its END"
               echo "$f: $n certificates"
             done
-            [ -s "$b/bundle-anchors.pem" ] || err "build-1's bundle-anchors.pem is empty"
-            [ -s "$b/inputs" ] || err "build-1's inputs is empty"
+            [ -s "$b/bundle-anchors.pem" ] || err "$cur's bundle-anchors.pem is empty"
+            [ -s "$b/inputs" ] || err "$cur's inputs is empty"
           ) || status=$?
           sudo /usr/local/bin/mavergreen uninstall ca-certs
           [ "$status" -eq 0 ]

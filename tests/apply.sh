@@ -7,6 +7,12 @@ R="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d "${TMPDIR:-/tmp}/caapply.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export SECURITY="$R/tests/fake-security/security"
+# spec: payload/libexec/ca-certs-lib.sh ca_compile -- every apply on the running system compiles through
+#       the CA_CERTS_COMPILE seam, a host-built compiler in portable mode, and launchctl is a fake: no run
+#       here reaches this Mac's trust outputs or launchd
+. "$R/tests/lib/compile-seam.sh"
+mkdir "$T/seam"; compile_seam "$T/seam"
+export CA_CERTS_COMPILE="$T/seam/compile" LAUNCHCTL="$R/tests/fake-launchctl/launchctl"
 n=0
 mkcert() {
   openssl req -x509 -newkey rsa:2048 -nodes -keyout "$T/key" -out "$T/new.pem" -days 2 -subj "/CN=$1" >/dev/null 2>&1
@@ -17,12 +23,14 @@ mkcert() {
 fresh() {
   n=$((n + 1)); ROOT="$T/root$n"; SEC="$T/sec$n"
   TREE="$ROOT/usr/local/mavergreen/ca-certs"; VAR="$ROOT/usr/local/mavergreen/var/ca-certs"
-  mkdir -p "$TREE/libexec/mavergreen" "$TREE/share/ca-certs/trusted" "$TREE/share/ca-certs/distrust" "$TREE/share/ca-certs/blocked" "$SEC" "$ROOT/Library/Keychains"
+  mkdir -p "$TREE/libexec/mavergreen" "$TREE/share/ca-certs/trusted" "$TREE/share/ca-certs/distrust" "$TREE/share/ca-certs/blocked" "$TREE/var" "$SEC" "$ROOT/Library/Keychains"
   cp "$R/payload/libexec/ca-certs-apply" "$R/payload/libexec/ca-certs-lib.sh" "$TREE/libexec/"
   cp "$R/payload/libexec/mavergreen/pre-uninstall" "$TREE/libexec/mavergreen/" 2>/dev/null || :
   echo 3.130.0 > "$TREE/share/ca-certs/nss-version"
-  export FAKE_SEC_STATE="$SEC" FAKE_SEC_ROOT="$ROOT" CA_CERTS_BOOTED_ROOT="$ROOT" CA_CERTS_OS_VERSION=10.9.5
-  unset FAKE_SEC_SILENT_ADD FAKE_SEC_FAIL_REMOVE FAKE_SEC_FAIL_IMPORT
+  mkdir -p "$SEC/launchd"
+  export FAKE_SEC_STATE="$SEC" FAKE_SEC_ROOT="$ROOT" CA_CERTS_BOOTED_ROOT="$ROOT" CA_CERTS_OS_VERSION=10.9.5 \
+    FAKE_COMPILE_LOG="$SEC/compile.log" FAKE_LAUNCHCTL_STATE="$SEC/launchd"
+  unset FAKE_SEC_SILENT_ADD FAKE_SEC_FAIL_REMOVE FAKE_SEC_FAIL_IMPORT FAKE_SEC_UNLOADABLE_AFTER_IMPORT
 }
 apply() { env "$@" sh "$TREE/libexec/ca-certs-apply" --root "$ROOT"; }
 has() { grep -q "^$1\$" "$VAR/receipt" || fail "receipt lacks '$1':
@@ -575,11 +583,25 @@ mkbundle() {  # the bundle the pkg ships: share/ca-certs/ca-certificates.crt, it
   done
   mkdir -p "$TREE/etc/openssl/certs"; cp "$_b" "$TREE/etc/openssl/certs/ca-certificates.crt"; cp "$_b" "$T/pristine$n"
 }
-bundle_has() { grep -qx "# $1" "$TREE/etc/openssl/certs/ca-certificates.crt"; }
-bundle_ok() {  # every label in the contract bundle is followed by exactly one certificate
-  [ "$(grep -c '^# ' "$TREE/etc/openssl/certs/ca-certificates.crt")" = "$(grep -c 'BEGIN CERTIFICATE' "$TREE/etc/openssl/certs/ca-certificates.crt")" ] \
-    || fail "the rewritten bundle lost its shape: $(cat "$TREE/etc/openssl/certs/ca-certificates.crt")"
+sha1s_in() {  # BUNDLE: the SHA-1 of each certificate in it, one per line, sorted
+  rm -rf "$T/blk"; mkdir "$T/blk"
+  awk -v d="$T/blk" '/-----BEGIN CERTIFICATE-----/ { f = sprintf("%s/%05d.pem", d, ++i) } f { print > f } /-----END CERTIFICATE-----/ { close(f); f = "" }' "$1"
+  for _c in "$T"/blk/*.pem; do
+    [ -f "$_c" ] || continue
+    openssl x509 -noout -fingerprint -sha1 -in "$_c" | sed 's/.*=//' | tr -d :
+  done | LC_ALL=C sort
 }
+bundle_has() { sha1s_in "$TREE/etc/openssl/certs/ca-certificates.crt" | grep -qx "$1"; }
+as_shipped() {  # the contract bundle holds every root the shipped one does
+  [ "$(sha1s_in "$TREE/etc/openssl/certs/ca-certificates.crt")" = "$(LC_ALL=C sort "$TREE/share/ca-certs/ca-certificates.sha1")" ] \
+    || fail "$1: $(cat "$TREE/etc/openssl/certs/ca-certificates.crt")"
+}
+bundle_ok() {  # bundle_equals_system_bundle_anchors: the contract bundle is the system output's bundle anchors
+  [ -f "$TREE/var/trust/system/current/bundle-anchors.pem" ] || fail "no system output was compiled: $(ls -R "$TREE/var" 2>&1)"
+  cmp -s "$TREE/etc/openssl/certs/ca-certificates.crt" "$TREE/var/trust/system/current/bundle-anchors.pem" \
+    || fail "the contract bundle is not var/trust/system/current/bundle-anchors.pem: $(cat "$TREE/etc/openssl/certs/ca-certificates.crt")"
+}
+compiles() { _cn="$(grep -c '^compile ' "$SEC/compile.log" 2>/dev/null || :)"; [ "${_cn:-0}" = "$1" ] || fail "$2: compiled ${_cn:-0} times, want $1: $(cat "$SEC/compile.log" 2>/dev/null)"; }
 
 scenario "a root the admin trust settings deny for TLS is left out of the bundle, and the receipt says so"
 fresh
@@ -609,7 +631,8 @@ mkbundle
 "$SECURITY" add-trusted-cert -d -r deny -p smime -k kc "$TREE/share/ca-certs/trusted/$A.pem"
 "$SECURITY" add-trusted-cert -d -r deny -p ssl -s www.example.com -k kc "$TREE/share/ca-certs/trusted/$B.pem"
 apply 2>/dev/null || fail "apply failed"
-cmp -s "$TREE/etc/openssl/certs/ca-certificates.crt" "$T/pristine$n" || fail "neither deny is a TLS deny for the root: the bundle must stay as shipped"
+as_shipped "neither deny is a TLS deny for the root: the bundle must hold every shipped root"
+bundle_ok
 if grep -q '^bundle-omitted ' "$VAR/receipt"; then fail "nothing was left out: $(cat "$VAR/receipt")"; fi
 
 scenario "macOS 11 and later: no trust setting changes, but the bundle still leaves out what the admin settings deny"
@@ -634,13 +657,80 @@ apply CA_CERTS_BOOTED_ROOT="$T" 2>/dev/null || fail "apply failed"
 cmp -s "$TREE/etc/openssl/certs/ca-certificates.crt" "$T/pristine$n" || fail "the running system's settings say nothing about another disk: leave its bundle as shipped"
 if grep -q '^bundle-omitted ' "$VAR/receipt"; then fail "nothing was left out: $(cat "$VAR/receipt")"; fi
 
-scenario "no admin trust settings at all: the bundle stays as shipped"
+scenario "no admin trust settings at all: the bundle holds every shipped root"
 fresh
 A="$(mkcert a "$TREE/share/ca-certs/trusted")"
 mkbundle
 rm -f "$SEC/admin"
 apply CA_CERTS_OS_VERSION=11.0 2>/dev/null || fail "apply failed"
-cmp -s "$TREE/etc/openssl/certs/ca-certificates.crt" "$T/pristine$n" || fail "with nothing denied, the bundle must stay as shipped"
+as_shipped "with nothing denied, the bundle must hold every shipped root"
+bundle_ok
+
+scenario bundle_equals_system_bundle_anchors
+fresh
+A="$(mkcert a "$TREE/share/ca-certs/trusted")"; B="$(mkcert b "$TREE/share/ca-certs/trusted")"
+D="$(mkcert d "$TREE/share/ca-certs/distrust")"
+mkbundle
+"$SECURITY" add-trusted-cert -d -r deny -p ssl -k kc "$TREE/share/ca-certs/trusted/$B.pem"
+apply 2>/dev/null || fail "apply failed"
+bundle_ok
+[ "$(readlink "$TREE/var/trust/system/current")" = build-1 ] || fail "one compile, one build: $(ls "$TREE/var/trust/system")"
+grep -qx "sha1 $(printf '%s' "$B" | tr 'A-F' 'a-f')" "$TREE/var/trust/system/current/deny" \
+  || fail "the system output must deny B, as the admin domain does: $(cat "$TREE/var/trust/system/current/deny")"
+
+scenario apply_compiles_once_on_running_system
+fresh
+A="$(mkcert a "$TREE/share/ca-certs/trusted")"; mkblocked ca >/dev/null
+mkbundle
+apply 2>/dev/null || fail "apply failed"
+compiles 1 "Mac OS X 10.x, the running system"
+grep -q -- "--contract-tree $TREE" "$SEC/compile.log" || fail "the compile must publish this tree's contract bundle: $(cat "$SEC/compile.log")"
+fresh
+mkcert a "$TREE/share/ca-certs/trusted" >/dev/null; mkbundle
+apply CA_CERTS_OS_VERSION=11.7.10 2>/dev/null || fail "apply on 11 failed"
+compiles 1 "macOS 11, the running system"
+apply CA_CERTS_OS_VERSION=11.7.10 2>/dev/null || fail "apply on 11 with a recorded receipt failed"
+compiles 2 "macOS 11, a second run"
+
+scenario apply_skips_compile_off_booted
+fresh
+mkcert a "$TREE/share/ca-certs/trusted" >/dev/null; mkbundle
+apply CA_CERTS_BOOTED_ROOT="$T" 2>/dev/null || fail "apply on a disk that wasn't booted failed"
+compiles 0 "a disk that wasn't booted"
+[ ! -e "$TREE/var/trust/system/build-1" ] || fail "a disk that wasn't booted keeps its shipped output: $(ls "$TREE/var/trust/system")"
+apply CA_CERTS_BOOTED_ROOT="$T" CA_CERTS_OS_VERSION=11.7.10 2>/dev/null || fail "apply on another macOS 11 disk failed"
+compiles 0 "a macOS 11 disk that wasn't booted"
+
+scenario "a compile that fails fails the apply, saying so"
+fresh
+mkcert a "$TREE/share/ca-certs/trusted" >/dev/null; mkbundle
+rmdir "$TREE/share/ca-certs/blocked"
+if apply 2>"$T/err"; then fail "a failed compile must fail the apply"; fi
+grep -q 'could not compile' "$T/err" || fail "the failure must say the compile failed: $(cat "$T/err")"
+if grep -q '^applied ' "$VAR/receipt"; then fail "a run whose compile failed is not applied: $(cat "$VAR/receipt")"; fi
+
+# spec: docs/TRUST-POLICY.md #9 -- one malformed record makes Apple drop the whole admin domain, every
+#       Deny with it, so every import is followed by an export, which fails when the domain cannot load
+scenario apply_fails_if_import_leaves_admin_unloadable
+fresh
+PRE="$(mkcert pre "$T")"
+"$SECURITY" add-trusted-cert -d -r trustRoot -k kc "$T/$PRE.pem"
+mkblocked ua >/dev/null; mkblocked ub >/dev/null
+if apply FAKE_SEC_UNLOADABLE_AFTER_IMPORT=1 2>"$T/err"; then fail "an import that leaves the admin domain unloadable must fail the apply"; fi
+grep -q 'unloadable' "$T/err" || fail "the failure must say the admin trust settings no longer load: $(cat "$T/err")"
+grep -qF "$VAR/trust-settings-backup.plist" "$T/err" || fail "the failure must name the backup to restore: $(cat "$T/err")"
+[ "$(grep -c . "$T/err")" = 1 ] || fail "the failure is one line: $(cat "$T/err")"
+compiles 0 "an unloadable admin domain stops the run"
+if grep -q '^applied ' "$VAR/receipt"; then fail "the run did not finish: $(cat "$VAR/receipt")"; fi
+
+scenario apply_import_leaves_admin_loadable
+fresh
+mkblocked la >/dev/null; mkblocked lb >/dev/null
+: > "$SEC/log"
+apply 2>/dev/null || fail "apply failed"
+awk 'p { print; exit } /^trust-settings-import / { p = 1 }' "$SEC/log" | grep -q '^trust-settings-export -d ' \
+  || fail "the import must be followed at once by an export that proves the admin domain still loads: $(cat "$SEC/log")"
+grep -q '^applied ' "$VAR/receipt" || fail "the run must finish: $(cat "$VAR/receipt")"
 
 # spec: docs/TRUST-POLICY.md #12 -- AquaTransport's 2026.10.21 component denied AAA Certificate Services for
 #       every use and withdrew that in 2026.11.03, but its installer only adds, so the deny stays. ca-certs
@@ -687,7 +777,8 @@ if grep -q '^remove-trusted-cert' "$SEC/log"; then fail "a re-run must remove no
 has "aquatransport-withdrawn $W"
 
 scenario "uninstall never puts AquaTransport's withdrawn deny back"
-sh "$TREE/libexec/mavergreen/pre-uninstall" 2>/dev/null || fail "pre-uninstall failed"
+# platform: MAVERGREEN_ROOT names the test volume; without it the hook would read this Mac's own receipt
+MAVERGREEN_ROOT="$ROOT/" sh "$TREE/libexec/mavergreen/pre-uninstall" 2>/dev/null || fail "pre-uninstall failed"
 absent "$W"
 
 scenario "a withdrawn deny is left alone without AquaTransport's root component installed"
@@ -733,6 +824,6 @@ if apply FAKE_SEC_FAIL_REMOVE="$W" 2>"$T/err"; then fail "a failed removal must 
 grep -q "$W" "$T/err" || fail "the failure must name W: $(cat "$T/err")"
 lacks "aquatransport-withdrawn $W"
 [ ! -s "$SEC/launchctl.log" ] || fail "nothing was repaired, so apsd must not be restarted"
-unset LAUNCHCTL FAKE_SEC_MODDATE
+unset FAKE_SEC_MODDATE; LAUNCHCTL="$R/tests/fake-launchctl/launchctl"
 
 echo "apply: ok"

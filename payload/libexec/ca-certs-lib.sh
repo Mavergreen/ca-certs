@@ -178,6 +178,7 @@ ca_retire_blocked() {
     (set -e; ca_admin_batch remove "$_rw/remove")
     _rrc=$?
     set -e
+    [ "$_rrc" -ne "$CA_UNLOADABLE" ] || exit "$CA_UNLOADABLE"
   fi
   _ra="$(ca_admin_keys)"; printf '%s\n' "$_ra" > "$_rw/admin"
   sift out "$_rg" "$_rw/admin" > "$_rw/removed"
@@ -291,74 +292,31 @@ ca_withdraw_for_aquatransport() {
   [ "$_wn" -eq 0 ] || "$LAUNCHCTL" stop com.apple.apsd || :
 }
 
-# spec: docs/TRUST-POLICY.md #13 -- reads trust-settings-export's XML (plutil xml1) on stdin and
-#       prints each certificate whose admin settings deny it for TLS. Settings apply in order and the
-#       first that decides TLS wins: one restricted to another policy or to a policy string (a
-#       hostname) doesn't apply, an absent result is TrustRoot, and Unspecified (4) decides nothing.
-#       No trustSettings at all means TrustRoot for every use.
-ca_ssl_denied_in_xml() {
-  awk '
-    function decide() {
-      if (done || pstr) return
-      if (pol != "" && pol != "KoZIhvdjZAED") return
-      r = (res == "") ? 1 : res
-      if (r == 4) return
-      done = 1
-      if (r == 3) print sha
-    }
-    /<key>[0-9A-F]*<\/key>/ && !insets {
-      k = $0; sub(/.*<key>/, "", k); sub(/<\/key>.*/, "", k)
-      if (length(k) == 40) { sha = k; done = 0 }
-      next
-    }
-    /<key>trustSettings<\/key>/ { insets = 1; next }
-    insets && /<\/array>/ { insets = 0; next }
-    insets && /<dict>/ { pol = ""; pstr = 0; res = ""; want = ""; next }
-    insets && /<\/dict>/ { decide(); next }
-    insets && /<key>kSecTrustSettingsPolicy<\/key>/ { want = "pol"; next }
-    insets && /<key>kSecTrustSettingsPolicyString<\/key>/ { pstr = 1; want = ""; next }
-    insets && /<key>kSecTrustSettingsResult<\/key>/ { want = "res"; next }
-    insets && /<key>/ { want = ""; next }
-    insets && want == "pol" && !/<\/?data>/ { v = $0; gsub(/[ \t]/, "", v); pol = pol v; next }
-    insets && want == "pol" && /<\/data>/ { want = ""; next }
-    insets && want == "res" && /<integer>/ { v = $0; gsub(/[^0-9]/, "", v); res = v; want = ""; next }
-  '
-}
-
-CA_BUNDLE="$CA_TREE/etc/openssl/certs/ca-certificates.crt"
 CA_BUNDLE_SHIPPED="$CA_TREE/share/ca-certs/ca-certificates.crt"
-CA_BUNDLE_INDEX="$CA_TREE/share/ca-certs/ca-certificates.sha1"
-# spec: docs/TRUST-POLICY.md #13 -- the bundle is rebuilt from the shipped copy on every run,
-#       leaving out each root the running system's admin trust settings deny for TLS, and the
-#       receipt lists what was left out. Replaced only whole, by rename, never partly written.
-ca_filter_bundle() {
-  [ -f "$CA_BUNDLE_SHIPPED" ] && [ -f "$CA_BUNDLE_INDEX" ] || return 0
-  _xml="$(ca_admin_xml)"
-  _den="$(printf '%s\n' "$_xml" | ca_ssl_denied_in_xml)" || ca_die "could not read which roots the admin trust settings deny"
-  _fd="$(mktemp "${TMPDIR:-/tmp}/ca-certs-denied.XXXXXX")"
-  printf '%s\n' "$_den" > "$_fd" || { rm -f "$_fd"; ca_die "could not write the list of denied roots"; }
-  _fb="$CA_BUNDLE.tmp"
-  rm -f "$_fb"
-  _out="$(awk -v idx="$CA_BUNDLE_INDEX" -v den="$_fd" -v out="$_fb" '
-    BEGIN {
-      while ((getline l < idx) > 0) sha[++n] = l
-      while ((getline l < den) > 0) if (l != "") deny[l] = 1
-    }
-    { buf = buf $0 "\n" }
-    /-----END CERTIFICATE-----/ {
-      i++
-      if (i > n) { bad = 1; exit }
-      if (sha[i] in deny) print sha[i]; else printf "%s", buf > out
-      buf = ""
-    }
-    END { if (bad || i != n || buf != "") exit 1; close(out) }
-  ' "$CA_BUNDLE_SHIPPED")" || { rm -f "$_fd" "$_fb"; ca_die "the shipped bundle and its index disagree; left the bundle as it was"; }
-  rm -f "$_fd"
-  [ -s "$_fb" ] || { rm -f "$_fb"; ca_die "every root in the bundle is denied; left the bundle as it was"; }
-  chmod 644 "$_fb" && mv -f "$_fb" "$CA_BUNDLE" || { rm -f "$_fb"; ca_die "could not replace $CA_BUNDLE"; }
-  _was="$(ca_receipt_list bundle-omitted)"
-  for _bo in $_was; do ca_in "$_bo" "$_out" || ca_receipt_drop bundle-omitted "$_bo"; done
-  for _bo in $_out; do ca_receipt_has bundle-omitted "$_bo" || ca_receipt_add bundle-omitted "$_bo"; done
+# spec: docs/TRUST-POLICY.md #13 -- the running system's trust is compiled into var/trust/ by
+#       ca-certs-compile, which also replaces the contract bundle with the system output's bundle
+#       anchors and brings the receipt's bundle-omitted lines to match (src/compile/contract.c). Only
+#       on the running system: the compiler reads nothing else. CA_CERTS_COMPILE (a test seam) names a
+#       compiler this host runs instead, in portable mode on this tree, with the admin domain read
+#       through $SECURITY's export
+ca_compile() {
+  if [ -z "${CA_CERTS_COMPILE:-}" ]; then
+    "$CA_TREE/libexec/ca-certs-compile" || ca_die "could not compile this Mac's trust into $CA_TREE/var/trust; the lines above say why"
+    return 0
+  fi
+  _cw="$(mktemp -d "${TMPDIR:-/tmp}/ca-certs-compile.XXXXXX")" || ca_die "could not make a temporary directory"
+  _cx="$(ca_admin_xml)" || { rm -rf "$_cw"; exit 1; }
+  if [ -n "$_cx" ]; then
+    mkdir "$_cw/certs" && printf '%s\n' "$_cx" > "$_cw/admin.plist" || { rm -rf "$_cw"; ca_die "could not write the admin trust settings to compile"; }
+    set -- --admin-plist "$_cw/admin.plist" --admin-certs "$_cw/certs"
+  else
+    set -- --entries /dev/null
+  fi
+  _crc=0
+  "$CA_CERTS_COMPILE" "$@" --bundle "$CA_BUNDLE_SHIPPED" --distrust "$CA_TREE/share/ca-certs/distrust" \
+    --blocked "$CA_TREE/share/ca-certs/blocked" --out "$CA_TREE/var/trust" --contract-tree "$CA_TREE" || _crc=$?
+  rm -rf "$_cw"
+  [ "$_crc" -eq 0 ] || ca_die "could not compile this Mac's trust into $CA_TREE/var/trust; the lines above say why"
 }
 
 # spec: docs/TRUST-POLICY.md #8 -- reads trust-settings-export's XML (plutil xml1) on stdin and prints
@@ -538,4 +496,27 @@ ca_admin_batch() {
   plutil -lint "$_bout" >/dev/null || { _bclean; ca_die "the edited admin trust settings are not a valid property list; changed nothing"; }
   "$SECURITY" trust-settings-import -d "$_bout" || { _bclean; ca_die "could not import the edited admin trust settings"; }
   _bclean
+  ca_admin_loads
+}
+
+# spec: tests/apply.sh apply_fails_if_import_leaves_admin_unloadable -- on 10.9 one malformed
+#       record makes Apple refuse the whole admin domain when it loads it, every Deny with it, and
+#       trust-settings-export then fails. So after every import an export must succeed, or find no
+#       settings at all; otherwise the run stops at once, loudly, naming the backup that restores them.
+#       It exits CA_UNLOADABLE, which a caller running ca_admin_batch in a subshell passes straight on,
+#       so nothing after it reads or changes the admin domain or the receipt
+CA_UNLOADABLE=3
+ca_admin_loads() {
+  _lt="$(mktemp "${TMPDIR:-/tmp}/ca-certs-loads.XXXXXX")" || ca_die "could not make a temporary file to check the admin trust settings"
+  _le="$(mktemp "${TMPDIR:-/tmp}/ca-certs-loads-err.XXXXXX")" || { rm -f "$_lt"; ca_die "could not make a temporary file to check the admin trust settings"; }
+  if "$SECURITY" trust-settings-export -d "$_lt" >/dev/null 2>"$_le" || grep -q "$CA_NO_ADMIN_SETTINGS_MSG" "$_le"; then
+    rm -f "$_lt" "$_le"; return 0
+  fi
+  _lm="$(tr '\n' ' ' < "$_le")" || _lm="(its error output is unreadable)"
+  rm -f "$_lt" "$_le"
+  _lb="$CA_VAR/trust-settings-backup.plist"
+  if [ -s "$_lb" ]; then _lr="restore them from the backup taken before ca-certs first changed them: sudo security trust-settings-import -d $_lb"
+  else _lr="ca-certs saved no backup, as there were no admin trust settings before it first changed them"; fi
+  echo "ca-certs: DANGER: the import left the admin trust settings unloadable, so macOS now ignores every one of them, every Deny included (security: ${_lm% }); $_lr" >&2
+  exit "$CA_UNLOADABLE"
 }

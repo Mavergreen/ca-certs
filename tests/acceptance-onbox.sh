@@ -14,7 +14,7 @@ set -eu
 [ "${CA_CERTS_ONBOX:-}" = 1 ] || { echo "acceptance-onbox: set CA_CERTS_ONBOX=1 on a Mac whose trust settings it may change -- skipping"; exit 77; }
 R="$(cd "$(dirname "$0")/.." && pwd)"
 . "$R/tests/lib/assert.sh"
-CA_ROOT="" . "$R/payload/libexec/ca-certs-lib.sh"
+. "$R/tests/lib/ssl-denied.sh"
 PKG="${1:?usage: CA_CERTS_ONBOX=1 acceptance-onbox.sh PKG [PREVIOUS_PKG]}"
 PREV="${2:-}"
 os="$(sw_vers -productVersion)"
@@ -90,7 +90,7 @@ check_bundle() {  # LABEL RELEASE: the contract bundle is the shipped one, less 
     return 0
   fi
   _x="$(security trust-settings-export -d "$T/admin.plist" >/dev/null 2>&1 && plutil -convert xml1 -o - "$T/admin.plist" || :)"
-  printf '%s\n' "$_x" | ca_ssl_denied_in_xml | LC_ALL=C sort > "$T/denied"
+  printf '%s\n' "$_x" | ssl_denied_in_xml | LC_ALL=C sort > "$T/denied"
   LC_ALL=C sort "$idx" > "$T/idx"
   comm -12 "$T/idx" "$T/denied" > "$T/want-omitted"
   diff "$T/want-omitted" "$T/omitted" >&2 || fail "after the $1, the receipt's bundle-omitted roots are not exactly the bundle's roots this Mac denies for TLS (diff above)"
@@ -209,6 +209,8 @@ verdicts > "$T/after.v"
 diff "$T/before.v" "$T/after.v" || fail "after uninstall, roots verify differently than before (diff above)"
 [ ! -e "$TREE" ] || fail "uninstall left $TREE"
 [ ! -e /usr/local/mavergreen/var/ca-certs ] || fail "uninstall left /usr/local/mavergreen/var/ca-certs"
+[ ! -e /Library/LaunchDaemons/dev.mavergreen.ca-certs.compile.plist ] || fail "uninstall left the compile LaunchDaemon's plist"
+if sudo launchctl list dev.mavergreen.ca-certs.compile >/dev/null 2>&1; then fail "uninstall left the compile LaunchDaemon loaded"; fi
 if pkgutil --pkgs | grep -qx dev.mavergreen.ca-certs; then fail "uninstall left the pkg receipt dev.mavergreen.ca-certs"; fi
 done=yes
 echo "acceptance-onbox: ok"
