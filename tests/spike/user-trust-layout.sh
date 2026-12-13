@@ -11,14 +11,13 @@ set -eu
 T="$(mktemp -d "${TMPDIR:-/tmp}/usertrust.XXXXXX")"
 TS_DIR="/Library/Security/Trust Settings"
 SHA=""
-ADDED=0
 
 # bound every security call: GNU timeout may be absent on macOS runners
 tmo() { perl -e 'alarm shift; exec @ARGV' 60 "$@"; }
 
 cleanup() {
   echo "== step: cleanup"
-  if [ "$ADDED" = 1 ] && [ -f "$T/cert.pem" ]; then
+  if [ -f "$T/cert.pem" ]; then
     tmo security remove-trusted-cert "$T/cert.pem" 2>&1 || echo "cleanup: remove-trusted-cert rc=$?"
   fi
   if [ -n "$SHA" ]; then
@@ -44,7 +43,6 @@ echo "== step: security add-trusted-cert -r deny -p ssl (user domain)"
 rc=0
 tmo security add-trusted-cert -r deny -p ssl "$T/cert.pem" 2>&1 || rc=$?
 echo "add-trusted-cert rc=$rc (142 means alarm: timed out or hung)"
-if [ "$rc" = 0 ]; then ADDED=1; fi
 
 echo "== step: ls -le of Trust Settings directory"
 sudo -n ls -le "$TS_DIR" 2>&1 || echo "ls rc=$?"
