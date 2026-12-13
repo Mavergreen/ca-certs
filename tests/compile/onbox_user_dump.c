@@ -9,7 +9,7 @@
  * skipped; a missing Result is TrustRoot; the first TrustRoot (1), TrustAsRoot (2) or Deny (3)
  * decides; otherwise Unspecified (4), as also when the settings can't be read. A non-number
  * Result is Invalid (0). Exit 0, or 1 when the user domain can't be enumerated (no settings at
- * all prints nothing and is 0). Every run ends with one stderr line naming the enumeration's
+ * all prints nothing on stdout and is 0). Every run ends with one stderr line naming the enumeration's
  * OSStatus and how many certificates it returned, so an empty dump says why it is empty.
  *
  * Built by compile-onbox.sh with the host cc: cc onbox_user_dump.c -framework Security

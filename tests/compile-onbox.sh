@@ -45,6 +45,7 @@ authdb_diag() {  # the right's current definition, for a failure message
 bounded() { s="$1"; shift; perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$s" "$@"; }
 cleanup() {
   st=$?
+  trap '' HUP INT TERM
   if [ "$added" = yes ]; then
     security remove-trusted-cert -d "$T/test.pem" || echo "compile-onbox: could not remove the test root's admin deny" >&2
     security delete-certificate -Z "$TESTSHA1" /Library/Keychains/System.keychain >/dev/null 2>&1 || :
@@ -187,10 +188,13 @@ else
   fi
   chmod 755 "$T" "$T/onbox_user_dump"   # mktemp -d made $T 0700; the test user runs the helper from it
   user_diag() {  # what Security sees for $TU, after a user_matches_security failure
-    echo "--- onbox_user_dump's stderr:" >&2; cat "$T/user-dump.err" >&2 2>/dev/null || :
-    echo "--- the keychain search list of $TU:" >&2; bounded 60 sudo -H -u "$TU" security list-keychains -d user >&2 2>&1 || :
-    echo "--- the default keychain of $TU:" >&2; bounded 60 sudo -H -u "$TU" security default-keychain -d user >&2 2>&1 || :
-    echo "--- the user-domain trust settings of $TU:" >&2; bounded 60 sudo -H -u "$TU" security dump-trust-settings >&2 2>&1 || :
+    echo "--- onbox_user_dump's stderr:" >&2; head -c 20000 "$T/user-dump.err" >&2 2>/dev/null || :
+    echo "--- the keychain search list of $TU:" >&2
+    { bounded 60 sudo -H -u "$TU" security list-keychains -d user 2>&1 || :; } | head -c 20000 >&2
+    echo "--- the default keychain of $TU:" >&2
+    { bounded 60 sudo -H -u "$TU" security default-keychain -d user 2>&1 || :; } | head -c 20000 >&2
+    echo "--- the user-domain trust settings of $TU:" >&2
+    { bounded 60 sudo -H -u "$TU" security dump-trust-settings 2>&1 || :; } | head -c 20000 >&2
   }
   ufail() { user_diag; fail "$@"; }
   want=""
