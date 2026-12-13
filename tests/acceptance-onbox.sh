@@ -51,20 +51,44 @@ probe_cert() {  # HOST: fail only when curl cannot verify the certificate (exit 
   [ "$_rc" -eq 0 ] || echo "note: $1 does not answer over TLS from here (curl exit $_rc)"
 }
 # platform: 10.9 has no log(1) (log show arrived in 10.12): its launchd writes to /var/log/system.log, root:admin
-#           0640, which newsyslog rotates
+#           0640, which newsyslog rotates by renaming it to system.log.0 and bzip2-compressing that to system.log.0.bz2
+SYSLOG=/var/log/system.log
+syslog_at() {  # "INODE SIZE" of $SYSLOG now; fails unless stat gave two numbers
+  _at="$(sudo stat -f '%i %z' "$SYSLOG")" || { echo "acceptance-onbox: cannot stat $SYSLOG" >&2; return 1; }
+  case "$_at" in
+    [0-9]*' '[0-9]*) case "${_at%% *}${_at#* }" in *[!0-9]*) ;; *) printf '%s\n' "$_at"; return 0 ;; esac ;;
+  esac
+  echo "acceptance-onbox: stat of $SYSLOG gave '$_at', not an inode and a size" >&2; return 1
+}
 log_mark() {  # where the system log stands now, for log_since
   if [ -x /usr/bin/log ]; then date '+%Y-%m-%d %H:%M:%S'
-  else sudo wc -c /var/log/system.log | awk '{ print $1 }'; fi
+  else syslog_at; fi
 }
 log_since() {  # MARK: the system log's lines since MARK that name the compile daemon
   if [ -x /usr/bin/log ]; then
     /usr/bin/log show --style syslog --start "$1" --predicate 'eventMessage CONTAINS "dev.mavergreen.ca-certs.compile"'
-  else
-    _sz="$(sudo wc -c /var/log/system.log | awk '{ print $1 }')" || return 1
-    if [ "$_sz" -lt "$1" ]; then sudo cat /var/log/system.log; else sudo tail -c +"$(($1 + 1))" /var/log/system.log; fi \
-      > "$T/syslog.raw" || return 1
-    grep -F dev.mavergreen.ca-certs.compile "$T/syslog.raw" || :
+    return
   fi
+  case "$1" in
+    [0-9]*' '[0-9]*) case "${1%% *}${1#* }" in *[!0-9]*) echo "acceptance-onbox: system log mark '$1' is not an inode and a size" >&2; return 1 ;; esac ;;
+    *) echo "acceptance-onbox: system log mark '$1' is not an inode and a size" >&2; return 1 ;;
+  esac
+  _now="$(syslog_at)" || return 1
+  _ino="${1%% *}"; _off="${1#* }"
+  if [ "${_now%% *}" = "$_ino" ]; then
+    [ "${_now#* }" -ge "$_off" ] || { echo "acceptance-onbox: $SYSLOG shrank from $_off to ${_now#* } bytes during the window" >&2; return 1; }
+    sudo tail -c +"$((_off + 1))" "$SYSLOG" > "$T/syslog.raw" || return 1
+  else
+    if sudo test -f "$SYSLOG.0.bz2"; then sudo bzcat "$SYSLOG.0.bz2" > "$T/syslog.0" || return 1
+    elif sudo test -f "$SYSLOG.0"; then sudo cat "$SYSLOG.0" > "$T/syslog.0" || return 1
+    else echo "acceptance-onbox: $SYSLOG rotated during the window and neither $SYSLOG.0.bz2 nor $SYSLOG.0 is left to read" >&2; return 1
+    fi
+    _osz="$(wc -c < "$T/syslog.0" | tr -d ' ')"
+    [ "$_osz" -ge "$_off" ] \
+      || { echo "acceptance-onbox: $SYSLOG rotated more than once during the window: $SYSLOG.0 holds $_osz bytes, fewer than the $_off marked" >&2; return 1; }
+    { tail -c +"$((_off + 1))" "$T/syslog.0" && sudo cat "$SYSLOG"; } > "$T/syslog.raw" || return 1
+  fi
+  grep -F dev.mavergreen.ca-certs.compile "$T/syslog.raw" || :
 }
 snap() {
   # platform: the dump omits admin entries whose certificate is in no keychain (every blocked one), so this reads the export, not dump-trust-settings

@@ -17,10 +17,10 @@ fresh() {  # a volume with the previous ca-certs installed, as the installer fin
   : > "$LS/log"
   export CA_CERTS_BOOTED_ROOT="$ROOT" CA_CERTS_OS_VERSION=10.9.5 FAKE_LAUNCHCTL_STATE="$LS"
 }
-# platform: shipyard's generated preinstall sets ROOT (empty for /) and runs the hook in a subshell; here ROOT
-#           is always a temporary volume, never empty, so no run reaches the installed ca-certs
+# platform: shipyard's generated preinstall sets ROOT (empty for /) and runs the hook in a subshell
 hook() {
-  [ -n "$ROOT" ] && [ "$ROOT" != / ] || fail "refusing to run the hook on this Mac's own volume"
+  [ -n "$ROOT" ] && [ "$ROOT" != / ] \
+    || fail "refusing to run the hook on this Mac's own volume: ROOT must be a temporary volume, never empty, so no run reaches the installed ca-certs"
   env "$@" ROOT="$ROOT" sh "$R/build/preinstall-hook.sh"
 }
 loaded() { grep -qx "$JOB" "$LS/loaded"; }

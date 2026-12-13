@@ -61,6 +61,8 @@ cleanup() {
       || ! diff "$T/authdb-before.xml" "$T/authdb-after.xml" >&2; then
       printf 'FAIL: compile-onbox: the authorization right %s does not read back as it was saved before the run (diff above, if any); saved:\n%s\n' "$AUTH_RIGHT" "$(cat "$T/authdb-before.plist")" >&2
       st=1
+    else
+      authdb_granted=no
     fi
   fi
   rm -rf "$T"
