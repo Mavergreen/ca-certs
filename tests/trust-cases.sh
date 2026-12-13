@@ -111,6 +111,9 @@ rejects "$X/consumer/noreason" "expect=refuse with no reason="
 scenario "tc_check_case rejects a consumer case without chain.pem"
 good_consumer "$X/consumer/nochain"; rm "$X/consumer/nochain/chain.pem"
 rejects "$X/consumer/nochain" "no chain.pem"
+scenario "tc_check_case rejects unreadable= naming anything but outputs"
+good_consumer "$X/consumer/unr"; echo 'unreadable=config' >> "$X/consumer/unr/case"
+rejects "$X/consumer/unr" "unreadable= other than outputs"
 
 scenario "every case in both tables is well-formed"
 for d in "$TC"/compiler/*/ "$TC"/consumer/*/; do
@@ -124,13 +127,19 @@ run_consumer_table() {
     d="${d%/}"; [ -f "$d/case" ] || continue
     m=$((m + 1))
     want="$(tc_get "$d/case" expect)"; [ "$want" = accept ] || want="refuse $(tc_get "$d/case" reason)"
-    got="$(OPENSSL="$OPENSSL" sh "$1/reference-consumer.sh" "$d/outputs" "$d/chain.pem" 2> "$T/err")" || :
+    st="$d/outputs"
+    if [ "$(tc_get "$d/case" unreadable)" = outputs ]; then
+      if [ "$(id -u)" = 0 ]; then echo "  $(basename "$d"): not run, as root the mode does not stop a read"; continue; fi
+      st="$T/unreadable-store"; rm -rf "$st"; cp -R "$d/outputs" "$st"; chmod 000 "$st"
+    fi
+    got="$(OPENSSL="$OPENSSL" sh "$1/reference-consumer.sh" "$st" "$d/chain.pem" 2> "$T/err")" || :
+    [ "$st" = "$d/outputs" ] || chmod 700 "$st"
     [ "$got" = "$want" ] || fail "$(basename "$d"): reference consumer said '$got', the case expects '$want' ($(cat "$T/err"))"
     es="$(tc_get "$d/case" expect-stderr)"
     case "$es" in
       empty) [ ! -s "$T/err" ] || fail "$(basename "$d"): expected no stderr, got: $(cat "$T/err")" ;;
       contains:*)
-        path="$(echo "${es#contains:}" | sed "s|\\\$STORE|$d/outputs|")"
+        path="$(echo "${es#contains:}" | sed "s|\\\$STORE|$st|")"
         [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] || fail "$(basename "$d"): expected one stderr line, got: $(cat "$T/err")"
         grep -qF "$path" "$T/err" || fail "$(basename "$d"): stderr does not name $path: $(cat "$T/err")" ;;
     esac
