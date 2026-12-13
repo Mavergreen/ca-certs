@@ -84,7 +84,14 @@ those pages with its own spelling (`nss_3_130.html`, `nss_3_126_1.html`), so the
   It holds every root Mozilla trusts for websites (`docs/TRUST-POLICY.md` #2, #3), on every macOS,
   less any root the running Mac's admin trust settings deny for TLS (#13).
 - **Only root can change it:** every file under `/usr/local/mavergreen/ca-certs` is owned by root,
-  and only the installer, running as root, rewrites the bundle.
+  and only ca-certs, running as root, rewrites the bundle: the installer, or the compiler's
+  LaunchDaemon, which keeps it equal to the system output's `bundle-anchors.pem`.
+- **The compiled trust is the better source:** `/usr/local/mavergreen/ca-certs/var/trust/` holds
+  `system/current/` and, for each user with trust settings of their own, `uid/<uid>/current/`. Each
+  build is `format`, `keychain-anchors.pem`, `bundle-anchors.pem`, `deny` and `inputs`, written by
+  `libexec/ca-certs-compile` (`docs/TRUST-POLICY.md` #15). Programs that can read these files should,
+  and should follow the consumer contract, which ships as
+  `share/ca-certs/trust-cases/CONSUMER.md` with the tables that pin it.
 - **Who it's for:** programs that can't read the keychain. A program that reads the keychain too
   should let the keychain's denials win, as Mavergreen's Go toolchains do: they add the bundle to what
   they trust, never in front of the keychain.

@@ -29,7 +29,9 @@ Measured on 2026-09-25, on a real Mac OS X 10.9.5 machine, against NSS 3.130.
 11. Updates are automatic, each release is tested on 10.9 and current macOS first, and every release
     says what changed.
 12. Roots AquaTransport's root component also sets are left to it, whichever was installed first.
-13. The bundle never holds a root this Mac's admin trust settings deny for secure websites.
+13. The bundle is the system output's bundle anchors, so it never holds a root this Mac denies for
+    secure websites.
+15. Trust is compiled for every family product.
 
 ---
 
@@ -345,16 +347,21 @@ The rule does nothing once the deny is gone.
 its root component; and drop `aquatransport-withdrawn/` once no supported Mac can still carry a
 2026.10.21 deny, or when ca-certs replaces the system trust store.
 
-## 13. The bundle never holds a root this Mac's admin trust settings deny for secure websites
+## 13. The bundle is the system output's bundle anchors
 
-**Decision:** on the running system, on every macOS, the bundle at the contract path is rebuilt from
-the shipped copy on each install and update. Any root that the admin trust settings deny for secure
-websites (TLS) is left out. The receipt lists each one as `bundle-omitted`. A disk that wasn't
-booted keeps the bundle as shipped.
+**Decision:** on the running system, on every macOS, the bundle at the contract path is the system
+output's `bundle-anchors.pem` (#15): the shipped bundle, less every certificate in `deny`. That
+covers the admin domain's TLS denies, AquaTransport's, and ca-certs' own (`share/ca-certs/distrust/`
+and `share/ca-certs/blocked/`). Every system compile, whether the installer's or the LaunchDaemon's,
+replaces the bundle atomically and brings the receipt's `bundle-omitted` lines to match, so the
+bundle and `system/` never disagree. A disk that wasn't booted keeps the bundle as shipped, until
+its first boot compiles it.
 
 **Why:** the keychain's verdict is the one Safari, Mail, the system `curl` and Mavergreen's Go
 toolchains all reach. Programs that read only a PEM file can't see your denials, your IT
 department's, or AquaTransport's. Without this, they would trust a root the rest of the Mac refuses.
+The filtering used to be shell in `ca-certs-apply`, run at install time; it is now the compiler's,
+so a deny reaches the bundle within about a second instead of at the next install.
 
 **What counts as a deny:** the same rule Apple's evaluation and Go's use. Settings apply in order and
 the first one that decides TLS wins. One restricted to another use (such as email), or to a single
@@ -366,11 +373,12 @@ hostname, doesn't count.
 |---|---|
 | Ship one bundle and leave it alone | OpenSSL-based programs would keep trusting a root you denied. |
 | Copy the keychain's whole verdict into the bundle | It would add the roots Apple ships that Mozilla doesn't trust (#5), which is what this product exists to avoid. |
+| Filter in `ca-certs-apply`, at install time | A deny made after the last install reached the bundle only at the next one, and the filter was a fourth copy of the resolution rules. |
 
 **What this doesn't cover:**
 
-- **User-level settings.** Those are per user, and the bundle is shared.
-- **A deny made after the last install or update.** It reaches the bundle at the next one.
+- **User-level settings.** Those are per user, and the bundle is shared. They reach a user's own
+  output under `var/trust/uid/` (#15), never the shared bundle.
 
 **Reconsider when:** a Mavergreen product needs the bundle to also leave out roots a user has denied.
 
@@ -433,9 +441,10 @@ results before and after.
 
 **What this doesn't cover:**
 
-- **The bundle.** A PEM bundle lists only roots, so programs that read it (OpenSSL, `curl` built on
-  it) can't see a blocked intermediate. They're safe from eMudhra's only because Mozilla also
-  removed the roots those intermediates chain to.
+- **The bundle can't express it, and `deny` does.** A PEM bundle lists only roots, so programs that
+  read only it (OpenSSL, `curl` built on it) can't see a blocked intermediate. They're safe from
+  eMudhra's only because Mozilla also removed the roots those intermediates chain to. Family
+  products read `deny` (#15), which names every blocked certificate on every OS.
 - **OneCRL entries CCADB has no certificate for.** They can't be distrusted without the
   certificate. Most are long expired. `blocked.md` counts them and names any Mozilla added in the
   last year, and names any CCADB certificate it couldn't read, so the gap is visible.
@@ -447,3 +456,56 @@ results before and after.
 
 **Reconsider when:** OneCRL's or CCADB's format changes, or CCADB stops publishing the
 certificates (PEMs), or a user reports a site that loads in Firefox but not on 10.9.
+
+## 15. Trust is compiled for every family product
+
+**Decision:** `ca-certs-compile` computes what this Mac trusts for secure websites (TLS) once, and
+writes it as files under `/usr/local/mavergreen/ca-certs/var/trust`. Every Mavergreen product that
+makes TLS connections reads those files and computes nothing of its own.
+- `system/current/` is the system, admin and ca-certs result, for root, daemons and processes with
+  no home directory. `uid/<uid>/current/` adds that user's own trust settings, and exists only while
+  they have some. Every file is owned by root.
+- A build holds `format` (`mavergreen-trust 1`), `keychain-anchors.pem`, `bundle-anchors.pem`,
+  `deny` and `inputs`. A consumer trusts the two anchor files together, and never anything in `deny`.
+- The compiler resolves the domains the way Apple's evaluation does: a user setting beats an admin
+  one when it decides, and the first setting that decides TLS wins. A Deny always wins. A malformed
+  trust-settings record voids its whole domain, as 10.9 does, with one stderr line.
+- `deny` takes every Deny the keychain holds, whoever made it, and ca-certs' own withdrawn roots
+  and blocked intermediates on every OS. Apple's own roots are never added to it by ca-certs (#7).
+- A LaunchDaemon recompiles within about a second of a trust change, and the installer compiles
+  once after it applies. The release ships a build of the bundle and ca-certs' own denies as the
+  bootstrap, valid from the moment the payload lands.
+- To remove a root, mark it Never Trust in Keychain Access. The compiler infers nothing from a
+  certificate's absence.
+
+The rules consumers follow are in `share/ca-certs/trust-cases/CONSUMER.md`, with the tables that pin
+them.
+
+**Why:** every product that makes TLS connections (Go's toolchains, OpenSSL, Zig, later Rust and the
+JVM) used to work out "what does this Mac trust?" for itself, and the answers drifted: a deny
+honoured by one product was ignored by another. `ca-certs-apply` held a fourth copy. Compiling once,
+to files, gives one answer, which a consumer reads without Security.framework, and which stays
+current without each product running a launchd job of its own.
+
+**Instead of:**
+
+| | Alternative | Why not |
+|---|---|---|
+| A | Each product reads the keychain itself, to shared rules and shared tests | Four or more implementations, and the drift continues. |
+| B | A shared C library that consumers link | Go's and Zig's standard libraries can't easily link C. A cross-built program would then need it at run time, with a fallback that is a second implementation, and each language needs a binding. |
+| C | **A trust compiler in ca-certs, writing resolved files** | **Adopted.** It costs a LaunchDaemon, and makes ca-certs a required dependency of every family product that makes TLS connections. |
+
+**What this doesn't cover:**
+
+- **Policy beyond "TLS server trust or not".** A setting restricted to a hostname is skipped. The
+  Application, KeyUsage and AllowedError keys are ignored, so an app-restricted SSL trust counts for
+  every program, as it does in Go 1.17 and OpenSSL.
+- **Per-user outputs on macOS 11 and later.** Whether those Macs keep user trust in the same
+  per-user plist hasn't been confirmed on a real Mac, so they get the system output until it is.
+- **Other bundles** (Homebrew, MacPorts, pkgsrc, certifi) and `SSL_CERT_FILE` and `SSL_CERT_DIR`.
+  They aren't inputs, and family products don't honour the variables.
+- **Users' login keychains.** The daemon doesn't watch them. A user-trust change rewrites that
+  user's plist, which it does watch.
+
+**Reconsider when:** a product needs trust constraints beyond TLS server use, or the per-user
+plist is confirmed to work on current macOS.
