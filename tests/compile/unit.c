@@ -1328,16 +1328,23 @@ static int t_user_plist_filename_filter(void) {
 /* The stub directory service: 0x11... is uid 501's GeneratedUID and 0x33... uid 0's; 0x22... is
  * no local account's; 0x44... is an alias (as a compatibility UUID is) that maps to 501, whose
  * own GeneratedUID is 0x11... */
+/* stub_fail: every lookup is an error (EIO), as when opendirectoryd times out at boot.
+ * stub_late: 0x55... names no user for the first stub_late lookups of it, then uid 502 (whose own
+ * GeneratedUID it is): a plist that becomes a user's between a listing and a removal. */
+static int stub_fail, stub_late;
 static int stub_to_uid(const uint8_t uuid[16], long *uid) {
+  if (stub_fail) { errno = EIO; return -1; }
   if (uuid[0] == 0x11 || uuid[0] == 0x44) { *uid = 501; return 0; }
   if (uuid[0] == 0x33) { *uid = 0; return 0; }
-  return -1;
+  if (uuid[0] == 0x55) { if (stub_late > 0) { stub_late--; return 1; } *uid = 502; return 0; }
+  return 1;
 }
 static int stub_to_uuid(long uid, uint8_t uuid[16]) {
   /* <lead x4>-2222-3333-4444-555555555555 */
   static const uint8_t tail[12] = { 0x22, 0x22, 0x33, 0x33, 0x44, 0x44, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55 };
-  if (uid != 501 && uid != 0) return -1;
-  memset(uuid, uid == 501 ? 0x11 : 0x33, 4);
+  if (stub_fail) { errno = EIO; return -1; }
+  if (uid != 501 && uid != 0 && uid != 502) return 1;
+  memset(uuid, uid == 501 ? 0x11 : uid == 0 ? 0x33 : 0x55, 4);
   memcpy(uuid + 4, tail, sizeof tail);
   return 0;
 }
@@ -1398,6 +1405,70 @@ static int t_alias_uuid_ignored(void) {
        && strstr(l[0].path, "/11111111-") != NULL;
   if (l) user_plists_free(l, n);
   snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
+  if (system(cmd)) {}
+  return ok;
+}
+
+/* A lookup error (not "no such user") in either direction fails the listing, with errno set,
+ * rather than make a live user's file look like an orphan. */
+static int t_mapper_error_fails_listing(void) {
+  const char *t = getenv("TMPDIR"); char dir[1024], cmd[1300]; user_plist *l = NULL;
+  static const char *names[] = { "11111111-2222-3333-4444-555555555555.plist", NULL };
+  int n = -1, ok;
+  snprintf(dir, sizeof dir, "%s/ue.XXXXXX", t && *t ? t : "/tmp");
+  CHECK(mkdtemp(dir) != NULL);
+  ok = touch_all(dir, names);
+  stub_fail = 1; errno = 0;
+  ok = ok && user_plists_list(dir, &stub_map, &l, &n) == -1 && errno == EIO && l == NULL && n == 0;
+  stub_fail = 0;
+  snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
+  if (system(cmd)) {}
+  return ok;
+}
+
+/* out/uid/<n> exists for each of uids (an empty build) */
+static int seed_uids(const char *out, const long *uids, int n) {
+  resolved r; char sub[64]; int i;
+  memset(&r, 0, sizeof r);
+  for (i = 0; i < n; i++) {
+    snprintf(sub, sizeof sub, "uid/%ld", uids[i]);
+    if (write_build(out, sub, &r, "")) return 0;
+  }
+  return 1;
+}
+static int has_uid(const char *out, long uid) {
+  char p[1300]; struct stat st;
+  snprintf(p, sizeof p, "%s/uid/%ld/current/format", out, uid);
+  return stat(p, &st) == 0;
+}
+
+/* Pruning removes uid/<n> only for users with no file, decided again under the lock: a lookup
+ * error removes nothing; a file that becomes a user's after the first listing keeps its dir. */
+static int t_prune_keeps_on_error_and_late_plist(void) {
+  const char *t = getenv("TMPDIR"); char base[1024], ts[1100], out[1100], cmd[1300];
+  static const char *names[] = { "11111111-2222-3333-4444-555555555555.plist",
+                                 "55555555-2222-3333-4444-555555555555.plist", NULL };
+  static const long uids[] = { 501, 502, 503 };
+  int ok;
+  snprintf(base, sizeof base, "%s/pr.XXXXXX", t && *t ? t : "/tmp");
+  CHECK(mkdtemp(base) != NULL);
+  snprintf(ts, sizeof ts, "%s/ts", base); snprintf(out, sizeof out, "%s/out", base);
+  ok = mkdir(ts, 0755) == 0 && touch_all(ts, names) && seed_uids(out, uids, 3);
+  /* every lookup fails: -1 (EIO), and all three dirs stay */
+  stub_fail = 1; errno = 0;
+  ok = ok && user_outputs_prune(out, ts, &stub_map, -1) == -1 && errno == EIO;
+  stub_fail = 0;
+  ok = ok && has_uid(out, 501) && has_uid(out, 502) && has_uid(out, 503);
+  /* 502's file names no user at the first listing, and is 502's by the time of its removal:
+   * 502 stays; 503, with no file at all, goes; 501, with its file, stays */
+  stub_late = 1;
+  ok = ok && user_outputs_prune(out, ts, &stub_map, -1) == 0;
+  ok = ok && has_uid(out, 501) && has_uid(out, 502) && !has_uid(out, 503);
+  /* with --uid: only that one is considered */
+  stub_late = 0;
+  ok = ok && seed_uids(out, uids + 2, 1) && user_outputs_prune(out, ts, &stub_map, 501) == 0 && has_uid(out, 503);
+  ok = ok && user_outputs_prune(out, ts, &stub_map, 503) == 0 && !has_uid(out, 503) && has_uid(out, 502);
+  snprintf(cmd, sizeof cmd, "rm -rf '%s'", base);
   if (system(cmd)) {}
   return ok;
 }
@@ -1505,6 +1576,8 @@ int main(int argc, char **argv) {
   RUN(user_plist_filename_filter);
   RUN(orphan_user_plist_ignored);
   RUN(alias_uuid_ignored);
+  RUN(mapper_error_fails_listing);
+  RUN(prune_keeps_on_error_and_late_plist);
   RUN(unreadable_user_plist_decision);
   RUN(remove_uid_removes_dir);
   return failures ? 1 : 0;

@@ -17,4 +17,9 @@ int write_build(const char *outroot, const char *sub, const resolved *r, const c
 /* Removes OUTROOT/uid/<uid> under the same lock: renamed to uid/<uid>.tmp first, so a reader
  * sees either the whole tree or none. 0 when it is gone (or never existed), -1 with a message. */
 int remove_uid(const char *outroot, int uid);
+
+/* remove_uid, but only if still_gone(uid, ctx), asked under the lock, is 1: 0 keeps the dir
+ * (returns 0), anything else keeps it and returns -1 (errno as still_gone left it). A writer of
+ * uid/<uid> holds the same lock, so the answer can't go stale before the removal. */
+int remove_uid_if(const char *outroot, int uid, int (*still_gone)(long uid, void *ctx), void *ctx);
 #endif

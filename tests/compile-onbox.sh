@@ -25,9 +25,9 @@ cleanup() {
   if [ -n "$user_added" ]; then
     printf '%s\n' "$user_added" | while read -r pem sha; do
       [ -n "$pem" ] || continue
-      bounded 60 sudo -u "$TU" security remove-trusted-cert "$pem" \
+      bounded 60 sudo -H -u "$TU" security remove-trusted-cert "$pem" \
         || echo "compile-onbox: could not remove $TU's user-domain setting for $pem" >&2
-      bounded 60 sudo -u "$TU" security delete-certificate -Z "$sha" >/dev/null 2>&1 || :
+      bounded 60 sudo -H -u "$TU" security delete-certificate -Z "$sha" >/dev/null 2>&1 || :
     done
   fi
   rm -rf "$T"
@@ -136,18 +136,18 @@ else
       user_added="$user_added
 $T/u-$kind.pem $h"
       if [ "$kind" = deny ]; then
-        bounded 60 sudo -u "$TU" security add-trusted-cert -r deny -p ssl "$T/u-$kind.pem" \
+        bounded 60 sudo -H -u "$TU" security add-trusted-cert -r deny -p ssl "$T/u-$kind.pem" \
           || fail "user_matches_security: could not add $TU's user-domain Deny"
         want="$want $(echo "$h" | tr 'A-F' 'a-f'):3"
       else
-        bounded 60 sudo -u "$TU" security add-trusted-cert -r trustRoot "$T/u-$kind.pem" \
+        bounded 60 sudo -H -u "$TU" security add-trusted-cert -r trustRoot "$T/u-$kind.pem" \
           || fail "user_matches_security: could not add $TU's user-domain TrustRoot"
         want="$want $(echo "$h" | tr 'A-F' 'a-f'):1"
       fi
     done
     ;;
   esac
-  sudo -u "$TU" "$T/onbox_user_dump" > "$T/user-dump" 2> "$T/user-dump.err" \
+  sudo -H -u "$TU" "$T/onbox_user_dump" > "$T/user-dump" 2> "$T/user-dump.err" \
     || { cat "$T/user-dump.err" >&2; fail "user_matches_security: onbox_user_dump failed as $TU"; }
   CA_CERTS_TREE="$TREE" "$B" --out "$OUT" --uid "$tuid" 2> "$T/err" || { cat "$T/err" >&2; fail "production --uid $tuid failed"; }
   [ ! -s "$T/err" ] || { cat "$T/err" >&2; fail "user_matches_security: production --uid wrote stderr (above)"; }

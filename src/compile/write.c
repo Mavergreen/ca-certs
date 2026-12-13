@@ -266,9 +266,17 @@ out:
 }
 
 int remove_uid(const char *outroot, int uid) {
-  char p[PATHLEN], tmp[PATHLEN]; struct stat st; int lock, rc = -1;
+  return remove_uid_if(outroot, uid, NULL, NULL);
+}
+
+int remove_uid_if(const char *outroot, int uid, int (*still_gone)(long uid, void *ctx), void *ctx) {
+  char p[PATHLEN], tmp[PATHLEN]; struct stat st; int lock, rc = -1, g;
   if (stat(outroot, &st) != 0 && errno == ENOENT) return 0;
   if ((lock = take_lock(outroot)) < 0) return -1;
+  if (still_gone && (g = still_gone(uid, ctx)) != 1) {   /* decided under the lock */
+    rc = g == 0 ? 0 : -1;
+    goto out;
+  }
   if (pj(p, "%s/uid/%d", outroot, uid) || pj(tmp, "%s/uid/%d.tmp", outroot, uid)) goto out;
   if (rm_tree(tmp)) goto out;  /* left by a crash mid-removal */
   if (rename(p, tmp) != 0) {

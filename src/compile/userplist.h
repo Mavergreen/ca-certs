@@ -10,9 +10,9 @@
  * of either case, as uuid_parse takes them), else 0 (Admin.plist, anything else). */
 int user_plist_name(const char *name, uint8_t uuid[16]);
 
-/* The directory service, both ways. to_uid maps a GeneratedUID to a uid: 0 with *uid set, or
- * nonzero when it names no local user. to_uuid maps a uid to its own GeneratedUID: 0 with uuid
- * set, or nonzero. */
+/* The directory service, both ways. to_uid maps a GeneratedUID to a uid: 0 with *uid set, 1
+ * when it names no local user, -1 (errno set) when the lookup itself failed. to_uuid maps a uid
+ * to its own GeneratedUID: 0 with uuid set, 1 when there is none, -1 (errno set) on failure. */
 typedef struct {
   int (*to_uid)(const uint8_t uuid[16], long *uid);
   int (*to_uuid)(long uid, uint8_t uuid[16]);
@@ -25,8 +25,9 @@ typedef struct { long uid; char *path; } user_plist;
  * whose own GeneratedUID is that UUID, byte for byte: Apple reads only that file, so a UUID that
  * maps to no user, or an alias that maps to one (a compatibility UUID), is ignored. Two files
  * that still map to one uid (names differing only in case) keep the first by name (strcmp). A
- * missing dir gives none. 0, or -1 (errno set) when dir can't be listed for another reason or
- * memory ran out. */
+ * missing dir gives none. 0, or -1 (errno set) when dir can't be listed for another reason, a
+ * readdir fails mid-listing, a lookup fails (not "no such user") or memory ran out: a partial
+ * answer would make a live user's output look orphaned. */
 int user_plists_list(const char *dir, const uuid_mapper *map, user_plist **out, int *n);
 void user_plists_free(user_plist *l, int n);
 
@@ -36,4 +37,11 @@ void user_plists_free(user_plist *l, int n);
  * failure voids; otherwise EACCES skips, since another user's file is not ours to read, and any
  * other failure voids. */
 int user_unreadable_voids(int is_root, int err);
+
+/* Removes OUTROOT/uid/<n> for every n (only n == only, unless only is -1) with no file in dir.
+ * Each removal is decided again under the writer's lock (remove_uid_if) by a fresh listing, so a
+ * file that has appeared since, and a uid/<n> just written for it, are kept. When the listing
+ * fails (user_plists_list's -1), nothing is removed. 0; 1 when a removal failed; -1 (errno set)
+ * when the listing failed or memory ran out, nothing removed. */
+int user_outputs_prune(const char *outroot, const char *dir, const uuid_mapper *map, long only);
 #endif

@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "userplist.h"
+#include "write.h"
 
 static int hexval(char c) {
   if (c >= '0' && c <= '9') return c - '0';
@@ -58,10 +59,18 @@ int user_plists_list(const char *dir, const uuid_mapper *map, user_plist **out, 
   DIR *d; struct dirent *de; user_plist *l = NULL, *nl; int cnt = 0, cap = 0, i, k;
   *out = NULL; *n = 0;
   if (!(d = opendir(dir))) return errno == ENOENT ? 0 : -1;
-  while ((de = readdir(d))) {
-    uint8_t u[16], own[16]; long uid; size_t pn; char *p;
-    if (!user_plist_name(de->d_name, u) || map->to_uid(u, &uid) != 0) continue;
-    if (map->to_uuid(uid, own) != 0 || memcmp(own, u, sizeof u) != 0) continue;   /* an alias */
+  for (;;) {
+    uint8_t u[16], own[16]; long uid; size_t pn; char *p; int m;
+    errno = 0;
+    if (!(de = readdir(d))) {
+      if (errno) goto fail;   /* a partial listing would make live users look gone */
+      break;
+    }
+    if (!user_plist_name(de->d_name, u)) continue;
+    if ((m = map->to_uid(u, &uid)) < 0) goto fail;
+    if (m > 0) continue;   /* no such user */
+    if ((m = map->to_uuid(uid, own)) < 0) goto fail;
+    if (m > 0 || memcmp(own, u, sizeof u) != 0) continue;   /* an alias */
     if (cnt == cap) {
       int nc = cap ? cap * 2 : 8;
       if (!(nl = realloc(l, (size_t)nc * sizeof *nl))) goto oom;
@@ -82,8 +91,72 @@ int user_plists_list(const char *dir, const uuid_mapper *map, user_plist **out, 
   *out = l; *n = k;
   return 0;
 oom:
-  closedir(d);
-  user_plists_free(l, cnt);
   errno = ENOMEM;
+fail:
+  {
+    int e = errno ? errno : EIO;
+    closedir(d);
+    user_plists_free(l, cnt);
+    errno = e;
+  }
   return -1;
 }
+
+/* still_gone for remove_uid_if: 1 when dir holds no file of uid's, by a fresh listing. */
+typedef struct { const char *dir; const uuid_mapper *map; } prune_ctx;
+static int no_file_for(long uid, void *ctx) {
+  const prune_ctx *c = ctx; user_plist *l; int n, i, gone = 1;
+  if (user_plists_list(c->dir, c->map, &l, &n)) return -1;
+  for (i = 0; i < n; i++) if (l[i].uid == uid) gone = 0;
+  user_plists_free(l, n);
+  return gone;
+}
+
+static int parse_uid_name(const char *s, long *uid) {
+  long v = 0;
+  if (!*s) return -1;
+  for (; *s; s++) {
+    if (*s < '0' || *s > '9') return -1;
+    v = v * 10 + (*s - '0');
+    if (v > 2147483647L) return -1;
+  }
+  *uid = v;
+  return 0;
+}
+
+int user_outputs_prune(const char *outroot, const char *dir, const uuid_mapper *map, long only) {
+  user_plist *l = NULL; long *have = NULL, *nh, u; int n = 0, cnt = 0, cap = 0, i, j, rc = 0;
+  char *ud; size_t un; DIR *d; struct dirent *de; prune_ctx pc;
+  if (user_plists_list(dir, map, &l, &n)) return -1;
+  un = strlen(outroot) + 5;
+  if (!(ud = malloc(un))) { user_plists_free(l, n); errno = ENOMEM; return -1; }
+  snprintf(ud, un, "%s/uid", outroot);
+  d = opendir(ud);
+  free(ud);
+  if (d) {
+    while ((de = readdir(d))) {
+      if (parse_uid_name(de->d_name, &u)) continue;   /* ".", "..", "<n>.tmp" */
+      if (only >= 0 && u != only) continue;
+      if (cnt == cap) {
+        int nc = cap ? cap * 2 : 8;
+        if (!(nh = realloc(have, (size_t)nc * sizeof *nh))) {
+          closedir(d); free(have); user_plists_free(l, n); errno = ENOMEM; return -1;
+        }
+        have = nh; cap = nc;
+      }
+      have[cnt++] = u;
+    }
+    closedir(d);
+  }
+  /* an incomplete view of out/uid only leaves a dir for the next run */
+  pc.dir = dir; pc.map = map;
+  for (i = 0; i < cnt; i++) {
+    for (j = 0; j < n && l[j].uid != have[i]; j++) {}
+    if (j < n) continue;
+    if (remove_uid_if(outroot, (int)have[i], no_file_for, &pc)) rc = 1;
+  }
+  free(have);
+  user_plists_free(l, n);
+  return rc;
+}
+

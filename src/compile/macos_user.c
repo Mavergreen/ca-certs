@@ -23,17 +23,25 @@ static int debugging(void) {
 }
 
 int user_uuid_to_uid(const uint8_t uuid[16], long *uid) {
-  uuid_t u; id_t id; int type;
+  uuid_t u; id_t id; int type, e;
   memcpy(u, uuid, sizeof u);
-  if (mbr_uuid_to_id(u, &id, &type) != 0 || type != ID_TYPE_UID) return -1;
-  if (id > 2147483647U) return -1;   /* nobody (-2) and the like: no uid/<n> the CLI could name */
+  if ((e = mbr_uuid_to_id(u, &id, &type)) != 0) {
+    if (e == ENOENT) return 1;   /* no such user */
+    errno = e; return -1;        /* the lookup failed: say nothing about this user */
+  }
+  if (type != ID_TYPE_UID) return 1;
+  if (id > 2147483647U) return 1;   /* nobody (-2) and the like: no uid/<n> the CLI could name */
   *uid = (long)id;
   return 0;
 }
 
 int user_uid_to_uuid(long uid, uint8_t uuid[16]) {
-  uuid_t u;
-  if (uid < 0 || uid > 2147483647L || mbr_uid_to_uuid((uid_t)uid, u) != 0) return -1;
+  uuid_t u; int e;
+  if (uid < 0 || uid > 2147483647L) return 1;
+  if ((e = mbr_uid_to_uuid((uid_t)uid, u)) != 0) {
+    if (e == ENOENT) return 1;
+    errno = e; return -1;
+  }
   memcpy(uuid, u, 16);
   return 0;
 }

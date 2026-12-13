@@ -437,12 +437,13 @@ static int output_uids(const char *out, long **v, int *n) {
 }
 
 /* Production's per-user outputs (Task 6b): for every user file in tsdir that maps to a uid (only
- * uid only, when that is not -1), uid/<uid>/; and every uid/<n>/ with no such file goes. 0, 1
- * when a write or a removal failed, -1 when memory ran out. */
+ * uid only, when that is not -1), uid/<uid>/; and every uid/<n>/ with no such file goes
+ * (user_outputs_prune, which decides each removal under the lock). A failed lookup or listing
+ * writes and removes nothing. 0, 1 when a write or a removal failed, -1 when memory ran out. */
 static int production_users(const users_ctx *c, const char *tsdir, long only) {
-  user_plist *l = NULL; long *have = NULL; int n = 0, nh = 0, i, j, rc = 0, one;
-  if (output_uids(c->out, &have, &nh)) return -1;
+  user_plist *l = NULL; long *have = NULL; int n = 0, nh = 0, i, rc = 0, one;
   if (!user_outputs_supported()) {
+    if (output_uids(c->out, &have, &nh)) return -1;
     /* Outcome (b) of the Task 0 spike (the spec's "Spike first: user trust on current macOS", run
      * https://github.com/Mavergreen/ca-certs/actions/runs/49113517588): on macOS 11 and later the
      * user-domain layout is unconfirmed, so those Macs get no per-user outputs, and their users
@@ -454,7 +455,6 @@ static int production_users(const users_ctx *c, const char *tsdir, long only) {
   }
   if (user_plists_list(tsdir, &user_mapper, &l, &n)) {
     int e = errno;
-    free(have);
     if (e == ENOMEM) return -1;
     /* can't tell who has settings: neither write nor remove */
     if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: %s: %s; no per-user outputs\n", tsdir, strerror(e));
@@ -465,13 +465,16 @@ static int production_users(const users_ctx *c, const char *tsdir, long only) {
     if ((one = one_user(c, l[i].uid, l[i].path)) < 0) rc = -1;
     else if (one) rc = 1;
   }
-  for (i = 0; i < nh && rc >= 0; i++) {
-    if (only >= 0 && have[i] != only) continue;
-    for (j = 0; j < n && l[j].uid != have[i]; j++) {}
-    if (j == n && remove_uid(c->out, (int)have[i])) rc = 1;
-  }
   user_plists_free(l, n);
-  free(have);
+  if (rc < 0) return rc;
+  /* every uid/<n> without a file goes, each decided again under the lock */
+  switch (user_outputs_prune(c->out, tsdir, &user_mapper, only)) {
+  case 0: break;
+  case 1: rc = 1; break;
+  default:
+    if (errno == ENOMEM) return -1;
+    if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: %s: %s; no uid/ removed\n", tsdir, strerror(errno));
+  }
   return rc;
 }
 #endif

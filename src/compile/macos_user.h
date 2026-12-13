@@ -9,10 +9,11 @@
 /* Darwin only. The user domain in production (the spec's "User domain"). */
 
 /* A user file's GeneratedUID to its uid: mbr_uuid_to_id, proceeding only when the id is an
- * ID_TYPE_UID. 0 with *uid set, or -1 (no local user, a group, or a uid above 2^31-1, which
- * --uid can't name). */
+ * ID_TYPE_UID. 0 with *uid set; 1 when there is no such user (ENOENT), or it is a group or a uid
+ * above 2^31-1, which --uid can't name; -1 with errno set when the lookup itself failed. */
 int user_uuid_to_uid(const uint8_t uuid[16], long *uid);
-/* A uid to its own GeneratedUID: mbr_uid_to_uuid. 0 with uuid set, or -1. */
+/* A uid to its own GeneratedUID: mbr_uid_to_uuid. 0 with uuid set, 1 when there is none, -1
+ * with errno set when the lookup failed. */
 int user_uid_to_uuid(long uid, uint8_t uuid[16]);
 /* The two, for user_plists_list, which requires the round trip. */
 extern const uuid_mapper user_mapper;
