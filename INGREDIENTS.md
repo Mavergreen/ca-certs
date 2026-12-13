@@ -82,7 +82,7 @@ those pages with its own spelling (`nss_3_130.html`, `nss_3_126_1.html`), so the
 - **The bundle path is a contract:** `/usr/local/mavergreen/ca-certs/etc/openssl/certs/ca-certificates.crt`.
   It is registered with ca-certs' short name in shipyard's `scripts/product-names`, and won't move.
   It holds every root Mozilla trusts for websites (`docs/TRUST-POLICY.md` #2, #3), on every macOS,
-  less any root the running Mac's admin trust settings deny for TLS (#13).
+  less everything the compiler denies: it is the system output's `bundle-anchors.pem` (#13, #15).
 - **Only root can change it:** every file under `/usr/local/mavergreen/ca-certs` is owned by root,
   and only ca-certs, running as root, rewrites the bundle: the installer, or the compiler's
   LaunchDaemon, which keeps it equal to the system output's `bundle-anchors.pem`.

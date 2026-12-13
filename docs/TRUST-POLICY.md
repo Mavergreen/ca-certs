@@ -467,11 +467,23 @@ makes TLS connections reads those files and computes nothing of its own.
   they have some. Every file is owned by root.
 - A build holds `format` (`mavergreen-trust 1`), `keychain-anchors.pem`, `bundle-anchors.pem`,
   `deny` and `inputs`. A consumer trusts the two anchor files together, and never anything in `deny`.
-- The compiler resolves the domains the way Apple's evaluation does: a user setting beats an admin
-  one when it decides, and the first setting that decides TLS wins. A Deny always wins. A malformed
-  trust-settings record voids its whole domain, as 10.9 does, with one stderr line.
-- `deny` takes every Deny the keychain holds, whoever made it, and ca-certs' own withdrawn roots
-  and blocked intermediates on every OS. Apple's own roots are never added to it by ca-certs (#7).
+- For each certificate the compiler takes a result for secure websites. A system-domain entry is
+  TrustRoot. Otherwise it is the user domain's result when that is definitive (TrustRoot, TrustAsRoot
+  or Deny), else the admin domain's. In a domain the first setting that decides TLS wins. So a user
+  TrustRoot overrides an admin Deny, for that user's output.
+- A winning Deny puts the certificate in `deny`, and a certificate in `deny` is never an anchor, from
+  any source: a Deny beats a system-domain TrustRoot, and anything in the bundle. ca-certs' own
+  `distrust/` and `blocked/` certificates are in `deny` on every OS.
+- A `deny` line is `sha1 <hex>` or `sha256 <hex>`. Every Deny gives a `sha1` line, because trust
+  settings are keyed by SHA-1, and a `sha256` line too when some entry carries the certificate's
+  bytes. `distrust/` and `blocked/` certificates give both. A consumer denies a chain certificate
+  that matches either line, so a SHA-1 over-match can only over-deny.
+- A TrustRoot result anchors only a self-signed certificate, and TrustAsRoot only one that isn't.
+  Unspecified and Invalid anchor nothing. A malformed trust-settings record voids its whole domain,
+  as 10.9 does, with one stderr line.
+- `deny` takes the winning Deny of every certificate, whoever set it, and ca-certs' own withdrawn
+  roots and blocked intermediates on every OS. Apple's own roots are never added to it by ca-certs
+  (#7).
 - A LaunchDaemon recompiles within about a second of a trust change, and the installer compiles
   once after it applies. The release ships a build of the bundle and ca-certs' own denies as the
   bootstrap, valid from the moment the payload lands.

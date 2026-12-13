@@ -34,5 +34,6 @@ Environment:
 - `CA_CERTS_COMPILE`: a test seam of `ca-certs-apply`, not of the compiler. It names a compiler that this host
   runs in place of `libexec/ca-certs-compile`, in portable mode on the tree, with the admin domain read
   through the `security` export.
-- `CA_CERTS_TREE`: a test hook. Production mode reads and writes this tree instead of
-  `/usr/local/mavergreen/ca-certs`.
+- `CA_CERTS_TREE`: a test hook. Production mode reads its inputs from, and by default
+  writes to, this tree instead of `/usr/local/mavergreen/ca-certs`. With `--out`, the tree supplies only
+  the inputs.
