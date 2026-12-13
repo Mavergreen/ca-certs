@@ -202,6 +202,16 @@ FAKE_ARGS="$T/args" runmini || fail "the runner failed a matching compiler with 
 grep -qF -- "/certs/user-r1-deny.xml --admin-certs " "$T/args" || fail "no --admin-plist in: $(cat "$T/args")"
 grep -q -- "--admin-certs " "$T/args" || fail "no --admin-certs in: $(cat "$T/args")"
 [ -f "$T/args.d/r1.der" ] || fail "--admin-certs did not hold r1.der"
+scenario "run-compiler-table.sh accepts the nonzero exit and the missing output a case expects"
+cp "$M/compiler/002-y/case" "$T/002-y.case"
+sed -e 's/^expect-output=system$/expect-output=none/' "$T/002-y.case" > "$M/compiler/002-y/case"; echo 'expect-exit=nonzero' >> "$M/compiler/002-y/case"
+fake; rm -rf "$F/002-y/out"; echo 1 > "$F/002-y/exit"
+runmini || fail "the runner failed a compiler that exits nonzero as the case expects: $(cat "$T/mini.out")"
+scenario "run-compiler-table.sh catches a compiler that exits 0 where the case expects nonzero"
+fake; rm -rf "$F/002-y/out"
+if runmini; then fail "the runner passed a zero exit where nonzero was expected: $(cat "$T/mini.out")"; fi
+grep -q '^not ok 002-y: ' "$T/mini.out" || fail "the runner did not name 002-y: $(cat "$T/mini.out")"
+cp "$T/002-y.case" "$M/compiler/002-y/case"
 for v in extra-anchor extra-deny two-lines uid-output exit-status two-lines-no-newline no-anchor-file stray-uid; do
   scenario "run-compiler-table.sh catches a compiler that differs: $v"
   fake

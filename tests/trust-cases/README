@@ -73,6 +73,8 @@ The runner calls:
 
 Expectations (every case states all five):
 
+  expect-exit=0|nonzero                 optional, default 0; nonzero (a hard error: ca-certs' own
+                                        distrust/ or blocked/ data is bad) needs expect-output=none
   expect-output=system|uid|none         uid: OUT/uid/<n>/current/; system: OUT/system/current/
   expect-keychain-anchors=<sha256 ...>|none    the exact set, space-separated
   expect-bundle-anchors=<sha256 ...>|none      the exact set

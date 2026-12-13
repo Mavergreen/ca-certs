@@ -87,7 +87,11 @@ for d in "$TABLE"/*/; do
 
   diffs=""
   add() { diffs="${diffs:+$diffs; }$1"; }
-  [ "$rc" = 0 ] || add "the compiler exited $rc"
+  if [ "$(tc_get "$f" expect-exit)" = nonzero ]; then
+    [ "$rc" != 0 ] || add "the compiler exited 0, the case expects nonzero"
+  else
+    [ "$rc" = 0 ] || add "the compiler exited $rc"
+  fi
   case "$(tc_get "$f" expect-output)" in
     system) o="$W/out/system/current" ;;
     uid) o="$W/out/uid/$uid/current" ;;
