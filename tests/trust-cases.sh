@@ -44,7 +44,7 @@ if "$OPENSSL" x509 -inform DER -in "$C/junk.der" -noout 2> /dev/null; then fail 
 
 scenario "the user trust-settings plists parse and are keyed by uppercase SHA-1"
 found=0
-for x in "$C"/user-*.xml; do
+for x in "$C"/user-*.xml "$C"/admin-*.xml; do
   [ -f "$x" ] || continue
   found=$((found + 1))
   python3 -I -c 'import plistlib,sys; plistlib.load(open(sys.argv[1],"rb"))' "$x" || fail "$x does not parse as a plist"
@@ -52,7 +52,7 @@ for x in "$C"/user-*.xml; do
   echo "$keys" | grep -qvE '^[0-9A-F]{40}$' && fail "$x has a trustList key that is not 40 uppercase hex"
   [ -n "$keys" ] || fail "$x has an empty trustList"
 done
-[ "$found" -eq 6 ] || fail "expected 6 user-*.xml plists, found $found"
+[ "$found" -eq 9 ] || fail "expected 9 user-*.xml and admin-*.xml plists, found $found"
 
 scenario "tc_get prints each value of a key, in order"
 mkdir -p "$T/g"; printf 'desc=d\n# expect-deny=commented\nexpect-deny=a b\nexpect-deny=c\n' > "$T/g/case"
@@ -81,6 +81,9 @@ scenario "tc_check_case accepts expect-deny given more than once"
 good_compiler "$X/compiler/twodeny"; sed 's/^expect-deny=none$/expect-deny=sha1 0000000000000000000000000000000000000000/' "$X/compiler/twodeny/case" > "$X/t" && mv "$X/t" "$X/compiler/twodeny/case"
 echo 'expect-deny=sha256 0000000000000000000000000000000000000000000000000000000000000000' >> "$X/compiler/twodeny/case"
 tc_check_case "$X/compiler/twodeny" || fail "two expect-deny lines were rejected"
+scenario "tc_check_case accepts admin-plist= and admin-cert="
+good_compiler "$X/compiler/adminplist"; printf '%s\n' 'admin-plist=certs/user-r1-deny.xml' 'admin-cert=certs/r1.der' >> "$X/compiler/adminplist/case"
+tc_check_case "$X/compiler/adminplist" || fail "admin-plist= and admin-cert= were rejected"
 scenario "tc_check_case rejects a CR"
 good_compiler "$X/compiler/crlf"; sed 's/$/'"$(printf '\r')"'/' "$X/compiler/crlf/case" > "$X/t" && mv "$X/t" "$X/compiler/crlf/case"
 rejects "$X/compiler/crlf" "carriage return"
@@ -111,7 +114,6 @@ rejects "$X/consumer/nochain" "no chain.pem"
 
 scenario "every case in both tables is well-formed"
 for d in "$TC"/compiler/*/ "$TC"/consumer/*/; do
-  [ -f "$d/case" ] || continue
   tc_check_case "${d%/}" || fail "${d%/} is not a well-formed case"
 done
 
@@ -158,12 +160,15 @@ printf '%s\n' 'desc=y' 'bundle=malformed' 'expect-output=system' 'expect-keychai
 cat > "$T/fake-compiler" << 'FAKE'
 #!/bin/sh
 # a stand-in: copies $FAKE_TREE/<case>/out into --out, and $FAKE_TREE/<case>/stderr (BUNDLE -> --bundle) to stderr
-out=""; bundle=""
-while [ $# -gt 0 ]; do case "$1" in --out) out="$2"; shift ;; --bundle) bundle="$2"; shift ;; esac; shift; done
+out=""; bundle=""; ac=""; [ -z "${FAKE_ARGS:-}" ] || echo "$*" >> "$FAKE_ARGS"
+while [ $# -gt 0 ]; do case "$1" in --out) out="$2"; shift ;; --bundle) bundle="$2"; shift ;; --admin-certs) ac="$2"; shift ;; esac; shift; done
+[ -z "${FAKE_ARGS:-}" ] || [ -z "$ac" ] || cp -R "$ac" "$FAKE_ARGS.d"
 n=$(($(cat "$FAKE_TREE/count" 2>/dev/null || echo 0) + 1)); echo "$n" > "$FAKE_TREE/count"
 [ "$n" = 1 ] && c="$FAKE_TREE/001-x" || c="$FAKE_TREE/002-y"
 [ ! -d "$c/out" ] || cp -R "$c/out/." "$out/"
 [ ! -f "$c/stderr" ] || sed "s|BUNDLE|$bundle|" "$c/stderr" >&2
+[ ! -f "$c/stderr-raw" ] || printf '%s' "$(sed "s|BUNDLE|$bundle|" "$c/stderr-raw")" >&2
+[ ! -f "$c/exit" ] || exit "$(cat "$c/exit")"
 FAKE
 F="$T/fake tree"
 fake() { # reset the fake's trees to the matching ones
@@ -177,7 +182,18 @@ fake() { # reset the fake's trees to the matching ones
 runmini() { FAKE_TREE="$F" sh "$TC/run-compiler-table.sh" --table "$M/compiler" sh "$T/fake-compiler" > "$T/mini.out" 2>&1; }
 fake; runmini || fail "the runner failed a matching compiler: $(cat "$T/mini.out")"
 grep -q '^ok 001-x$' "$T/mini.out" && grep -q '^ok 002-y$' "$T/mini.out" || fail "the runner did not report ok for both cases: $(cat "$T/mini.out")"
-for v in extra-anchor extra-deny two-lines uid-output; do
+scenario "run-compiler-table.sh reports a case directory with no case file"
+fake; mkdir "$M/compiler/003-z"
+if runmini; then fail "the runner passed a table with a case directory holding no case file"; fi
+grep -q '^not ok 003-z: ' "$T/mini.out" || fail "the runner did not name 003-z: $(cat "$T/mini.out")"
+rmdir "$M/compiler/003-z"
+scenario "run-compiler-table.sh passes --admin-plist and --admin-certs"
+fake; echo 'admin-plist=certs/user-r1-deny.xml' >> "$M/compiler/001-x/case"; echo 'admin-cert=certs/r1.der' >> "$M/compiler/001-x/case"
+FAKE_ARGS="$T/args" runmini || fail "the runner failed a matching compiler with an admin plist: $(cat "$T/mini.out")"
+grep -qF -- "/certs/user-r1-deny.xml --admin-certs " "$T/args" || fail "no --admin-plist in: $(cat "$T/args")"
+grep -q -- "--admin-certs " "$T/args" || fail "no --admin-certs in: $(cat "$T/args")"
+[ -f "$T/args.d/r1.der" ] || fail "--admin-certs did not hold r1.der"
+for v in extra-anchor extra-deny two-lines uid-output exit-status two-lines-no-newline no-anchor-file stray-uid; do
   scenario "run-compiler-table.sh catches a compiler that differs: $v"
   fake
   case "$v" in
@@ -185,6 +201,10 @@ for v in extra-anchor extra-deny two-lines uid-output; do
     extra-deny) echo "sha1 $(sed -n 's/^r2 sha256 [0-9a-f]* sha1 \([0-9a-f]*\) .*/\1/p' "$C/SUMS")" > "$F/001-x/out/system/current/deny"; bad=001-x ;;
     two-lines) echo 'ca-certs: and again BUNDLE' >> "$F/002-y/stderr"; bad=002-y ;;
     uid-output) mkdir -p "$F/001-x/out/uid/501"; mv "$F/001-x/out/system/current" "$F/001-x/out/uid/501/current"; bad=001-x ;;
+    exit-status) echo 3 > "$F/001-x/exit"; bad=001-x ;;
+    two-lines-no-newline) rm "$F/002-y/stderr"; printf 'ca-certs: unusable bundle BUNDLE\nand a second line' > "$F/002-y/stderr-raw"; bad=002-y ;;
+    no-anchor-file) rm "$F/002-y/out/system/current/keychain-anchors.pem"; bad=002-y ;;
+    stray-uid) mkdir -p "$F/001-x/out/uid/7/current"; bad=001-x ;;
   esac
   if runmini; then fail "the runner passed a compiler with $v: $(cat "$T/mini.out")"; fi
   grep -q "^not ok $bad: " "$T/mini.out" || fail "the runner did not name $bad for $v: $(cat "$T/mini.out")"

@@ -3,7 +3,7 @@
 #   usage: sh tests/trust-cases/run-compiler-table.sh [--table DIR] COMPILER [ARGS...]
 #          Runs every compiler case (README, "Compiler cases") against COMPILER [ARGS...], called as
 #            COMPILER [ARGS...] --entries FILE --bundle PATH --distrust DIR --blocked DIR --out DIR
-#                     [--uid N [--user-plist FILE --user-certs DIR]]
+#                     [--admin-plist FILE --admin-certs DIR] [--uid N [--user-plist FILE --user-certs DIR]]
 #          and compares what it writes with the case's five expectations. DIR defaults to this
 #          script's own compiler/. Prints "ok <case>" or "not ok <case>: <what differed>" for each,
 #          and exits 1 if any case is not ok. Needs an OpenSSL 3 CLI (lib.sh's tc_openssl).
@@ -38,6 +38,7 @@ sorted() { echo $1 | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/ $//'; }
 
 invoke() {
   set -- "$@" --entries "$W/entries" --bundle "$B" --distrust "$W/distrust" --blocked "$W/blocked" --out "$W/out"
+  [ -z "$aplist" ] || set -- "$@" --admin-plist "$aplist" --admin-certs "$W/admin-certs"
   if [ -n "$uid" ] && [ -n "$plist" ]; then "$@" --uid "$uid" --user-plist "$plist" --user-certs "$W/user-certs"
   elif [ -n "$uid" ]; then "$@" --uid "$uid"
   else "$@"; fi
@@ -45,9 +46,9 @@ invoke() {
 
 bad=0
 for d in "$TABLE"/*/; do
-  d="${d%/}"; f="$d/case"; [ -f "$f" ] || continue
+  d="${d%/}"; f="$d/case"
   name="$(basename "$d")"
-  W="$W0/$name"; mkdir -p "$W/distrust" "$W/blocked" "$W/user-certs" "$W/out"
+  W="$W0/$name"; mkdir -p "$W/distrust" "$W/blocked" "$W/user-certs" "$W/admin-certs" "$W/out"
   why="$(tc_check_case "$d")" || { echo "not ok $name: $why"; bad=1; continue; }
   abs() { p="$(tc_path "$d" "$1")"; echo "$(cd "$(dirname "$p")" && pwd)/$(basename "$p")"; }
 
@@ -77,24 +78,30 @@ for d in "$TABLE"/*/; do
     for v in $(tc_get "$f" user-cert); do cp "$(abs "$v")" "$W/user-certs/"; done
     plist="$(abs "$plist")"
   fi
-  invoke "$@" > "$W/stdout" 2> "$W/stderr" || :
+  aplist="$(tc_get "$f" admin-plist)"
+  if [ -n "$aplist" ]; then
+    for v in $(tc_get "$f" admin-cert); do cp "$(abs "$v")" "$W/admin-certs/"; done
+    aplist="$(abs "$aplist")"
+  fi
+  rc=0; invoke "$@" > "$W/stdout" 2> "$W/stderr" || rc=$?
 
   diffs=""
   add() { diffs="${diffs:+$diffs; }$1"; }
+  [ "$rc" = 0 ] || add "the compiler exited $rc"
   case "$(tc_get "$f" expect-output)" in
     system) o="$W/out/system/current" ;;
     uid) o="$W/out/uid/$uid/current" ;;
     none) o="" ;;
   esac
-  for x in "$W/out/system/current" "$W/out/uid/${uid:-none}/current"; do
-    if [ "$x" = "$o" ]; then [ -d "$x" ] || add "no output at ${x#$W/out/}"
-    else [ ! -e "$x" ] || add "an output at ${x#$W/out/} the case does not expect"; fi
+  [ -z "$o" ] || [ -d "$o" ] || add "no output at ${o#$W/out/}"
+  for x in "$W"/out/system/current "$W"/out/uid/*/current; do
+    if [ -e "$x" ] && [ "$x" != "$o" ]; then add "an output at ${x#$W/out/} the case does not expect"; fi
   done
   if [ -n "$o" ] && [ -d "$o" ]; then
     [ "$(sed -n 1p "$o/format" 2> /dev/null)" = "mavergreen-trust 1" ] || add "format is not 'mavergreen-trust 1'"
     for k in keychain-anchors bundle-anchors; do
       want="$(sorted "$(tc_get "$f" "expect-$k")")"
-      got="$(sha256s "$o/$k.pem")"
+      if [ -f "$o/$k.pem" ]; then got="$(sha256s "$o/$k.pem")"; else got="(no $k.pem)"; fi
       [ "$want" = "$got" ] || add "$k: want $want, got $got"
     done
     want="$(tc_get "$f" expect-deny)"; [ "$want" != none ] || want=""
@@ -106,7 +113,7 @@ for d in "$TABLE"/*/; do
     empty) [ ! -s "$W/stderr" ] || add "stderr not empty: $(cat "$W/stderr")" ;;
     contains:*)
       t="$(echo "${es#contains:}" | sed "s|\\\$BUNDLE|$B|")"
-      [ "$(wc -l < "$W/stderr" | tr -d ' ')" = 1 ] || add "want one stderr line, got: $(cat "$W/stderr")"
+      [ "$(awk 'END { print NR }' "$W/stderr")" = 1 ] || add "want one stderr line, got: $(cat "$W/stderr")"
       grep -qF "$t" "$W/stderr" || add "stderr does not contain $t" ;;
   esac
   if [ -z "$diffs" ]; then echo "ok $name"; else echo "not ok $name: $diffs"; bad=1; fi

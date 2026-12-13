@@ -6,7 +6,7 @@
 #          and leaf-r2 (SAN DNS:trust-case.test, serverAuth); each as .der and .pem, valid 2020-01-01
 #          to 2099-12-31, on throwaway EC P-256 keys that are discarded. Also junk.der (the bytes
 #          "not a certificate\n"), SUMS ("<name> sha256 <hex> sha1 <hex> self-signed|issued-by:<name>")
-#          and the user trust-settings plists, shaped like a 10.9 `security trust-settings-export`.
+#          and the user and admin trust-settings plists, shaped like a 10.9 `security trust-settings-export`.
 #          Keys are random, so a rerun changes every certificate: the tables' cases then need their
 #          digests updated, which tests/trust-cases.sh catches. --plists-only keeps the certificates
 #          and regenerates only the plists from them, so adding a plist changes no digest.
@@ -91,7 +91,9 @@ def cert(n): return open(f"{d}/{n}.der", "rb").read()
 def sha1(b): return hashlib.sha1(b).hexdigest().upper()
 
 def write(name, key, issuer, serial, settings):
-    entry = {"issuerName": issuer, "serialNumber": serial, "modDate": WHEN, "trustSettings": settings}
+    entry = {"issuerName": issuer, "serialNumber": serial, "modDate": WHEN}
+    if settings is not None:
+        entry["trustSettings"] = settings
     with open(f"{d}/{name}", "wb") as f:
         plistlib.dump({"trustList": {key: entry}, "trustVersion": 1}, f, fmt=plistlib.FMT_XML)
 
@@ -108,6 +110,12 @@ write("user-r1-noresult-ssl.xml", sha1(r1), r1_iss, r1_ser,
 write("user-r1-wrong-issuer.xml", sha1(r1), r2_iss, r1_ser,
       [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 1}])
 write("user-r1-wrong-issuer-deny.xml", sha1(r1), r2_iss, r1_ser,
+      [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 3}])
+write("user-r1-wrong-serial.xml", sha1(r1), r1_iss, b"\x01",
+      [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 3}])
+write("admin-r1-no-settings.xml", sha1(r1), r1_iss, r1_ser, None)
+i1 = cert("i1"); i1_iss, i1_ser = issuer_serial(i1)
+write("admin-i1-deny.xml", sha1(i1), i1_iss, i1_ser,
       [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 3}])
 write("user-missing-deny.xml", sha1(junk), r2_iss, b"\x01",
       [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 3}])

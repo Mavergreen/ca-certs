@@ -48,11 +48,18 @@ Inputs:
   uid=<n>                                              absent: the system output
   user-plist=<file>, user-cert=<cert file>             (with uid=) the user's trust-settings
                                                        plist and the candidate certificates
+  admin-plist=<file>, admin-cert=<cert file>           the admin domain's trust-settings plist
+                                                       and its candidates (standing in for the
+                                                       System keychain); the bundle, distrust and
+                                                       blocked certificates are candidates too
+  A plist is XML, as `security trust-settings-export` writes it: trustList keyed by
+  uppercase SHA-1, each entry with issuerName, serialNumber and trustSettings. A candidate
+  counts only if its SHA-1, issuer and serial all match the entry.
 
 The runner calls:
 
   COMPILER --entries FILE --bundle PATH --distrust DIR --blocked DIR --out DIR
-           [--uid N [--user-plist FILE --user-certs DIR]]
+           [--admin-plist FILE --admin-certs DIR] [--uid N [--user-plist FILE --user-certs DIR]]
 
 Expectations (every case states all five):
 

@@ -1,0 +1,10 @@
+desc=A candidate whose SHA-1 matches the plist key but whose serial differs is rejected: the user's Deny is by SHA-1 alone.
+uid=501
+user-plist=certs/user-r1-wrong-serial.xml
+user-cert=certs/r1.der
+bundle=certs/r2.pem
+expect-output=uid
+expect-keychain-anchors=none
+expect-bundle-anchors=24e6c1a006ce32e2febb5fad6222b78b7f44087c1b34445dc983bc5b04f38131
+expect-deny=sha1 d844b87568d0c329670c0a67fbc26082cb86bee5
+expect-stderr=empty
