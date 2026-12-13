@@ -1,0 +1,13 @@
+desc=deny is sorted, lowercase, with no duplicates, whatever the order and overlap of its sources.
+entry=admin certs/r2.der policy:ssl,result:Deny
+entry=admin certs/r1.der policy:ssl,result:Deny
+distrust=certs/r1.der
+bundle=certs/r2.pem
+expect-output=system
+expect-keychain-anchors=none
+expect-bundle-anchors=none
+expect-deny=sha1 242bcad2a9fc19a66e3da6bef1b6d036c0bc6154
+expect-deny=sha1 d844b87568d0c329670c0a67fbc26082cb86bee5
+expect-deny=sha256 0539e22a2cd8c3138028f6a356ad4cef0b4c4b25a253a4291ea895dc97455ea8
+expect-deny=sha256 24e6c1a006ce32e2febb5fad6222b78b7f44087c1b34445dc983bc5b04f38131
+expect-stderr=empty

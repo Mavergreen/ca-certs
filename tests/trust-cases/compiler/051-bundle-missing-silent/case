@@ -1,0 +1,7 @@
+desc=A missing bundle gives no bundle anchors, silently.
+bundle=missing
+expect-output=system
+expect-keychain-anchors=none
+expect-bundle-anchors=none
+expect-deny=none
+expect-stderr=empty

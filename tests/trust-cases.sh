@@ -52,7 +52,7 @@ for x in "$C"/user-*.xml; do
   echo "$keys" | grep -qvE '^[0-9A-F]{40}$' && fail "$x has a trustList key that is not 40 uppercase hex"
   [ -n "$keys" ] || fail "$x has an empty trustList"
 done
-[ "$found" -eq 5 ] || fail "expected 5 user-*.xml plists, found $found"
+[ "$found" -eq 6 ] || fail "expected 6 user-*.xml plists, found $found"
 
 scenario "tc_get prints each value of a key, in order"
 mkdir -p "$T/g"; printf 'desc=d\n# expect-deny=commented\nexpect-deny=a b\nexpect-deny=c\n' > "$T/g/case"
@@ -77,6 +77,10 @@ X="$T/tables"; mkdir -p "$X"; ln -s "$C" "$X/certs"
 scenario "tc_check_case accepts well-formed cases"
 good_compiler "$X/compiler/ok"; tc_check_case "$X/compiler/ok" || fail "a well-formed compiler case was rejected"
 good_consumer "$X/consumer/ok"; tc_check_case "$X/consumer/ok" || fail "a well-formed consumer case was rejected"
+scenario "tc_check_case accepts expect-deny given more than once"
+good_compiler "$X/compiler/twodeny"; sed 's/^expect-deny=none$/expect-deny=sha1 0000000000000000000000000000000000000000/' "$X/compiler/twodeny/case" > "$X/t" && mv "$X/t" "$X/compiler/twodeny/case"
+echo 'expect-deny=sha256 0000000000000000000000000000000000000000000000000000000000000000' >> "$X/compiler/twodeny/case"
+tc_check_case "$X/compiler/twodeny" || fail "two expect-deny lines were rejected"
 scenario "tc_check_case rejects a CR"
 good_compiler "$X/compiler/crlf"; sed 's/$/'"$(printf '\r')"'/' "$X/compiler/crlf/case" > "$X/t" && mv "$X/t" "$X/compiler/crlf/case"
 rejects "$X/compiler/crlf" "carriage return"
@@ -142,5 +146,49 @@ cp -R "$TC/consumer/001-bundle-root-accepts/outputs" "$T/crstore"
 printf 'mavergreen-trust 1\r\n' > "$T/crstore/format"
 got="$(OPENSSL="$OPENSSL" sh "$TC/reference-consumer.sh" "$T/crstore" "$TC/consumer/001-bundle-root-accepts/chain.pem" 2> /dev/null)" || :
 [ "$got" = "refuse store-broken" ] || fail "a CRLF format line gave '$got'"
+
+scenario "run-compiler-table.sh reports ok for a compiler that writes what the case expects"
+[ -f "$TC/run-compiler-table.sh" ] || fail "no $TC/run-compiler-table.sh"
+M="$T/with space/mini"; mkdir -p "$M/compiler/001-x" "$M/compiler/002-y"; ln -s "$C" "$M/certs"
+s256() { sed -n "s/^$1 sha256 \([0-9a-f]*\) .*/\1/p" "$C/SUMS"; }
+printf '%s\n' 'desc=x' 'entry=admin certs/r1.der policy:ssl,result:TrustRoot' 'bundle=certs/r2.pem' \
+  'expect-output=system' "expect-keychain-anchors=$(s256 r1)" "expect-bundle-anchors=$(s256 r2)" \
+  'expect-deny=none' 'expect-stderr=empty' > "$M/compiler/001-x/case"
+printf '%s\n' 'desc=y' 'bundle=malformed' 'expect-output=system' 'expect-keychain-anchors=none' \
+  'expect-bundle-anchors=none' 'expect-deny=none' 'expect-stderr=contains:$BUNDLE' > "$M/compiler/002-y/case"
+cat > "$T/fake-compiler" << 'FAKE'
+#!/bin/sh
+# a stand-in: copies $FAKE_TREE/<case>/out into --out, and $FAKE_TREE/<case>/stderr (BUNDLE -> --bundle) to stderr
+out=""; bundle=""
+while [ $# -gt 0 ]; do case "$1" in --out) out="$2"; shift ;; --bundle) bundle="$2"; shift ;; esac; shift; done
+n=$(($(cat "$FAKE_TREE/count" 2>/dev/null || echo 0) + 1)); echo "$n" > "$FAKE_TREE/count"
+[ "$n" = 1 ] && c="$FAKE_TREE/001-x" || c="$FAKE_TREE/002-y"
+[ ! -d "$c/out" ] || cp -R "$c/out/." "$out/"
+[ ! -f "$c/stderr" ] || sed "s|BUNDLE|$bundle|" "$c/stderr" >&2
+FAKE
+F="$T/fake tree"
+fake() { # reset the fake's trees to the matching ones
+  rm -rf "$F"
+  mkdir -p "$F/001-x/out/system/current" "$F/002-y/out/system/current"
+  for c in 001-x 002-y; do echo 'mavergreen-trust 1' > "$F/$c/out/system/current/format"; : > "$F/$c/out/system/current/deny"; done
+  cp "$C/r1.pem" "$F/001-x/out/system/current/keychain-anchors.pem"; cp "$C/r2.pem" "$F/001-x/out/system/current/bundle-anchors.pem"
+  : > "$F/002-y/out/system/current/keychain-anchors.pem"; : > "$F/002-y/out/system/current/bundle-anchors.pem"
+  echo 'ca-certs: unusable bundle BUNDLE' > "$F/002-y/stderr"
+}
+runmini() { FAKE_TREE="$F" sh "$TC/run-compiler-table.sh" --table "$M/compiler" sh "$T/fake-compiler" > "$T/mini.out" 2>&1; }
+fake; runmini || fail "the runner failed a matching compiler: $(cat "$T/mini.out")"
+grep -q '^ok 001-x$' "$T/mini.out" && grep -q '^ok 002-y$' "$T/mini.out" || fail "the runner did not report ok for both cases: $(cat "$T/mini.out")"
+for v in extra-anchor extra-deny two-lines uid-output; do
+  scenario "run-compiler-table.sh catches a compiler that differs: $v"
+  fake
+  case "$v" in
+    extra-anchor) cat "$C/r2.pem" >> "$F/001-x/out/system/current/keychain-anchors.pem"; bad=001-x ;;
+    extra-deny) echo "sha1 $(sed -n 's/^r2 sha256 [0-9a-f]* sha1 \([0-9a-f]*\) .*/\1/p' "$C/SUMS")" > "$F/001-x/out/system/current/deny"; bad=001-x ;;
+    two-lines) echo 'ca-certs: and again BUNDLE' >> "$F/002-y/stderr"; bad=002-y ;;
+    uid-output) mkdir -p "$F/001-x/out/uid/501"; mv "$F/001-x/out/system/current" "$F/001-x/out/uid/501/current"; bad=001-x ;;
+  esac
+  if runmini; then fail "the runner passed a compiler with $v: $(cat "$T/mini.out")"; fi
+  grep -q "^not ok $bad: " "$T/mini.out" || fail "the runner did not name $bad for $v: $(cat "$T/mini.out")"
+done
 
 echo "trust-cases: ok"

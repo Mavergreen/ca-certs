@@ -1,0 +1,8 @@
+desc=A dict with a PolicyString (a hostname) is skipped, so its Deny does not count.
+entry=admin certs/r1.der policy:ssl,policystring:elsewhere.test,result:Deny
+bundle=certs/r2.pem
+expect-output=system
+expect-keychain-anchors=none
+expect-bundle-anchors=24e6c1a006ce32e2febb5fad6222b78b7f44087c1b34445dc983bc5b04f38131
+expect-deny=none
+expect-stderr=empty

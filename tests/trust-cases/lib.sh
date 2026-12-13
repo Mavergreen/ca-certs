@@ -100,7 +100,7 @@ EOF
       esac ;;
   esac
   case "$(tc_get "$_f" expect-stderr)" in empty|contains:?*) ;; *) _bad "bad expect-stderr"; return 1 ;; esac
-  for _k in $_need desc expect-output bundle uid user-plist; do
+  for _k in desc expect expect-stderr expect-output expect-keychain-anchors expect-bundle-anchors bundle uid user-plist; do
     [ "$(tc_get "$_f" "$_k" | wc -l)" -le 1 ] || { _bad "$_k= given twice"; return 1; }
   done
   return 0

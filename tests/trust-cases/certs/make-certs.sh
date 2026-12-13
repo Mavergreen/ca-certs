@@ -1,6 +1,6 @@
 #!/bin/sh
 # platform: host-agnostic
-#   usage: sh tests/trust-cases/certs/make-certs.sh [OUTDIR]
+#   usage: sh tests/trust-cases/certs/make-certs.sh [--plists-only] [OUTDIR]
 #          Regenerates the trust case tables' certificates into OUTDIR (default: this directory) with an
 #          OpenSSL 3.4 or later (tc_openssl): roots r1 and r2; i1, a CA under r1; leaves leaf-r1, leaf-i1
 #          and leaf-r2 (SAN DNS:trust-case.test, serverAuth); each as .der and .pem, valid 2020-01-01
@@ -8,10 +8,12 @@
 #          "not a certificate\n"), SUMS ("<name> sha256 <hex> sha1 <hex> self-signed|issued-by:<name>")
 #          and the user trust-settings plists, shaped like a 10.9 `security trust-settings-export`.
 #          Keys are random, so a rerun changes every certificate: the tables' cases then need their
-#          digests updated, which tests/trust-cases.sh catches.
+#          digests updated, which tests/trust-cases.sh catches. --plists-only keeps the certificates
+#          and regenerates only the plists from them, so adding a plist changes no digest.
 set -eu
 D="$(cd "$(dirname "$0")" && pwd)"
 . "$D/../lib.sh"
+PLISTS_ONLY=""; [ "${1:-}" != --plists-only ] || { PLISTS_ONLY=1; shift; }
 O="${1:-$D}"
 mkdir -p "$O"; O="$(cd "$O" && pwd)"
 OPENSSL="$(tc_openssl)"
@@ -41,6 +43,7 @@ subjectAltName=DNS:trust-case.test"
     $V -sha256 -extfile "$K/$1.ext" -out "$O/$1.pem" 2> /dev/null
 }
 
+if [ -z "$PLISTS_ONLY" ]; then
 root r1 "Trust case root 1"
 root r2 "Trust case root 2"
 issue i1 "Trust case intermediate 1" r1 ca
@@ -58,6 +61,7 @@ for n in r1 r2 i1 leaf-r1 leaf-i1 leaf-r2; do
     "$("$OPENSSL" dgst -sha256 -r "$O/$n.der" | cut -d' ' -f1)" \
     "$("$OPENSSL" dgst -sha1 -r "$O/$n.der" | cut -d' ' -f1)" "$by" >> "$O/SUMS"
 done
+fi
 
 cat > "$K/plists.py" << 'EOF'
 import datetime, hashlib, plistlib, sys
@@ -103,6 +107,8 @@ write("user-r1-noresult-ssl.xml", sha1(r1), r1_iss, r1_ser,
         "kSecTrustSettingsResult": 1}])
 write("user-r1-wrong-issuer.xml", sha1(r1), r2_iss, r1_ser,
       [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 1}])
+write("user-r1-wrong-issuer-deny.xml", sha1(r1), r2_iss, r1_ser,
+      [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 3}])
 write("user-missing-deny.xml", sha1(junk), r2_iss, b"\x01",
       [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 3}])
 EOF

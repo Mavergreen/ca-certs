@@ -1,0 +1,7 @@
+desc=A bundle that is present but unreadable gives one stderr line naming it.
+bundle=unreadable
+expect-output=system
+expect-keychain-anchors=none
+expect-bundle-anchors=none
+expect-deny=none
+expect-stderr=contains:$BUNDLE
