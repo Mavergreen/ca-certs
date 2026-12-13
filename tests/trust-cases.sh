@@ -49,10 +49,14 @@ for x in "$C"/user-*.xml "$C"/admin-*.xml; do
   found=$((found + 1))
   python3 -I -c 'import plistlib,sys; plistlib.load(open(sys.argv[1],"rb"))' "$x" || fail "$x does not parse as a plist"
   keys="$(python3 -I -c 'import plistlib,sys; print("\n".join(plistlib.load(open(sys.argv[1],"rb"))["trustList"]))' "$x")"
-  [ -z "$keys" ] || ! echo "$keys" | grep -qvE '^[0-9A-F]{40}$' || fail "$x has a trustList key that is not 40 uppercase hex"
+  case "$(basename "$x")" in
+    admin-r1-lowercase-key.xml) echo "$keys" | grep -qxE '[0-9a-f]{40}' || fail "$x has no lowercase key" ;;
+    *) [ -z "$keys" ] || ! echo "$keys" | grep -vx kSecTrustRecordDefaultRootCert | grep -qvE '^[0-9A-F]{40}$' \
+         || fail "$x has a trustList key that is not 40 uppercase hex" ;;
+  esac
   [ -n "$keys" ] || [ "$(basename "$x")" = user-empty.xml ] || fail "$x has an empty trustList"
 done
-[ "$found" -eq 17 ] || fail "expected 17 user-*.xml and admin-*.xml plists, found $found"
+[ "$found" -eq 21 ] || fail "expected 21 user-*.xml and admin-*.xml plists, found $found"
 
 scenario "tc_get prints each value of a key, in order"
 mkdir -p "$T/g"; printf 'desc=d\n# expect-deny=commented\nexpect-deny=a b\nexpect-deny=c\n' > "$T/g/case"
@@ -202,6 +206,12 @@ FAKE_ARGS="$T/args" runmini || fail "the runner failed a matching compiler with 
 grep -qF -- "/certs/user-r1-deny.xml --admin-certs " "$T/args" || fail "no --admin-plist in: $(cat "$T/args")"
 grep -q -- "--admin-certs " "$T/args" || fail "no --admin-certs in: $(cat "$T/args")"
 [ -f "$T/args.d/r1.der" ] || fail "--admin-certs did not hold r1.der"
+scenario "run-compiler-table.sh passes --system-plist and --system-certs"
+cp "$M/compiler/001-x/case" "$T/001-x.case"
+fake; echo 'system-plist=certs/user-r1-deny.xml' >> "$M/compiler/001-x/case"; echo 'system-cert=certs/r2.der' >> "$M/compiler/001-x/case"
+rm -f "$T/args"; FAKE_ARGS="$T/args" runmini || fail "the runner failed a matching compiler with a system plist: $(cat "$T/mini.out")"
+grep -qF -- "/certs/user-r1-deny.xml --system-certs " "$T/args" || fail "no --system-plist in: $(cat "$T/args")"
+cp "$T/001-x.case" "$M/compiler/001-x/case"
 scenario "run-compiler-table.sh accepts the nonzero exit and the missing output a case expects"
 cp "$M/compiler/002-y/case" "$T/002-y.case"
 sed -e 's/^expect-output=system$/expect-output=none/' "$T/002-y.case" > "$M/compiler/002-y/case"; echo 'expect-exit=nonzero' >> "$M/compiler/002-y/case"

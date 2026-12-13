@@ -141,6 +141,20 @@ def body(t):
 x = plistlib.dumps({"trustList": deny, "trustVersion": 1}, fmt=plistlib.FMT_XML).decode()
 i = x.index("\t</dict>\n\t<key>trustVersion")
 open(f"{d}/admin-r1-duplicate-key.xml", "w").write(x[:i] + body(root) + x[i:])
+write("admin-r1-lowercase-key.xml", sha1(r1).lower(), r1_iss, r1_ser,
+      [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 3}])
+write("admin-r1-result7-then-deny.xml", sha1(r1), r1_iss, r1_ser,
+      [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 7},
+       {"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 3}])
+DEFAULT_DENY = {"issuerName": b"", "serialNumber": b"", "modDate": WHEN,
+                "trustSettings": [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 3}]}
+with open(f"{d}/admin-default-root-deny.xml", "wb") as f:
+    plistlib.dump({"trustList": {"kSecTrustRecordDefaultRootCert": DEFAULT_DENY}, "trustVersion": 1}, f, fmt=plistlib.FMT_XML)
+with open(f"{d}/admin-default-root-deny-r1-trustroot.xml", "wb") as f:
+    plistlib.dump({"trustList": {"kSecTrustRecordDefaultRootCert": DEFAULT_DENY,
+        sha1(r1): {"issuerName": r1_iss, "serialNumber": r1_ser, "modDate": WHEN,
+                   "trustSettings": [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 1}]}},
+        "trustVersion": 1}, f, fmt=plistlib.FMT_XML)
 write("admin-r1-no-settings.xml", sha1(r1), r1_iss, r1_ser, None)
 i1 = cert("i1"); i1_iss, i1_ser = issuer_serial(i1)
 write("admin-i1-deny.xml", sha1(i1), i1_iss, i1_ser,

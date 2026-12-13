@@ -1,0 +1,11 @@
+desc=A system-domain trust record (SystemTrustSettings.plist) denying a root-store root that the bundle also ships: deny lines for both digests, and the root is in neither anchors file (zig's ruling, matching Apple's user > admin > system record > root store).
+entry=system certs/r1.der []
+system-plist=certs/user-r1-deny.xml
+system-cert=certs/r1.der
+bundle=certs/r1.pem
+expect-output=system
+expect-keychain-anchors=none
+expect-bundle-anchors=none
+expect-deny=sha1 d844b87568d0c329670c0a67fbc26082cb86bee5
+expect-deny=sha256 0539e22a2cd8c3138028f6a356ad4cef0b4c4b25a253a4291ea895dc97455ea8
+expect-stderr=empty
