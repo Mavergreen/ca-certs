@@ -598,6 +598,42 @@ static int t_system_deny_dict_still_trustroot(void) {
   resolved_free(&r); return 1;
 }
 
+/* --- entries built in memory (the Security.framework reader's path) --- */
+static int t_entries_add_in_memory(void) {
+  entries es; entry *e; tsdict *d; uint8_t buf[2048];
+  memset(&es, 0, sizeof es);
+  CHECK(F_root.n <= sizeof buf);
+  memcpy(buf, F_root.p, F_root.n);
+  CHECK((e = entries_add_der(&es, D_ADMIN, buf, F_root.n)) != NULL);
+  memset(buf, 0, sizeof buf);            /* the entry owns a copy */
+  CHECK(es.n == 1 && e == &es.e[0] && e->dom == D_ADMIN);
+  CHECK(e->der.n == F_root.n && memcmp(e->der.p, F_root.p, F_root.n) == 0);
+  CHECK(e->der_parseable == 1 && !e->have_sha1 && e->ndicts == 0 && !e->empty_array);
+  CHECK((d = entry_add_dict(e)) != NULL && e->ndicts == 1 && d == &e->dicts[0]);
+  CHECK(!d->policy_present && !d->has_policystring && !d->result_present);
+  d->result_present = 1; d->result_numeric = 1; d->result = R_DENY;
+  CHECK((d = entry_add_dict(e)) != NULL && e->ndicts == 2 && !d->result_present);
+  CHECK(tsdicts_ssl_result(&es.e[0]) == R_DENY);
+  CHECK((e = entries_add_der(&es, D_SYSTEM, F_junk.p, F_junk.n)) != NULL);
+  CHECK(es.n == 2 && e->dom == D_SYSTEM && e->der_parseable == 0 && e->der.n == F_junk.n);
+  CHECK(es.e[0].ndicts == 2 && es.e[0].dicts[0].result == R_DENY);   /* survives the realloc */
+  entries_free(&es);
+  CHECK(es.n == 0 && es.e == NULL);
+  return 1;
+}
+
+/* A certificate whose settings fail to read: no dicts, not an empty array. */
+static int t_unread_settings_unspecified(void) {
+  entries es; entry *e;
+  memset(&es, 0, sizeof es);
+  CHECK((e = entries_add_der(&es, D_ADMIN, F_root.p, F_root.n)) != NULL);
+  CHECK(tsdicts_ssl_result(e) == R_UNSPECIFIED);
+  e->empty_array = 1;
+  CHECK(tsdicts_ssl_result(e) == R_TRUST_ROOT);
+  entries_free(&es);
+  return 1;
+}
+
 /* --- write --- */
 static int t_remove_uid_removes_dir(void) {
   const char *t = getenv("TMPDIR"); char root[1024], p[1200], cmd[1300]; resolved r; int ok;
@@ -657,6 +693,8 @@ int main(int argc, char **argv) {
   RUN(missing_user_trustroot_over_admin_deny);
   RUN(missing_user_deny_over_admin_trustroot);
   RUN(system_deny_dict_still_trustroot);
+  RUN(entries_add_in_memory);
+  RUN(unread_settings_unspecified);
   RUN(remove_uid_removes_dir);
   return failures ? 1 : 0;
 }

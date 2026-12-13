@@ -18,6 +18,7 @@ for name in sha_vectors der_fields_selfsigned der_fields_intermediate der_garbag
     user_definitive_beats_admin user_unspecified_falls_through system_is_trustroot trustroot_needs_selfsigned trustasroot_needs_not_selfsigned deny_unparseable_by_sha256 deny_missing_by_sha1 \
     deny_removes_from_both ca_deny_adds same_subject_only_denied_dropped domain_fails_keeps_others system_output_ignores_user deny_has_both_hashes bad_bundle_empty \
     dup_entries_first_definitive missing_user_trustroot_over_admin_deny missing_user_deny_over_admin_trustroot system_deny_dict_still_trustroot \
+    entries_add_in_memory unread_settings_unspecified \
     remove_uid_removes_dir; do
   grep -qx "ok $name" "$T/out" || fail "missing: ok $name"
 done

@@ -35,6 +35,14 @@ typedef struct { entry *e; int n; int domain_fails[3]; } entries;
 int entries_parse_file(const char *path, const char *casedir, entries *out, char *err, size_t errlen);
 void entries_free(entries *e);
 
+/* Building entries in memory (the Security.framework reader). entries_add_der appends an entry
+ * of domain d holding a copy of the n bytes at der (owned by the entries), with der_parseable
+ * set and no settings; entry_add_dict appends a zeroed dict to e. Each returns NULL on
+ * allocation failure, leaving the entries freeable. A returned pointer is valid until the next
+ * call that adds to the same entries (or entry). Start from a zeroed entries. */
+entry *entries_add_der(entries *es, enum domain d, const uint8_t *der, size_t n);
+tsdict *entry_add_dict(entry *e);
+
 /* Resolution step 1: a domain's result for TLS from this entry's settings array. */
 enum result tsdicts_ssl_result(const entry *e);
 #endif

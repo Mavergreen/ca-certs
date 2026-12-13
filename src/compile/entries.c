@@ -142,6 +142,30 @@ void entries_free(entries *e) {
   free(e->e); e->e = NULL; e->n = 0;
 }
 
+entry *entries_add_der(entries *es, enum domain d, const uint8_t *der, size_t n) {
+  entry *ne = realloc(es->e, (size_t)(es->n + 1) * sizeof *ne), *e;
+  uint8_t *copy; span s, i1, s1, s2;
+  if (!ne) return NULL;
+  es->e = ne;
+  if (!(copy = malloc(n ? n : 1))) return NULL;
+  if (n) memcpy(copy, der, n);
+  e = &es->e[es->n++];
+  memset(e, 0, sizeof *e);
+  e->dom = d;
+  e->der.p = copy; e->der.n = n;
+  s.p = copy; s.n = n;
+  e->der_parseable = der_cert_fields(s, &i1, &s1, &s2) == 0;
+  return e;
+}
+
+tsdict *entry_add_dict(entry *e) {
+  tsdict *nd = realloc(e->dicts, (size_t)(e->ndicts + 1) * sizeof *nd);
+  if (!nd) return NULL;
+  e->dicts = nd;
+  memset(&nd[e->ndicts], 0, sizeof *nd);
+  return &nd[e->ndicts++];
+}
+
 int entries_parse_file(const char *path, const char *casedir, entries *out, char *err, size_t errlen) {
   FILE *f = fopen(path, "r");
   char line[8192]; int ln = 0;
