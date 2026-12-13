@@ -18,9 +18,11 @@
  * Result and KeyUsage lossless SInt32 numbers, each when present. A document that fails to
  * parse, or any failing check, voids the whole domain: nothing is appended.
  *
- * Otherwise appends one entry of domain dom per trustList key that is 40 hex digits (either
- * case; any other key never matches a certificate and adds nothing), with sha1 (and have_sha1)
- * from the key and one tsdict per trustSettings element:
+ * Otherwise appends one entry of domain dom per trustList key that is 40 uppercase hex digits
+ * (Apple's exact lookup: any other key, lowercase included, never matches a certificate and adds
+ * nothing), with sha1 (and have_sha1) from the key, and one for the key
+ * kSecTrustRecordDefaultRootCert, the domain's default-root record (default_root set, no sha1, no
+ * DER); each with one tsdict per trustSettings element:
  *   - kSecTrustSettingsPolicy present: policy_present; policy_ssl when it holds the contents of
  *     OID 1.2.840.113635.100.1.3 (kSecPolicyAppleSSL);
  *   - kSecTrustSettingsPolicyString present: has_policystring;

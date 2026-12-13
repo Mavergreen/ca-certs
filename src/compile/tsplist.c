@@ -17,14 +17,19 @@ static const uint8_t ssl_oid[] = { 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x63, 0x64, 0x0
 
 typedef struct { uint8_t sha1[20]; span issuer, serial; int ok; } cand;
 
+/* Uppercase only: Apple looks a certificate up by the exact string SecTrustSettingsCertHashStrFromData
+ * makes (SecTrustSettings.cpp:588-640, hexChars '0'-'9' 'A'-'F'), with CFDictionaryGetValue. */
 static int hexval(int c) {
   if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
   if (c >= 'A' && c <= 'F') return c - 'A' + 10;
   return -1;
 }
 
-/* 40 hex digits, either case, into h. */
+/* The key of the domain's default-root record (kSecTrustRecordDefaultRootCert, TrustSettingsSchema.h;
+ * the same string is in 10.9's Security.framework). */
+static const char default_key[] = "kSecTrustRecordDefaultRootCert";
+
+/* 40 uppercase hex digits into h. */
 static int key_sha1(const char *k, size_t kl, uint8_t h[20]) {
   int i;
   if (kl != 40) return -1;
@@ -152,16 +157,17 @@ int tsplist_entries(span xml, enum domain dom, span *candidates, int ncand, entr
   }
   for (k = 0; k < tl->n; k++) {
     const pl_node *v = tl->kids[k], *is, *sn, *ts; uint8_t h[20]; entry *e; const span *der = NULL;
-    if (key_sha1(tl->keys[k], tl->keylens[k], h) != 0) continue;   /* never matches a certificate */
+    int dflt = tl->keylens[k] == sizeof default_key - 1 && memcmp(tl->keys[k], default_key, sizeof default_key - 1) == 0;
+    if (!dflt && key_sha1(tl->keys[k], tl->keylens[k], h) != 0) continue;   /* never matches a certificate */
     is = plist_dict_get(v, "issuerName");
     sn = plist_dict_get(v, "serialNumber");
     ts = plist_dict_get(v, "trustSettings");
-    for (i = 0; i < ncand && !der; i++)
+    for (i = 0; i < ncand && !der && !dflt; i++)
       if (c[i].ok && memcmp(c[i].sha1, h, 20) == 0 && same_bytes(is, c[i].issuer) && same_bytes(sn, c[i].serial))
         der = &candidates[i];
     if (!(e = entries_add_der(out, dom, der ? der->p : NULL, der ? der->n : 0))) OOM;
-    memcpy(e->sha1, h, 20);
-    e->have_sha1 = 1;
+    if (dflt) e->default_root = 1;
+    else { memcpy(e->sha1, h, 20); e->have_sha1 = 1; }
     if (!ts || ts->n == 0) e->empty_array = 1;
     else {
       size_t j;

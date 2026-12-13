@@ -8,15 +8,17 @@
 /* Darwin only. */
 
 /* Appends one D_SYSTEM entry, holding a copy of its DER and no settings (resolution treats a
- * system entry as TrustRoot), per certificate of SecTrustSettingsCopyCertificates(system).
+ * root-store certificate as TrustRoot when no domain decides), per certificate of SecTrustSettingsCopyCertificates(system).
  * errSecNoTrustSettings adds nothing; any other error sets out->domain_fails[D_SYSTEM]. 0, or -1
  * on allocation failure (out stays freeable with entries_free). */
 int sec_read_system(entries *out);
 
-/* The admin domain's trust settings, from SecTrustSettingsCreateExternalRepresentation(admin),
- * which needs no root: 1 with the bytes in a fresh *xml (*n long; free it), 0 when there are none
- * (errSecNoTrustSettings), -1 when the call fails (err says how), -2 on allocation failure. */
-int sec_admin_export(uint8_t **xml, size_t *n, char *err, size_t errlen);
+/* The admin domain's trust settings (system 0), or the system domain's own records (system 1:
+ * SystemTrustSettings.plist, which SecTrustSettings.cpp's CreateTrustSettings reads directly), from
+ * SecTrustSettingsCreateExternalRepresentation, which needs no root: 1 with the bytes in a fresh
+ * *xml (*n long; free it), 0 when there are none (errSecNoTrustSettings), -1 when the call fails
+ * (err says how), -2 on allocation failure. */
+int sec_export(int system, uint8_t **xml, size_t *n, char *err, size_t errlen);
 
 /* The admin domain's candidate certificates from Security.framework, in order, to cb (which
  * copies what it keeps; nonzero stops): the certificates of SecTrustSettingsCopyCertificates(admin),

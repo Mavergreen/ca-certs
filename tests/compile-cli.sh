@@ -435,6 +435,104 @@ for args in "--admin-plist $T/bad.plist --admin-certs $T/nocerts" \
 done
 echo "ok plist_void_one_stderr_line"
 
+scenario "system_plist_records: --system-plist/--system-certs are the system domain's own records (final review I1), below admin, above the root store's TrustRoot"
+# spec: src/compile/resolve.c cert_result -- user, then admin, then the system records, then the root store
+mkdir "$T/sys" "$T/scerts"
+cp "$FX/root.der" "$T/scerts/root.der"
+printf 'entry=system %s []\n' "$FX/root.der" > "$T/sys/entries"
+tsplist "$T/sys/deny.plist" "$(tsentry "$FX/root.der" "$DENY")"
+TRUST='<array><dict><key>kSecTrustSettingsPolicy</key><data>KoZIhvdjZAED</data><key>kSecTrustSettingsResult</key><integer>1</integer></dict></array>'
+tsplist "$T/sys/trust.plist" "$(tsentry "$FX/root.der" "$TRUST")"
+ROOT_DENY="sha1 $(fp sha1 "$FX/root.der")
+sha256 $(fp sha256 "$FX/root.der")"
+O="$T/s1"
+pcompile "$O" "$T/bundle.pem" "$T/noblocked" --entries "$T/sys/entries" \
+  --system-plist "$T/sys/deny.plist" --system-certs "$T/scerts" || fail "system_plist_records: exit $?: $(cat "$T/err")"
+[ ! -s "$T/err" ] || fail "system_plist_records: stderr: $(cat "$T/err")"
+deny_lines "$INTER_DENY" "$ROOT_DENY"
+cmp -s "$O/system/current/deny" "$T/want-deny" || fail "system_plist_records: deny: $(cat "$O/system/current/deny")"
+[ ! -s "$O/system/current/keychain-anchors.pem" ] || fail "system_plist_records: root still anchored"
+grep -q "^$T/sys/deny.plist " "$O/system/current/inputs" || fail "system_plist_records: inputs lack the plist"
+# an admin TrustRoot decides first
+O="$T/s2"
+pcompile "$O" "$T/bundle.pem" "$T/noblocked" --entries "$T/sys/entries" --admin-plist "$T/sys/trust.plist" \
+  --admin-certs "$T/scerts" --system-plist "$T/sys/deny.plist" --system-certs "$T/scerts" \
+  || fail "system_plist_records: admin: exit $?: $(cat "$T/err")"
+deny_lines "$INTER_DENY"
+cmp -s "$O/system/current/deny" "$T/want-deny" || fail "system_plist_records: admin: deny: $(cat "$O/system/current/deny")"
+cmp -s "$O/system/current/keychain-anchors.pem" "$T/root.pem" || fail "system_plist_records: admin: root not anchored"
+# a void system plist: one stderr line, and the root store's TrustRoot stands
+O="$T/s3"
+pcompile "$O" "$T/bundle.pem" "$T/noblocked" --entries "$T/sys/entries" \
+  --system-plist "$T/void.plist" --system-certs "$T/scerts" || fail "system_plist_records: void: exit $?"
+[ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF -- "--system-plist $T/void.plist: domain void" "$T/err" \
+  || fail "system_plist_records: void: stderr: $(cat "$T/err")"
+cmp -s "$O/system/current/keychain-anchors.pem" "$T/root.pem" || fail "system_plist_records: void: root not anchored"
+# the pair goes together
+for args in "--system-plist $T/sys/deny.plist" "--system-certs $T/scerts"; do
+  # shellcheck disable=SC2086
+  rc=0; pcompile "$T/s4" "$T/bundle.pem" "$T/noblocked" --entries "$T/sys/entries" $args || rc=$?
+  [ "$rc" = 2 ] || fail "system_plist_records: '$args' exit $rc"
+done
+echo "ok system_plist_records"
+
+scenario "default_root_record_cli: kSecTrustRecordDefaultRootCert in a plist reaches every self-signed certificate with no record of its own in that domain (final review I2)"
+# spec: src/compile/tsplist.c default_key, src/compile/resolve.c domain_result
+DEFREC='		<key>kSecTrustRecordDefaultRootCert</key>
+		<dict>
+			<key>issuerName</key>
+			<data></data>
+			<key>modDate</key>
+			<date>2026-12-13T00:00:00Z</date>
+			<key>serialNumber</key>
+			<data></data>
+			<key>trustSettings</key>
+			'"$DENY"'
+		</dict>'
+tsplist "$T/sys/default-deny.plist" "$DEFREC"
+mkdir "$T/dcerts"
+cp "$FX/root.der" "$FX/inter.der" "$T/dcerts/"
+O="$T/d1"
+pcompile "$O" "$T/bundle.pem" "$T/noblocked" --admin-plist "$T/sys/default-deny.plist" --admin-certs "$T/dcerts" \
+  || fail "default_root_record_cli: exit $?: $(cat "$T/err")"
+[ ! -s "$T/err" ] || fail "default_root_record_cli: stderr: $(cat "$T/err")"
+deny_lines "$INTER_DENY" "$ROOT_DENY" "sha1 $(fp sha1 "$FX/root2.der")" "sha256 $(fp sha256 "$FX/root2.der")"
+cmp -s "$O/system/current/deny" "$T/want-deny" || fail "default_root_record_cli: deny: $(cat "$O/system/current/deny")"
+[ ! -s "$O/system/current/bundle-anchors.pem" ] || fail "default_root_record_cli: root2 still a bundle anchor"
+# a record of root's own in admin keeps the default off it
+O="$T/d2"
+tsplist "$T/sys/default-and-own.plist" "$DEFREC" "$(tsentry "$FX/root.der" "$TRUST")"
+pcompile "$O" "$T/no-such-bundle.pem" "$T/noblocked" --admin-plist "$T/sys/default-and-own.plist" --admin-certs "$T/dcerts" \
+  || fail "default_root_record_cli: own: exit $?: $(cat "$T/err")"
+deny_lines "$INTER_DENY"
+cmp -s "$O/system/current/deny" "$T/want-deny" || fail "default_root_record_cli: own: deny: $(cat "$O/system/current/deny")"
+cmp -s "$O/system/current/keychain-anchors.pem" "$T/root.pem" || fail "default_root_record_cli: own: root not anchored"
+echo "ok default_root_record_cli"
+
+scenario "plist_key_and_result_rules_cli: a lowercase key never matches; a Result outside 0..4 stops the search (final review C3 and the Result ruling)"
+O="$T/k1"
+tsentry "$FX/root.der" "$DENY" > "$T/sys/e"
+k="$(fp sha1 "$FX/root.der" | tr 'a-f' 'A-F')"
+tsplist "$T/sys/lower.plist" "$(sed "s/$k/$(echo "$k" | tr 'A-F' 'a-f')/" "$T/sys/e")"
+grep -q '<key>[0-9a-f]\{40\}</key>' "$T/sys/lower.plist" || fail "plist_key_and_result_rules_cli: no lowercase key"
+pcompile "$O" "$T/bundle.pem" "$T/noblocked" --entries "$T/sys/entries" --admin-plist "$T/sys/lower.plist" \
+  --admin-certs "$T/scerts" || fail "plist_key_and_result_rules_cli: lower: exit $?"
+[ ! -s "$T/err" ] || fail "plist_key_and_result_rules_cli: lower: stderr: $(cat "$T/err")"
+deny_lines "$INTER_DENY"
+cmp -s "$O/system/current/deny" "$T/want-deny" || fail "plist_key_and_result_rules_cli: lower: deny: $(cat "$O/system/current/deny")"
+cmp -s "$O/system/current/keychain-anchors.pem" "$T/root.pem" || fail "plist_key_and_result_rules_cli: lower: root not anchored"
+# admin Result 7 then Deny: 7 is final and decides; the system Deny never counts, and nothing anchors
+O="$T/k2"
+R7='<array><dict><key>kSecTrustSettingsResult</key><integer>7</integer></dict><dict><key>kSecTrustSettingsResult</key><integer>3</integer></dict></array>'
+tsplist "$T/sys/r7.plist" "$(tsentry "$FX/root.der" "$R7")"
+pcompile "$O" "$T/bundle.pem" "$T/noblocked" --entries "$T/sys/entries" --admin-plist "$T/sys/r7.plist" \
+  --admin-certs "$T/scerts" --system-plist "$T/sys/deny.plist" --system-certs "$T/scerts" \
+  || fail "plist_key_and_result_rules_cli: r7: exit $?: $(cat "$T/err")"
+[ ! -s "$T/err" ] || fail "plist_key_and_result_rules_cli: r7: stderr: $(cat "$T/err")"
+cmp -s "$O/system/current/deny" "$T/want-deny" || fail "plist_key_and_result_rules_cli: r7: deny: $(cat "$O/system/current/deny")"
+[ ! -s "$O/system/current/keychain-anchors.pem" ] || fail "plist_key_and_result_rules_cli: r7: root anchored"
+echo "ok plist_key_and_result_rules_cli"
+
 scenario "uid_dir_written_when_voided (portable): a malformed user plist voids the user domain, and uid/N is still published, with one stderr line; exit 0 (Task 6b rule 5)"
 O="$T/u1"
 rc=0; pcompile "$O" "$T/bundle.pem" "$T/noblocked" --uid 501 --user-plist "$T/bad.plist" --user-certs "$T/nocerts" || rc=$?

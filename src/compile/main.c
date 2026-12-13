@@ -30,10 +30,12 @@
 static const char usage_text[] =
   "usage: ca-certs-compile [--uid N] [--out DIR]\n"
   "       ca-certs-compile [--entries FILE] [--admin-plist FILE --admin-certs DIR]\n"
+  "                        [--system-plist FILE --system-certs DIR]\n"
   "                        [--user-plist FILE --user-certs DIR --uid N]\n"
   "                        --bundle PATH --distrust DIR --blocked DIR --out DIR [--uid N]\n"
   "                        [--inputs-prefix /FROM=/TO] [--contract-tree TREE]\n"
-  "       (portable mode needs at least one of --entries, --admin-plist and --user-plist;\n"
+  "       (portable mode needs at least one of --entries, --admin-plist, --system-plist and\n"
+  "        --user-plist;\n"
   "        --contract-tree, for tests, publishes TREE's contract bundle as production does)\n";
 
 static int usage(const char *why, const char *arg) {
@@ -209,10 +211,19 @@ out:
   return rc;
 }
 
+/* Each of certs as a D_CAND entry: a keychain certificate with no record, which only a domain's
+ * default-root record can reach. 0, or -1 when memory ran out. */
+static int add_cands(entries *es, const span *certs, int n) {
+  int i;
+  for (i = 0; i < n; i++) if (!entries_add_der(es, D_CAND, certs[i].p, certs[i].n)) return -1;
+  return 0;
+}
+
 /* A trust-settings plist (FILE, given as FLAG) into es, for domain d, with candidates from the
- * certificates in CERTDIR and then cands. A plist Apple would refuse to load voids its domain
- * (nothing added): one stderr line names the file and the first failing check, and it is still 0.
- * 0, or -1 (unreadable file or dir, or no memory) with a message naming the file. */
+ * certificates in CERTDIR and then cands; CERTDIR's certificates also join es as candidates
+ * (add_cands). A plist Apple would refuse to load voids its domain (nothing added): one stderr
+ * line names the file and the first failing check, and it is still 0. 0, or -1 (unreadable file
+ * or dir, or no memory) with a message naming the file. */
 static int read_plist(const char *flag, const char *file, const char *certflag, const char *certdir,
                       enum domain d, span *cands, int ncands, entries *es, strs *inputs) {
   spans dir = { NULL, 0, 0 }; span *all = NULL, x; uint8_t *text = NULL; size_t len; struct stat st;
@@ -236,6 +247,7 @@ static int read_plist(const char *flag, const char *file, const char *certflag, 
   case 1: fprintf(stderr, "ca-certs-compile: %s %s: domain void: %s\n", flag, file, err); break;
   default: fprintf(stderr, "ca-certs-compile: %s %s: %s\n", flag, file, err); goto out;
   }
+  if (add_cands(es, dir.v, dir.n)) { fprintf(stderr, "ca-certs-compile: out of memory\n"); goto out; }
   rc = 0;
 out:
   free(all); free(text);
@@ -318,6 +330,10 @@ static void debug_admin(const entries *es) {
   if (!v || strcmp(v, "1") != 0) return;
   for (i = 0; i < es->n; i++) {
     if (es->e[i].dom != D_ADMIN) continue;
+    if (es->e[i].default_root) {
+      fprintf(stderr, "admin default-root %d\n", (int)tsdicts_ssl_result(&es->e[i]));
+      continue;
+    }
     if (es->e[i].have_sha1) h = es->e[i].sha1;
     else { sha1(es->e[i].der.p, es->e[i].der.n, own); h = own; }
     fprintf(stderr, "admin ");
@@ -346,25 +362,27 @@ static span *all_candidates(const spans *first, const spans *sc, const entries *
   return all;
 }
 
-/* The admin domain (the spec's "Amendment (2026-12-13)"): its external representation, through
- * the plist path, with candidates from Security.framework (sc: the admin certificates, then the
- * System keychain), the system roots already in es, and then cands (the bundle, distrust and
- * blocked). An export that fails, or that Apple would refuse to load, contributes nothing and
- * gets one stderr line. 0, or -1 when memory ran out. */
-static int read_admin(entries *es, const spans *sc, span *cands, int ncands) {
+/* The admin domain (the spec's "Amendment (2026-12-13)") or the system domain's own records (the
+ * final review's I1): its external representation, through the plist path, as domain d, with
+ * candidates from Security.framework (sc: the admin certificates, then the System keychain), the
+ * system roots already in es, and then cands (the bundle, distrust and blocked). An export that
+ * fails, or that Apple would refuse to load, contributes nothing and gets one stderr line. 0, or
+ * -1 when memory ran out. */
+static int read_export(int system, entries *es, const spans *sc, span *cands, int ncands) {
   span *all = NULL, x; uint8_t *xml = NULL; size_t xn; char err[512]; int n, oom, rc = -1;
-  switch (sec_admin_export(&xml, &xn, err, sizeof err)) {
+  const char *what = system ? "system" : "admin";
+  switch (sec_export(system, &xml, &xn, err, sizeof err)) {
   case 0: return 0;
   case 1: break;
-  case -1: fprintf(stderr, "ca-certs-compile: admin export: %s; admin trust skipped\n", err); return 0;
+  case -1: fprintf(stderr, "ca-certs-compile: %s export: %s; %s trust skipped\n", what, err, what); return 0;
   default: return -1;
   }
   all = all_candidates(NULL, sc, es, cands, ncands, &n, &oom);
   if (oom) goto out;
   x.p = xml; x.n = xn;
-  switch (tsplist_entries(x, D_ADMIN, all, n, es, err, sizeof err)) {
+  switch (tsplist_entries(x, system ? D_SYSREC : D_ADMIN, all, n, es, err, sizeof err)) {
   case 0: break;
-  case 1: fprintf(stderr, "ca-certs-compile: admin export: domain void: %s\n", err); break;
+  case 1: fprintf(stderr, "ca-certs-compile: %s export: domain void: %s\n", what, err); break;
   default: goto out;
   }
   rc = 0;
@@ -420,6 +438,7 @@ static int one_user(const users_ctx *c, long uid, const char *path) {
     case 1: fprintf(stderr, "ca-certs-compile: %s: domain void: %s\n", path, err); break;
     default: goto out;
     }
+    if (add_cands(c->es, kc.v, kc.n)) goto out;
   }
   if (!(text = inputs_text(c->sysin->v, c->sysin->n, uin.v, uin.n))) goto out;
   if (resolve(c->es, c->bt, c->bok, c->ca->v, c->ca->n, 1, &r) != 0) goto out;
@@ -503,11 +522,12 @@ int main(int argc, char **argv) {
   /* Options, each taking one value. Add a flag by adding a row. */
   const char *o_entries = NULL, *o_bundle = NULL, *o_distrust = NULL, *o_blocked = NULL,
              *o_out = NULL, *o_uid = NULL, *o_aplist = NULL, *o_acerts = NULL, *o_uplist = NULL,
-             *o_ucerts = NULL, *o_iprefix = NULL, *o_ctree = NULL;
+             *o_ucerts = NULL, *o_iprefix = NULL, *o_ctree = NULL, *o_splist = NULL, *o_scerts = NULL;
   struct { const char *name; const char **val; } opts[] = {
     { "--entries", &o_entries }, { "--bundle", &o_bundle }, { "--distrust", &o_distrust },
     { "--blocked", &o_blocked }, { "--out", &o_out }, { "--uid", &o_uid },
     { "--admin-plist", &o_aplist }, { "--admin-certs", &o_acerts },
+    { "--system-plist", &o_splist }, { "--system-certs", &o_scerts },
     { "--user-plist", &o_uplist }, { "--user-certs", &o_ucerts },
     { "--inputs-prefix", &o_iprefix }, { "--contract-tree", &o_ctree },
   };
@@ -534,6 +554,7 @@ int main(int argc, char **argv) {
   if (o_uid && parse_uid(o_uid, &uid)) return usage("--uid wants a number: ", o_uid);
   if (!o_aplist != !o_acerts) return usage("--admin-plist and --admin-certs go together", NULL);
   if (!o_uplist != !o_ucerts) return usage("--user-plist and --user-certs go together", NULL);
+  if (!o_splist != !o_scerts) return usage("--system-plist and --system-certs go together", NULL);
   if (o_uplist && !o_uid) return usage("--user-plist needs ", "--uid");
   if (o_iprefix) {
     const char *eq = strchr(o_iprefix, '=');
@@ -541,7 +562,7 @@ int main(int argc, char **argv) {
       return usage("--inputs-prefix wants /FROM=/TO: ", o_iprefix);
     inputs_from = o_iprefix; inputs_from_len = (size_t)(eq - o_iprefix); inputs_to = eq + 1;
   }
-  if (!o_entries && !o_aplist && !o_uplist) {
+  if (!o_entries && !o_aplist && !o_uplist && !o_splist) {
 #ifdef __APPLE__
     if (o_bundle) return usage("production mode takes no ", "--bundle");
     if (o_distrust) return usage("production mode takes no ", "--distrust");
@@ -550,7 +571,7 @@ int main(int argc, char **argv) {
     if (o_ctree) return usage("production mode takes no ", "--contract-tree");
     production = 1;
 #else
-    return usage("production mode (no --entries, --admin-plist or --user-plist) is not available in this build", NULL);
+    return usage("production mode (no --entries, --admin-plist, --system-plist or --user-plist) is not available in this build", NULL);
 #endif
   } else {
     if (!o_bundle) return usage("portable mode needs ", "--bundle");
@@ -601,7 +622,7 @@ int main(int argc, char **argv) {
   /* The plists' candidates beyond their own directories (or, in production, Security.framework's):
    * the bundle (when good), then ca-certs' distrust and blocked certificates. Their entries follow
    * --entries' (or the system domain's). */
-  if (o_aplist || o_uplist || production) {
+  if (o_aplist || o_uplist || o_splist || production) {
     if (bok) {
       bt.p = btext; bt.n = blen;
       if (pem_each_cert(bt, spans_cb, &bcerts) < 0) goto oom;
@@ -611,12 +632,16 @@ int main(int argc, char **argv) {
     for (i = 0; i < ca.n; i++) cands[bcerts.n + i] = ca.v[i];
     if (o_aplist && read_plist("--admin-plist", o_aplist, "--admin-certs", o_acerts, D_ADMIN,
                                cands, bcerts.n + ca.n, &ents, &inputs)) goto out;
+    if (o_splist && read_plist("--system-plist", o_splist, "--system-certs", o_scerts, D_SYSREC,
+                               cands, bcerts.n + ca.n, &ents, &inputs)) goto out;
     if (o_uplist && read_plist("--user-plist", o_uplist, "--user-certs", o_ucerts, D_USER,
                                cands, bcerts.n + ca.n, &ents, &inputs)) goto out;
 #ifdef __APPLE__
     if (production) {
       if (sec_admin_candidates(spans_cb, &sc)) goto oom;
-      if (read_admin(&ents, &sc, cands, bcerts.n + ca.n)) goto oom;
+      if (read_export(0, &ents, &sc, cands, bcerts.n + ca.n)) goto oom;
+      if (read_export(1, &ents, &sc, cands, bcerts.n + ca.n)) goto oom;
+      if (add_cands(&ents, sc.v, sc.n)) goto oom;
       debug_admin(&ents);
     }
 #endif

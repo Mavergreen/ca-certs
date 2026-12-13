@@ -635,6 +635,202 @@ static int t_system_deny_dict_still_trustroot(void) {
   resolved_free(&r); return 1;
 }
 
+/* --- the final review's resolution rules: system records, the default-root record, Result range --- */
+
+/* A default-root record (kSecTrustRecordDefaultRootCert) in dom: no bytes, no fingerprint. */
+static void rc_add_default(rcase *c, enum domain dom, int result) {
+  entry *e = &c->e[c->es.n];
+  rc_add(c, dom, NONE, result);
+  e->der_parseable = 0;
+  e->default_root = 1;
+}
+
+/* A candidate with no record anywhere (a keychain cert). */
+static void rc_add_cand(rcase *c, span der) {
+  entry *e = &c->e[c->es.n];
+  rc_add(c, D_CAND, der, 0);
+  e->dicts = NULL; e->ndicts = 0;
+}
+
+/* System records (I1): a third domain below admin, above the root store's TrustRoot. */
+static int t_system_record_rules(void) {
+  rcase c; resolved r;
+  /* a system Deny on a root-store root denies it */
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_root, -1);
+  rc_add(&c, D_SYSREC, F_root, R_DENY);
+  CHECK(resolve(&c.es, bundle_of(F_root, F_root2, NONE), 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root));
+  CHECK(r.nk == 0 && r.nb == 1 && in_list(r.bundle, r.nb, F_root2));
+  resolved_free(&r);
+  /* an admin TrustRoot decides first */
+  rc_add(&c, D_ADMIN, F_root, R_TRUST_ROOT);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_root));
+  resolved_free(&r);
+  /* an admin Unspecified passes to the system record */
+  c.d[2].result = R_UNSPECIFIED;
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  resolved_free(&r);
+  /* a user TrustRoot decides first, in a uid output only */
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_root, -1);
+  rc_add(&c, D_SYSREC, F_root, R_DENY);
+  rc_add(&c, D_USER, F_root, R_TRUST_ROOT);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 2 && r.nk == 0);
+  resolved_free(&r);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1);
+  resolved_free(&r);
+  /* a system Deny with no bytes: sha1 alone, which drops the bundle copy */
+  rc_init(&c);
+  rc_add_missing(&c, D_SYSREC, F_root2, R_DENY);
+  CHECK(resolve(&c.es, bundle_of(F_root2, NONE, NONE), 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 1 && has_deny(&r, "sha1", F_root2) && r.nb == 0);
+  resolved_free(&r);
+  /* a system Unspecified leaves the root store's TrustRoot */
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_root, -1);
+  rc_add(&c, D_SYSREC, F_root, R_UNSPECIFIED);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1);
+  resolved_free(&r);
+  /* a system TrustRoot record anchors a self-signed cert outside the root store */
+  rc_init(&c);
+  rc_add(&c, D_SYSREC, F_root, R_TRUST_ROOT);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_root));
+  resolved_free(&r);
+  /* a failed system domain leaves the root store */
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_root, -1);
+  rc_add(&c, D_SYSREC, F_root, R_DENY);
+  c.es.domain_fails[D_SYSREC] = 1;
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1);
+  resolved_free(&r);
+  return 1;
+}
+
+/* The default-root record (I2, TrustSettings.cpp:624-628): in its domain, every self-signed
+ * certificate with no record of its own there takes it. */
+static int t_default_root_record(void) {
+  rcase c; resolved r;
+  /* an admin default Deny: the root-store root and the bundle root, not the intermediate */
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_root, -1);
+  rc_add_cand(&c, F_inter);
+  rc_add_default(&c, D_ADMIN, R_DENY);
+  CHECK(resolve(&c.es, bundle_of(F_root2, F_inter, NONE), 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 4 && denies_both(&r, F_root) && denies_both(&r, F_root2));
+  CHECK(r.nk == 0 && r.nb == 1 && in_list(r.bundle, r.nb, F_inter));
+  CHECK(sorted_unique(&r));
+  resolved_free(&r);
+  /* an admin record of its own keeps the default off, even one no dict of which applies */
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_root, -1);
+  rc_add_default(&c, D_ADMIN, R_DENY);
+  rc_add(&c, D_ADMIN, F_root, R_DENY);
+  c.d[2].policy_present = 1; c.d[2].policy_ssl = 0;
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_root));
+  resolved_free(&r);
+  /* a user TrustRoot of its own decides before an admin default Deny */
+  rc_init(&c);
+  rc_add(&c, D_USER, F_root, R_TRUST_ROOT);
+  rc_add_default(&c, D_ADMIN, R_DENY);
+  CHECK(resolve(&c.es, bundle_of(F_root2, NONE, NONE), 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_root));
+  CHECK(r.nd == 2 && denies_both(&r, F_root2) && r.nb == 0);
+  resolved_free(&r);
+  /* a user default TrustRoot: a self-signed keychain cert anchors; the intermediate doesn't; a
+   * bundle-only root stays a bundle anchor; the system output ignores it */
+  rc_init(&c);
+  rc_add_cand(&c, F_root);
+  rc_add_cand(&c, F_inter);
+  rc_add_default(&c, D_USER, R_TRUST_ROOT);
+  CHECK(resolve(&c.es, bundle_of(F_root2, NONE, NONE), 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_root));
+  CHECK(r.nb == 1 && in_list(r.bundle, r.nb, F_root2));
+  resolved_free(&r);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 0);
+  resolved_free(&r);
+  /* without a default, a candidate is nothing */
+  rc_init(&c);
+  rc_add_cand(&c, F_root);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 0);
+  resolved_free(&r);
+  /* a default Unspecified passes on; the next domain's default decides */
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_root, -1);
+  rc_add_default(&c, D_USER, R_UNSPECIFIED);
+  rc_add_default(&c, D_SYSREC, R_DENY);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  resolved_free(&r);
+  /* a failed domain's default counts for nothing */
+  c.es.domain_fails[D_SYSREC] = 1;
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1);
+  resolved_free(&r);
+  /* a record with no bytes can't be shown self-signed: the default doesn't reach it */
+  rc_init(&c);
+  rc_add_missing(&c, D_USER, F_root, R_UNSPECIFIED);
+  rc_add_default(&c, D_ADMIN, R_DENY);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 0);
+  resolved_free(&r);
+  return 1;
+}
+
+/* A Result other than 0 (Invalid) and 4 (Unspecified) stops the search, within the record and
+ * across domains (TrustSettings.cpp:735-751, SecTrustSettings.cpp:513), and anchors and denies
+ * nothing unless it is 1, 2 or 3. */
+static int t_result_out_of_range_decides(void) {
+  rcase c; resolved r; entries es; entry *e; tsdict *d; int i;
+  static const int first[] = { 5, -1, 99, 2147483647 };
+  memset(&es, 0, sizeof es);
+  CHECK((e = entries_add_der(&es, D_ADMIN, F_root.p, F_root.n)) != NULL);
+  CHECK((d = entry_add_dict(e)) != NULL);
+  d->result_present = 1; d->result_numeric = 1;
+  CHECK((d = entry_add_dict(e)) != NULL);
+  d->result_present = 1; d->result_numeric = 1; d->result = R_DENY;
+  for (i = 0; i < 4; i++) {
+    es.e[0].dicts[0].result = first[i];
+    CHECK((int)tsdicts_ssl_result(&es.e[0]) == first[i]);
+  }
+  es.e[0].dicts[0].result = R_INVALID;
+  CHECK(tsdicts_ssl_result(&es.e[0]) == R_DENY);
+  es.e[0].dicts[0].result = R_UNSPECIFIED;
+  CHECK(tsdicts_ssl_result(&es.e[0]) == R_DENY);
+  entries_free(&es);
+  /* a user 5 stops the search: the admin Deny and the root store's TrustRoot never count */
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_root, -1);
+  rc_add(&c, D_USER, F_root, 5);
+  rc_add(&c, D_ADMIN, F_root, R_DENY);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 0);
+  resolved_free(&r);
+  /* a user 0 does not */
+  c.d[1].result = R_INVALID;
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  resolved_free(&r);
+  /* nor does an admin 4 over a system 3 */
+  rc_init(&c);
+  rc_add(&c, D_ADMIN, F_root, R_UNSPECIFIED);
+  rc_add(&c, D_SYSREC, F_root, R_DENY);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 2);
+  resolved_free(&r);
+  return 1;
+}
+
 /* --- entries built in memory (the Security.framework reader's path) --- */
 static int t_entries_add_in_memory(void) {
   entries es; entry *e; tsdict *d; uint8_t buf[2048];
@@ -1038,6 +1234,96 @@ static int t_plist_nonhex_key_ignored(void) {
 }
 
 /* Parses body for domain dom with candidates; 0 and es set, or -1. */
+static int ts_parse(const char *body, enum domain dom, span *cand, int nc, entries *es);
+/* C3: Apple looks a certificate up by its uppercase hex SHA-1, exactly (CFDictionaryGetValue on
+ * SecTrustSettingsCertHashStrFromData's string). A lowercase or mixed-case key never matches:
+ * it adds nothing and is not malformed. */
+static int t_plist_lowercase_key_ignored(void) {
+  char body[16384] = "", t[512], *k; entries es; span cand[1];
+  snprintf(t, sizeof t, "<key>trustSettings</key><array><dict>%s<key>kSecTrustSettingsResult</key>"
+           "<integer>3</integer></dict></array>\n", SSL_POL);
+  ts_entry(body, F_root, 1, 0, 0, t);
+  cand[0] = F_root;
+  CHECK(ts_parse(body, D_ADMIN, cand, 1, &es) == 0);
+  CHECK(es.n == 0);
+  entries_free(&es);
+  /* one uppercase digit lowered: still no match */
+  body[0] = '\0';
+  ts_entry(body, F_root, 0, 0, 0, t);
+  for (k = strstr(body, "<key>") + 5; *k && !(*k >= 'A' && *k <= 'F'); k++) {}
+  CHECK(*k);
+  *k = (char)(*k - 'A' + 'a');
+  CHECK(ts_parse(body, D_ADMIN, cand, 1, &es) == 0);
+  CHECK(es.n == 0);
+  entries_free(&es);
+  /* uppercase matches */
+  body[0] = '\0';
+  ts_entry(body, F_root, 0, 0, 0, t);
+  CHECK(ts_parse(body, D_ADMIN, cand, 1, &es) == 0);
+  CHECK(es.n == 1 && es.e[0].der.n == F_root.n);
+  entries_free(&es);
+  return 1;
+}
+
+static const char DEFAULT_REC[] =
+  "<key>kSecTrustRecordDefaultRootCert</key>\n<dict>\n<key>issuerName</key><data></data>"
+  "<key>modDate</key><date>2026-12-13T00:00:00Z</date><key>serialNumber</key><data></data>%s</dict>\n";
+
+/* I2: the trustList key kSecTrustRecordDefaultRootCert is the domain's default-root record. */
+static int t_plist_default_root_record(void) {
+  char body[16384], t[512]; entries es; resolved r; span cand[1];
+  snprintf(t, sizeof t, "<key>trustSettings</key><array><dict>%s<key>kSecTrustSettingsResult</key>"
+           "<integer>3</integer></dict></array>", SSL_POL);
+  snprintf(body, sizeof body, DEFAULT_REC, t);
+  CHECK(ts_parse(body, D_ADMIN, NULL, 0, &es) == 0);
+  CHECK(es.n == 1 && es.e[0].default_root && es.e[0].der.n == 0 && !es.e[0].have_sha1);
+  CHECK(es.e[0].dom == D_ADMIN && tsdicts_ssl_result(&es.e[0]) == R_DENY);
+  /* it denies a root-store root */
+  CHECK(entries_add_der(&es, D_SYSTEM, F_root.p, F_root.n) != NULL);
+  CHECK(resolve(&es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  resolved_free(&r); entries_free(&es);
+  /* no trustSettings: TrustRoot */
+  snprintf(body, sizeof body, DEFAULT_REC, "");
+  CHECK(ts_parse(body, D_USER, NULL, 0, &es) == 0);
+  CHECK(es.n == 1 && es.e[0].default_root && tsdicts_ssl_result(&es.e[0]) == R_TRUST_ROOT);
+  entries_free(&es);
+  /* a record whose own key is the default's, beside a certificate's: both kept */
+  snprintf(body, sizeof body, DEFAULT_REC, "");
+  ts_entry(body, F_root, 0, 0, 0, "");
+  cand[0] = F_root;
+  CHECK(ts_parse(body, D_ADMIN, cand, 1, &es) == 0);
+  CHECK(es.n == 2);
+  entries_free(&es);
+  /* validated like any record: no modDate voids the domain */
+  CHECK(voids_body("<key>kSecTrustRecordDefaultRootCert</key><dict><key>issuerName</key><data></data>"
+                   "<key>serialNumber</key><data></data></dict>\n"));
+  /* any other spelling never matches */
+  CHECK(ts_parse("<key>kSecTrustRecordDefaultRootCertX</key><dict><key>issuerName</key><data></data>"
+                 "<key>serialNumber</key><data></data><key>modDate</key><date>2026-12-13T00:00:00Z</date></dict>\n"
+                 "<key>ksectrustrecorddefaultrootcert</key><dict><key>issuerName</key><data></data>"
+                 "<key>serialNumber</key><data></data><key>modDate</key><date>2026-12-13T00:00:00Z</date></dict>\n",
+                 D_ADMIN, NULL, 0, &es) == 0);
+  CHECK(es.n == 0);
+  entries_free(&es);
+  return 1;
+}
+
+/* An integer Result outside 0..4 is a good SInt32 (not void) and is final for the record. */
+static int t_plist_result_out_of_range(void) {
+  char t[512];
+  snprintf(t, sizeof t, "<key>trustSettings</key><array><dict><key>kSecTrustSettingsResult</key><integer>7</integer></dict>"
+           "<dict><key>kSecTrustSettingsResult</key><integer>3</integer></dict></array>");
+  CHECK(ts_result(t) == 7);
+  snprintf(t, sizeof t, "<key>trustSettings</key><array><dict><key>kSecTrustSettingsResult</key><integer>-1</integer></dict></array>");
+  CHECK(ts_result(t) == -1);
+  snprintf(t, sizeof t, "<key>trustSettings</key><array><dict><key>kSecTrustSettingsResult</key><integer>0</integer></dict>"
+           "<dict><key>kSecTrustSettingsResult</key><integer>3</integer></dict></array>");
+  CHECK(ts_result(t) == R_DENY);
+  return 1;
+}
+
+/* Parses body for domain dom with candidates; 0 and es set, or -1. */
 static int ts_parse(const char *body, enum domain dom, span *cand, int nc, entries *es) {
   char err[256];
   memset(es, 0, sizeof *es);
@@ -1095,7 +1381,7 @@ static int t_candidate_serial_leading_zero_rejected(void) {
 static int t_candidate_match_gives_bytes(void) {
   char body[16384] = ""; entries es; span cand[3]; uint8_t h[20];
   ts_entry(body, F_root, 0, 0, 0, "<key>trustSettings</key><array/>\n");
-  ts_entry(body, F_inter, 1, 0, 0, "");          /* lowercase hex in the key matches too */
+  ts_entry(body, F_inter, 0, 0, 0, "");
   cand[0] = F_root2; cand[1] = F_inter; cand[2] = F_root;
   CHECK(ts_parse(body, D_USER, cand, 3, &es) == 0);
   CHECK(es.n == 2);
@@ -1580,6 +1866,9 @@ int main(int argc, char **argv) {
   RUN(missing_user_trustroot_over_admin_deny);
   RUN(missing_user_deny_over_admin_trustroot);
   RUN(system_deny_dict_still_trustroot);
+  RUN(system_record_rules);
+  RUN(default_root_record);
+  RUN(result_out_of_range_decides);
   RUN(entries_add_in_memory);
   RUN(unread_settings_unspecified);
   RUN(plist_xml_subset);
@@ -1596,6 +1885,9 @@ int main(int argc, char **argv) {
   RUN(plist_version_0_voids);
   RUN(plist_version_2_voids);
   RUN(plist_nonhex_key_ignored);
+  RUN(plist_lowercase_key_ignored);
+  RUN(plist_default_root_record);
+  RUN(plist_result_out_of_range);
   RUN(candidate_sha1_match_wrong_issuer_ignored);
   RUN(candidate_sha1_match_wrong_serial_ignored);
   RUN(candidate_issuer_prefix_rejected);

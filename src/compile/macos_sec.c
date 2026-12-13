@@ -61,10 +61,11 @@ int sec_read_system(entries *out) {
   return rc;
 }
 
-int sec_admin_export(uint8_t **xml, size_t *n, char *err, size_t errlen) {
+int sec_export(int system, uint8_t **xml, size_t *n, char *err, size_t errlen) {
   CFDataRef data = NULL; OSStatus st; size_t len;
   *xml = NULL; *n = 0;
-  st = SecTrustSettingsCreateExternalRepresentation(kSecTrustSettingsDomainAdmin, &data);
+  st = SecTrustSettingsCreateExternalRepresentation(system ? kSecTrustSettingsDomainSystem
+                                                           : kSecTrustSettingsDomainAdmin, &data);
   if (st == errSecNoTrustSettings) { if (data) CFRelease(data); return 0; }
   if (st != errSecSuccess || !data) {
     snprintf(err, errlen, "SecTrustSettingsCreateExternalRepresentation failed (OSStatus %d)", (int)st);

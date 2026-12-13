@@ -213,16 +213,17 @@ bad:
 }
 
 enum result tsdicts_ssl_result(const entry *e) {
-  int i;
+  int i, found = 0, r = R_INVALID;
   if (e->empty_array) return R_TRUST_ROOT;
-  for (i = 0; i < e->ndicts; i++) {
+  for (i = 0; i < e->ndicts && (r == R_INVALID || r == R_UNSPECIFIED); i++) {
     const tsdict *d = &e->dicts[i];
     if (d->policy_present && !d->policy_ssl) continue;
     if (d->has_policystring) continue;
-    if (!d->result_present) return R_TRUST_ROOT;
-    if (!d->result_numeric) return R_INVALID;
-    if (d->result == R_TRUST_ROOT || d->result == R_TRUST_AS_ROOT || d->result == R_DENY)
-      return (enum result)d->result;
+    found = 1;
+    if (!d->result_present) r = R_TRUST_ROOT;
+    else if (!d->result_numeric) return R_INVALID;
+    else r = d->result;
   }
-  return R_UNSPECIFIED;
+  if (!found) return R_UNSPECIFIED;
+  return (enum result)r;
 }
