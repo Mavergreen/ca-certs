@@ -6,7 +6,8 @@
 #          floor. Copies roots.txt to DIR for the release notes of the next release. Needs
 #          build/build-compiler.sh first: ships its compiler, and runs its compile-host once over the
 #          staged bundle and deny lists to ship var/trust/system/build-0, the bootstrap output. Its
-#          inputs file names them as installed, stamped with the payload's SOURCE_DATE_EPOCH.
+#          inputs file names them as installed, stamped with the payload's SOURCE_DATE_EPOCH. Ships
+#          tests/trust-cases/, whole and unchanged, as share/ca-certs/trust-cases/.
 # spec: tests/package-pkg.sh
 set -eu
 . "$(cd "$(dirname "$0")" && pwd)/lib.sh"
@@ -41,12 +42,10 @@ cp "$MAVERICKS_ROOT"/aquatransport-withdrawn/*.pem "$P/share/ca-certs/aquatransp
 cp "$D/ca-certificates.crt" "$D/ca-certificates.sha1" "$P/share/ca-certs/"
 cp "$MAVERICKS_ROOT/THIRD-PARTY-NOTICES.txt" "$P/share/ca-certs/"
 sh "$MAVERICKS_ROOT/build/derive-upstream-version.sh" > "$P/share/ca-certs/nss-version"
+# spec: tests/trust-cases/README -- the pkg installs the whole table directory, unchanged
 TC="$MAVERICKS_ROOT/tests/trust-cases"
-if [ -d "$TC" ]; then
-  mkdir -p "$P/share/ca-certs/trust-cases"
-  [ ! -f "$TC/CONSUMER.md" ] || cp "$TC/CONSUMER.md" "$P/share/ca-certs/trust-cases/"
-  [ ! -d "$TC/consumer" ] || cp -R "$TC/consumer" "$P/share/ca-certs/trust-cases/"
-fi
+[ -f "$TC/README" ] || build_die "no tests/trust-cases to ship"
+cp -R "$TC" "$P/share/ca-certs/trust-cases"
 [ -x "$CA_BUILD/ca-certs-compile" ] && [ -x "$CA_BUILD/compile-host" ] || build_die "no compiler; run build/build-compiler.sh"
 cp "$CA_BUILD/ca-certs-compile" "$P/libexec/ca-certs-compile"
 chmod 755 "$P/libexec/ca-certs-compile"

@@ -128,6 +128,12 @@ while read -r path size mtime; do
 done < "$b0/inputs"
 [ "$ni" = "$((nd + 1))" ] || fail "build-0's inputs must list the bundle and every distrust and blocked certificate ($((nd + 1))), lists $ni"
 
+scenario pkg_has_trust_cases
+tc="$tree/share/ca-certs/trust-cases"
+[ -d "$tc" ] || fail "no share/ca-certs/trust-cases: every family product runs the shared tables from the installed copy"
+diff -r "$R/tests/trust-cases" "$tc" > "$T/tc.diff" 2>&1 \
+  || fail "share/ca-certs/trust-cases must be tests/trust-cases whole and unchanged: $(head -5 "$T/tc.diff")"
+
 scenario pkg_has_launchdaemon
 ld="Library/LaunchDaemons/dev.mavergreen.ca-certs.compile.plist"
 [ -f "$T/root/$ld" ] && [ ! -h "$T/root/$ld" ] || fail "no $ld in the payload"
