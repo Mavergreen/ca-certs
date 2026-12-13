@@ -1,3 +1,7 @@
+#define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 /* Unit tests for the portable core of ca-certs-compile. Usage: unit FIXTURE_DIR */
 #include <stdio.h>
 #include <stdlib.h>
