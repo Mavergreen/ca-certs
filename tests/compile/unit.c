@@ -419,8 +419,8 @@ static int t_deny_unparseable_by_sha256(void) {
 static int t_deny_missing_by_sha1(void) {
   rcase c; resolved r;
   rc_init(&c);
+  /* no entry has root's bytes: sha1 alone, which still removes root from the bundle */
   rc_add_missing(&c, D_USER, F_root, R_DENY);
-  rc_add(&c, D_SYSTEM, F_root, -1);
   rc_add(&c, D_SYSTEM, F_root2, -1);
   CHECK(resolve(&c.es, bundle_of(F_root, F_root2, NONE), 1, NULL, 0, 1, &r) == 0);
   CHECK(r.nd == 1 && has_deny(&r, "sha1", F_root));
@@ -531,6 +531,72 @@ static int t_bad_bundle_empty(void) {
   resolved_free(&r); return 1;
 }
 
+/* Within one domain the first definitive result decides (openssl-35's kcu_definitive scan). */
+static int t_dup_entries_first_definitive(void) {
+  rcase c; resolved r;
+  rc_init(&c);
+  rc_add(&c, D_USER, F_root, R_UNSPECIFIED);
+  rc_add(&c, D_USER, F_root, R_DENY);
+  rc_add(&c, D_ADMIN, F_root, R_TRUST_ROOT);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  resolved_free(&r);
+  /* the same within admin, under a non-definitive user */
+  rc_init(&c);
+  rc_add(&c, D_USER, F_root, R_INVALID);
+  rc_add(&c, D_ADMIN, F_root, R_UNSPECIFIED);
+  rc_add(&c, D_ADMIN, F_root, R_TRUST_ROOT);
+  rc_add(&c, D_ADMIN, F_root, R_DENY);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_root));
+  resolved_free(&r); return 1;
+}
+
+/* A missing: user entry joins the admin entry by SHA-1. The user's TrustRoot wins: no deny, and
+ * the root anchors from the admin entry's bytes (the missing: entry has none of its own). */
+static int t_missing_user_trustroot_over_admin_deny(void) {
+  rcase c; resolved r;
+  rc_init(&c);
+  rc_add_missing(&c, D_USER, F_root, R_TRUST_ROOT);
+  rc_add(&c, D_ADMIN, F_root, R_DENY);
+  CHECK(resolve(&c.es, bundle_of(F_root, NONE, NONE), 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 0);
+  CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_root));
+  CHECK(r.nb == 1);
+  resolved_free(&r); return 1;
+}
+
+/* The mirror: the user's Deny wins and nothing anchors. A denied certificate that any entry has
+ * bytes for gets both lines, so the admin entry's bytes give sha256 as well as sha1. */
+static int t_missing_user_deny_over_admin_trustroot(void) {
+  rcase c; resolved r;
+  rc_init(&c);
+  rc_add_missing(&c, D_USER, F_root, R_DENY);
+  rc_add(&c, D_ADMIN, F_root, R_TRUST_ROOT);
+  CHECK(resolve(&c.es, bundle_of(F_root, NONE, NONE), 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root));
+  CHECK(r.nk == 0 && r.nb == 0);
+  resolved_free(&r);
+  /* the bytes may come from a system entry, which never denies by itself */
+  rc_init(&c);
+  rc_add_missing(&c, D_USER, F_root, R_DENY);
+  rc_add(&c, D_SYSTEM, F_root, -1);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root));
+  CHECK(r.nk == 0);
+  resolved_free(&r); return 1;
+}
+
+/* "A system-domain entry is TrustRoot": its dicts are not consulted. */
+static int t_system_deny_dict_still_trustroot(void) {
+  rcase c; resolved r;
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_root, R_DENY);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_root));
+  resolved_free(&r); return 1;
+}
+
 #define RUN(name) do { if (t_##name()) printf("ok %s\n", #name); else { printf("not ok %s\n", #name); failures++; } } while (0)
 
 int main(int argc, char **argv) {
@@ -564,5 +630,9 @@ int main(int argc, char **argv) {
   RUN(system_output_ignores_user);
   RUN(deny_has_both_hashes);
   RUN(bad_bundle_empty);
+  RUN(dup_entries_first_definitive);
+  RUN(missing_user_trustroot_over_admin_deny);
+  RUN(missing_user_deny_over_admin_trustroot);
+  RUN(system_deny_dict_still_trustroot);
   return failures ? 1 : 0;
 }

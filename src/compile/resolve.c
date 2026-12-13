@@ -75,12 +75,15 @@ static int definitive(enum result r) {
   return r == R_TRUST_ROOT || r == R_TRUST_AS_ROOT || r == R_DENY;
 }
 
-/* The domain's result for the certificate of entry i: its first active entry there decides. */
+/* The domain's result for the certificate of entry i: the first definitive result among its
+ * active entries there, else Unspecified (as openssl-35's kcu_definitive scan). */
 static enum result domain_result(const entries *in, const ident *id, int i, enum domain dom) {
   int k;
   for (k = 0; k < in->n; k++)
-    if (id[k].active && in->e[k].dom == dom && same_cert(&id[k], &id[i]))
-      return tsdicts_ssl_result(&in->e[k]);
+    if (id[k].active && in->e[k].dom == dom && same_cert(&id[k], &id[i])) {
+      enum result r = tsdicts_ssl_result(&in->e[k]);
+      if (definitive(r)) return r;
+    }
   return R_UNSPECIFIED;
 }
 
@@ -150,8 +153,13 @@ int resolve(const entries *in, span bundle_text, int bundle_ok, span *ca_deny_ce
       r = definitive(ur) ? ur : domain_result(in, id, i, D_ADMIN);
     }
     if (r == R_DENY) {
-      if (id[i].has_der ? deny_both(&deny, id[i].s256, id[i].s1)
-                        : push_line(&deny, "sha1", id[i].s1, 20)) goto oom;
+      /* Both hashes when any active entry for this certificate has its bytes; sha1 alone only
+       * when none does. */
+      int w = i;
+      for (k = 0; k < in->n && !id[w].has_der; k++)
+        if (id[k].active && id[k].has_der && same_cert(&id[k], &id[i])) w = k;
+      if (id[w].has_der ? deny_both(&deny, id[w].s256, id[w].s1)
+                        : push_line(&deny, "sha1", id[w].s1, 20)) goto oom;
     } else if (anchors(e, r)) {
       cand[ncand++] = i;
     }
