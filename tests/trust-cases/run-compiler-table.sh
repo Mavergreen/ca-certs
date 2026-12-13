@@ -3,7 +3,7 @@
 #   usage: sh tests/trust-cases/run-compiler-table.sh [--table DIR] COMPILER [ARGS...]
 #          Runs every compiler case (README, "Compiler cases") against COMPILER [ARGS...], called as
 #            COMPILER [ARGS...] --entries FILE --bundle PATH --distrust DIR --blocked DIR --out DIR
-#                     [--admin-plist FILE --admin-certs DIR] [--uid N [--user-plist FILE --user-certs DIR]]
+#                     [--admin-plist FILE --admin-certs DIR] [--system-plist FILE --system-certs DIR] [--uid N [--user-plist FILE --user-certs DIR]]
 #          and compares what it writes with the case's five expectations. DIR defaults to this
 #          script's own compiler/. Prints "ok <case>" or "not ok <case>: <what differed>" for each,
 #          and exits 1 if any case is not ok. Needs an OpenSSL 3 CLI (lib.sh's tc_openssl).
@@ -39,6 +39,7 @@ sorted() { echo $1 | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/ $//'; }
 invoke() {
   set -- "$@" --entries "$W/entries" --bundle "$B" --distrust "$W/distrust" --blocked "$W/blocked" --out "$W/out"
   [ -z "$aplist" ] || set -- "$@" --admin-plist "$aplist" --admin-certs "$W/admin-certs"
+  [ -z "$splist" ] || set -- "$@" --system-plist "$splist" --system-certs "$W/system-certs"
   if [ -n "$uid" ] && [ -n "$plist" ]; then "$@" --uid "$uid" --user-plist "$plist" --user-certs "$W/user-certs"
   elif [ -n "$uid" ]; then "$@" --uid "$uid"
   else "$@"; fi
@@ -48,7 +49,7 @@ bad=0
 for d in "$TABLE"/*/; do
   d="${d%/}"; f="$d/case"
   name="$(basename "$d")"
-  W="$W0/$name"; mkdir -p "$W/distrust" "$W/blocked" "$W/user-certs" "$W/admin-certs" "$W/out"
+  W="$W0/$name"; mkdir -p "$W/distrust" "$W/blocked" "$W/user-certs" "$W/admin-certs" "$W/system-certs" "$W/out"
   why="$(tc_check_case "$d")" || { echo "not ok $name: $why"; bad=1; continue; }
   abs() { p="$(tc_path "$d" "$1")"; echo "$(cd "$(dirname "$p")" && pwd)/$(basename "$p")"; }
 
@@ -83,11 +84,20 @@ for d in "$TABLE"/*/; do
     for v in $(tc_get "$f" admin-cert); do cp "$(abs "$v")" "$W/admin-certs/"; done
     aplist="$(abs "$aplist")"
   fi
+  splist="$(tc_get "$f" system-plist)"
+  if [ -n "$splist" ]; then
+    for v in $(tc_get "$f" system-cert); do cp "$(abs "$v")" "$W/system-certs/"; done
+    splist="$(abs "$splist")"
+  fi
   rc=0; invoke "$@" > "$W/stdout" 2> "$W/stderr" || rc=$?
 
   diffs=""
   add() { diffs="${diffs:+$diffs; }$1"; }
-  [ "$rc" = 0 ] || add "the compiler exited $rc"
+  if [ "$(tc_get "$f" expect-exit)" = nonzero ]; then
+    [ "$rc" != 0 ] || add "the compiler exited 0, the case expects nonzero"
+  else
+    [ "$rc" = 0 ] || add "the compiler exited $rc"
+  fi
   case "$(tc_get "$f" expect-output)" in
     system) o="$W/out/system/current" ;;
     uid) o="$W/out/uid/$uid/current" ;;

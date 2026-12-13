@@ -51,6 +51,9 @@ Inputs:
   user-plist=<file>, user-cert=<cert file>             (with uid=) the user's trust-settings
                                                        plist and the candidate certificates
   admin-plist=<file>, admin-cert=<cert file>           the admin domain's trust-settings plist
+  system-plist=<file>, system-cert=<cert file>         the system domain's trust records (the shape of
+                                                       SystemTrustSettings.plist); entry=system still
+                                                       means the certificate is in the root store
                                                        and its candidates (standing in for the
                                                        System keychain); the bundle, distrust and
                                                        blocked certificates are candidates too
@@ -69,10 +72,12 @@ rows whose desc starts "Seam row" pin that, and the plist rows state the family 
 The runner calls:
 
   COMPILER --entries FILE --bundle PATH --distrust DIR --blocked DIR --out DIR
-           [--admin-plist FILE --admin-certs DIR] [--uid N [--user-plist FILE --user-certs DIR]]
+           [--admin-plist FILE --admin-certs DIR] [--system-plist FILE --system-certs DIR] [--uid N [--user-plist FILE --user-certs DIR]]
 
 Expectations (every case states all five):
 
+  expect-exit=0|nonzero                 optional, default 0; nonzero (a hard error: ca-certs' own
+                                        distrust/ or blocked/ data is bad) needs expect-output=none
   expect-output=system|uid|none         uid: OUT/uid/<n>/current/; system: OUT/system/current/
   expect-keychain-anchors=<sha256 ...>|none    the exact set, space-separated
   expect-bundle-anchors=<sha256 ...>|none      the exact set

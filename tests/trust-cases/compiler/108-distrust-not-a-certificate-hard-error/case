@@ -1,0 +1,9 @@
+desc=A file in distrust/ that is not a certificate is a packaging bug in ca-certs' own data: the compiler exits nonzero, names the file in one stderr line, and publishes nothing.
+distrust=certs/junk.der
+bundle=certs/r2.pem
+expect-exit=nonzero
+expect-output=none
+expect-keychain-anchors=none
+expect-bundle-anchors=none
+expect-deny=none
+expect-stderr=contains:junk.der

@@ -39,7 +39,7 @@ tc_check_case() {
   case "$(sed -n 1p "$_f")" in desc=?*) ;; *) _bad "first line is not desc="; return 1 ;; esac
   case "$_t" in
     compiler)
-      _known="desc entry domain-fails bundle distrust blocked uid user-plist user-cert admin-plist admin-cert expect-output expect-keychain-anchors expect-bundle-anchors expect-deny expect-stderr"
+      _known="desc entry domain-fails bundle distrust blocked uid user-plist user-cert admin-plist admin-cert system-plist system-cert expect-exit expect-output expect-keychain-anchors expect-bundle-anchors expect-deny expect-stderr"
       _need="bundle expect-output expect-keychain-anchors expect-bundle-anchors expect-deny expect-stderr" ;;
     consumer)
       _known="desc expect reason expect-stderr unreadable"
@@ -73,13 +73,17 @@ EOF
       done
       _b="$(tc_get "$_f" bundle)"
       case "$_b" in missing|unreadable|malformed) ;; *) _ref "$_b" || return 1 ;; esac
-      for _k in distrust blocked user-plist user-cert admin-plist admin-cert; do
+      for _k in distrust blocked user-plist user-cert admin-plist admin-cert system-plist system-cert; do
         for _v in $(tc_get "$_f" "$_k"); do _ref "$_v" || return 1; done
       done
       if [ -n "$(tc_get "$_f" user-plist)$(tc_get "$_f" user-cert)" ] && [ -z "$(tc_get "$_f" uid)" ]; then
         _bad "user-plist= or user-cert= without uid="; return 1
       fi
       case "$(tc_get "$_f" expect-output)" in system|uid|none) ;; *) _bad "bad expect-output"; return 1 ;; esac
+      case "$(tc_get "$_f" expect-exit)" in ""|0|nonzero) ;; *) _bad "bad expect-exit"; return 1 ;; esac
+      if [ "$(tc_get "$_f" expect-exit)" = nonzero ] && [ "$(tc_get "$_f" expect-output)" != none ]; then
+        _bad "expect-exit=nonzero without expect-output=none"; return 1
+      fi
       for _k in expect-keychain-anchors expect-bundle-anchors; do
         _v="$(tc_get "$_f" "$_k")"
         [ "$_v" = none ] || ! echo "$_v" | tr ' ' '\n' | grep -qvE '^[0-9a-f]{64}$' || { _bad "bad $_k (want sha256 values or none)"; return 1; }
@@ -103,7 +107,7 @@ EOF
       esac ;;
   esac
   case "$(tc_get "$_f" expect-stderr)" in empty|contains:?*) ;; *) _bad "bad expect-stderr"; return 1 ;; esac
-  for _k in desc expect expect-stderr expect-output expect-keychain-anchors expect-bundle-anchors bundle uid user-plist admin-plist unreadable; do
+  for _k in desc expect expect-stderr expect-exit expect-output expect-keychain-anchors expect-bundle-anchors bundle uid user-plist admin-plist system-plist unreadable; do
     [ "$(tc_get "$_f" "$_k" | wc -l)" -le 1 ] || { _bad "$_k= given twice"; return 1; }
   done
   return 0
