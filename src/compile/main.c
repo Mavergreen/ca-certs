@@ -31,6 +31,7 @@ static const char usage_text[] =
   "       ca-certs-compile [--entries FILE] [--admin-plist FILE --admin-certs DIR]\n"
   "                        [--user-plist FILE --user-certs DIR --uid N]\n"
   "                        --bundle PATH --distrust DIR --blocked DIR --out DIR [--uid N]\n"
+  "                        [--inputs-prefix /FROM=/TO]\n"
   "       (portable mode needs at least one of --entries, --admin-plist and --user-plist)\n";
 
 static int usage(const char *why, const char *arg) {
@@ -112,10 +113,20 @@ static int slurp_fd(int fd, uint8_t **out, size_t *n) {
   return 0;
 }
 
+/* --inputs-prefix FROM=TO: an input under FROM is named under TO instead (packaging names the
+ * staged files where they will be installed). NULL: names stay as read. */
+static const char *inputs_from = NULL, *inputs_to = NULL;
+static size_t inputs_from_len = 0;
+
 /* "<path> <size> <mtime-seconds>" */
 static int add_input(strs *inputs, const char *path, const struct stat *st) {
-  size_t n = strlen(path) + 64; char *s = malloc(n);
-  if (s) snprintf(s, n, "%s %lld %lld", path, (long long)st->st_size, (long long)st->st_mtime);
+  const char *pre = "", *rest = path; size_t n; char *s;
+  if (inputs_from && strncmp(path, inputs_from, inputs_from_len) == 0
+      && (path[inputs_from_len] == '/' || path[inputs_from_len] == '\0')) {
+    pre = inputs_to; rest = path + inputs_from_len;
+  }
+  n = strlen(pre) + strlen(rest) + 64;
+  if ((s = malloc(n))) snprintf(s, n, "%s%s %lld %lld", pre, rest, (long long)st->st_size, (long long)st->st_mtime);
   return strs_add(inputs, s);
 }
 
@@ -483,12 +494,13 @@ int main(int argc, char **argv) {
   /* Options, each taking one value. Add a flag by adding a row. */
   const char *o_entries = NULL, *o_bundle = NULL, *o_distrust = NULL, *o_blocked = NULL,
              *o_out = NULL, *o_uid = NULL, *o_aplist = NULL, *o_acerts = NULL, *o_uplist = NULL,
-             *o_ucerts = NULL;
+             *o_ucerts = NULL, *o_iprefix = NULL;
   struct { const char *name; const char **val; } opts[] = {
     { "--entries", &o_entries }, { "--bundle", &o_bundle }, { "--distrust", &o_distrust },
     { "--blocked", &o_blocked }, { "--out", &o_out }, { "--uid", &o_uid },
     { "--admin-plist", &o_aplist }, { "--admin-certs", &o_acerts },
     { "--user-plist", &o_uplist }, { "--user-certs", &o_ucerts },
+    { "--inputs-prefix", &o_iprefix },
   };
   const int nopts = (int)(sizeof opts / sizeof opts[0]);
   entries ents; resolved r; spans ca = { NULL, 0, 0 }, bcerts = { NULL, 0, 0 }; strs inputs = { NULL, 0, 0 };
@@ -512,11 +524,18 @@ int main(int argc, char **argv) {
   if (!o_aplist != !o_acerts) return usage("--admin-plist and --admin-certs go together", NULL);
   if (!o_uplist != !o_ucerts) return usage("--user-plist and --user-certs go together", NULL);
   if (o_uplist && !o_uid) return usage("--user-plist needs ", "--uid");
+  if (o_iprefix) {
+    const char *eq = strchr(o_iprefix, '=');
+    if (!eq || eq == o_iprefix || o_iprefix[0] != '/' || eq[1] != '/')
+      return usage("--inputs-prefix wants /FROM=/TO: ", o_iprefix);
+    inputs_from = o_iprefix; inputs_from_len = (size_t)(eq - o_iprefix); inputs_to = eq + 1;
+  }
   if (!o_entries && !o_aplist && !o_uplist) {
 #ifdef __APPLE__
     if (o_bundle) return usage("production mode takes no ", "--bundle");
     if (o_distrust) return usage("production mode takes no ", "--distrust");
     if (o_blocked) return usage("production mode takes no ", "--blocked");
+    if (o_iprefix) return usage("production mode takes no ", "--inputs-prefix");
     production = 1;
 #else
     return usage("production mode (no --entries, --admin-plist or --user-plist) is not available in this build", NULL);

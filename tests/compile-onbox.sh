@@ -14,8 +14,7 @@ CA_ROOT="" . "$R/payload/libexec/ca-certs-lib.sh"
 T="$(mktemp -d "${TMPDIR:-/tmp}/caonbox-compile.XXXXXX")"
 added=no
 user_added=""   # the user-domain test certificates added for $TU, as "PEM SHA1" lines
-# bounded SECONDS CMD... -- runs CMD, killed after SECONDS: a user-domain trust change that waits
-# for an authorization nobody can give (the Task 0 spike's hang) fails instead of hanging
+# platform: a user-domain trust change can wait for an authorization nobody can give (the Task 0 spike hung so); bounded SECONDS CMD... kills CMD after SECONDS, so the test fails instead
 bounded() { s="$1"; shift; perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$s" "$@"; }
 cleanup() {
   if [ "$added" = yes ]; then
@@ -41,7 +40,7 @@ if [ -z "$B" ]; then
     || fail "ca-certs-compile did not build"
 fi
 
-# A stand-in installed tree: a bundle of one fixture root, one fixture withdrawn, nothing blocked.
+scenario "setup: a stand-in installed tree: a bundle of one fixture root, one fixture withdrawn, nothing blocked"
 FX="$R/tests/fixtures/compile"
 TREE="$T/tree"
 mkdir -p "$TREE/share/ca-certs/distrust" "$TREE/share/ca-certs/blocked"
@@ -51,7 +50,7 @@ OUT="$T/out"
 
 compile() {
   CA_CERTS_TREE="$TREE" CA_CERTS_COMPILE_DEBUG=1 "$B" --out "$OUT" 2> "$T/err" || { cat "$T/err" >&2; fail "production mode failed"; }
-  # grep: 0 found unexpected lines, 1 found none, anything else is grep's own failure
+  # platform: grep -v exits 0 when it printed lines, 1 when it printed none, and above 1 on its own failure
   rc=0; grep -v '^admin \|^ca-certs-compile: debug: ' "$T/err" >&2 || rc=$?
   case "$rc" in
     0) fail "production mode wrote unexpected stderr (above)" ;;
@@ -66,9 +65,7 @@ admin_xml() {
   fi
 }
 
-# Since the admin domain is read through its external representation ("Amendment (2026-12-13)"),
-# the debug lines cover every one of the export's entries, whether or not its certificate is in a
-# keychain: every SHA-1, and whether it is TLS-denied by ca_ssl_denied_in_xml's rules.
+# spec: .superpowers/specs/2026-12-13-trust-compiler-design.md "Amendment (2026-12-13)" -- since the admin domain is read through its external representation, the debug lines cover every one of the export's entries, whether or not its certificate is in a keychain: every SHA-1, and whether it is TLS-denied by ca_ssl_denied_in_xml's rules.
 scenario "admin_matches_security: the reader's admin results agree with all of trust-settings-export and today's shell rules"
 compile
 admin_xml > "$T/admin.xml"
@@ -110,9 +107,7 @@ case "$(sw_vers -productVersion)" in
   ;;
 *) echo "    never_trust_reaches_deny: 10.9 only -- skipped on $(sw_vers -productVersion)" ;;
 esac
-# The user domain is read from the user's plist as root, not through Security.framework (the
-# spec's "User domain"); here it is held against SecTrustSettingsCopyTrustSettings run as that
-# user. The test user is CA_CERTS_ONBOX_USER, else the user sudo ran this for.
+# spec: .superpowers/specs/2026-12-13-trust-compiler-design.md "User domain" -- the user domain is read from the user's plist as root, not through Security.framework; here it is held against SecTrustSettingsCopyTrustSettings run as that user. The test user is CA_CERTS_ONBOX_USER, else the user sudo ran this for.
 scenario "user_matches_security: root's plist path agrees with Security.framework run as the user"
 if [ "$(uname -r | cut -d. -f1)" -ge 20 ]; then
   echo "SKIP user_matches_security: macOS 11 and later get no per-user outputs (outcome (b) of the Task 0 spike)"
@@ -126,8 +121,7 @@ else
   want=""
   case "$(sw_vers -productVersion)" in
   10.9|10.9.*)
-    # Two known settings, so the comparison can't pass on nothing: a Deny (SSL) on one test
-    # root and a TrustRoot on another, both self-signed, in $TU's user domain. cleanup removes them.
+    # spec: .superpowers/specs/2026-12-13-trust-compiler-design.md "Tests" (on-box) -- two known settings, so the comparison can't pass on nothing: a Deny (SSL) on one test root and a TrustRoot on another, both self-signed, in $TU's user domain. cleanup removes them.
     for kind in deny trust; do
       openssl req -x509 -newkey rsa:2048 -nodes -keyout "$T/u-$kind.key" -out "$T/u-$kind.pem" -days 2 \
         -subj "/CN=ca-certs-compile onbox user $kind $$" >/dev/null 2>&1 || fail "could not make the user $kind root"
@@ -152,7 +146,7 @@ $T/u-$kind.pem $h"
   CA_CERTS_TREE="$TREE" "$B" --out "$OUT" --uid "$tuid" 2> "$T/err" || { cat "$T/err" >&2; fail "production --uid $tuid failed"; }
   [ ! -s "$T/err" ] || { cat "$T/err" >&2; fail "user_matches_security: production --uid wrote stderr (above)"; }
   D="$OUT/uid/$tuid/current/deny"
-  # the seeded two must be among what Security reports, with the results they were given
+  # spec: .superpowers/specs/2026-12-13-trust-compiler-design.md "Tests" (on-box) -- the seeded two must be among what Security reports, with the results they were given
   for w in $want; do
     grep -qx "${w%%:*} ${w##*:}" "$T/user-dump" \
       || fail "user_matches_security: Security does not report ${w%%:*} as ${w##*:} for $TU: $(cat "$T/user-dump")"

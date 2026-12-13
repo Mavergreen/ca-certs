@@ -1,7 +1,9 @@
 #!/bin/sh
-# Regenerates root.der (self-signed), inter.der (signed by root) and root2.der (self-signed, the
-# same subject as root.der but its own key). The DERs are committed;
-# tests read them and never run this.
+# platform: host-agnostic
+#   usage: sh tests/fixtures/compile/make-fixtures.sh
+#          Regenerates root.der (self-signed), inter.der (signed by root) and root2.der (self-signed,
+#          the same subject as root.der but its own key). The DERs are committed; tests read them
+#          and never run this.
 set -eu
 D="$(cd "$(dirname "$0")" && pwd)"
 T="$(mktemp -d "${TMPDIR:-/tmp}/mkfix.XXXXXX")"

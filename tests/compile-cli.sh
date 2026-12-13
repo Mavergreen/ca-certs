@@ -19,8 +19,7 @@ done
 ${CC:-cc} -std=c99 -Wall -Werror -o "$T/ca-certs-compile" "$@" || fail "ca-certs-compile did not build"
 B="$T/ca-certs-compile"
 
-# Every run is bounded: a deadlocked lock fails the test instead of hanging it. The watchdog
-# is started in a subshell, so it is no job of this shell's, and exits once its run is gone.
+# spec: src/compile/write.c take_lock -- every run is bounded: a deadlocked lock fails the test instead of hanging it; the watchdog starts in a subshell, so it is no job of this shell's, and exits once its run is gone
 LIMIT=30
 watchdog() {
   i=0
@@ -30,17 +29,16 @@ watchdog() {
     sleep 1
   done
 }
-# bounded OUT ERR ARGS... -- runs the compiler, stdout to OUT and stderr to ERR; returns its status
 bounded() {
   o="$1" e="$2"; shift 2
   "$B" "$@" >"$o" 2>"$e" &
   p=$!
-  ( watchdog "$p" >/dev/null 2>&1 </dev/null & )
+  ( watchdog "$p" >/dev/null 2>&1 </dev/null & ) || fail "could not start a watchdog"
   rc=0; wait "$p" || rc=$?
   return "$rc"
 }
 
-# A case: entries anchoring root.der, a bundle holding root2.der, inter.der withdrawn, nothing blocked.
+scenario "setup: entries anchoring root.der, a bundle holding root2.der, inter.der withdrawn, nothing blocked."
 mkdir -p "$T/case/certs" "$T/distrust" "$T/blocked"
 cp "$FX/root.der" "$FX/inter.der" "$T/case/certs/"
 printf 'entry=admin certs/root.der []\n' > "$T/case/entries"
@@ -50,7 +48,6 @@ pem "$FX/root2.der" > "$T/bundle.pem"
 pem "$FX/inter.der" > "$T/distrust/inter.pem"
 fp() { openssl x509 -inform DER -in "$2" -noout -fingerprint "-$1" | sed 's/.*=//' | tr -d : | tr 'A-F' 'a-f'; }
 
-# compile OUT [BUNDLE] [EXTRA ARGS...] -- a portable-mode run; stderr in $T/err
 compile() {
   out="$1"; shift
   bundle="$T/bundle.pem"
@@ -67,7 +64,7 @@ complete() {
 }
 target() { ls -l "$1" | sed 's/.* -> //'; }
 
-# --- writes_layout
+scenario "writes_layout"
 O="$T/o1"
 ( umask 077; compile "$O" ) || fail "writes_layout: exit $?"
 [ -L "$O/system/current" ] || fail "writes_layout: current is not a symlink"
@@ -87,17 +84,17 @@ printf 'sha1 %s\nsha256 %s\n' "$(fp sha1 "$FX/inter.der")" "$(fp sha256 "$FX/int
 cmp -s "$O/system/current/deny" "$T/want-deny" || fail "writes_layout: deny"
 echo "ok writes_layout"
 
-# --- gc_keeps_two
+scenario "gc_keeps_two"
 O="$T/o2"
 for i in 1 2 3; do compile "$O" || fail "gc_keeps_two: run $i exit $?"; done
 [ "$(cd "$O/system" && echo build-*)" = "build-2 build-3" ] || fail "gc_keeps_two: $(cd "$O/system" && echo build-*)"
 [ "$(target "$O/system/current")" = build-3 ] || fail "gc_keeps_two: current"
 echo "ok gc_keeps_two"
 
-# --- interrupted_write_keeps_current
+scenario "interrupted_write_keeps_current"
 O="$T/o3"
 compile "$O" || fail "interrupted_write_keeps_current: first run"
-# A subshell: an assignment before a function call may outlive the call in POSIX sh.
+# platform: in POSIX sh an assignment before a function call may outlive the call, so this one runs in a subshell
 rc=0; ( CA_CERTS_COMPILE_FAIL_AFTER=keychain-anchors.pem; export CA_CERTS_COMPILE_FAIL_AFTER; compile "$O" ) || rc=$?
 [ "$rc" = 1 ] || fail "interrupted_write_keeps_current: hooked run exit $rc"
 [ "$(target "$O/system/current")" = build-1 ] || fail "interrupted_write_keeps_current: current moved"
@@ -108,7 +105,7 @@ compile "$O" || fail "interrupted_write_keeps_current: recovery run: $(cat "$T/e
 complete "$O/system/current"
 echo "ok interrupted_write_keeps_current"
 
-# --- concurrent_compiles_serialize
+scenario "concurrent_compiles_serialize"
 O="$T/o4"
 pids=""
 for i in 1 2 3 4 5; do
@@ -116,7 +113,7 @@ for i in 1 2 3 4 5; do
     --blocked "$T/blocked" --out "$O" >"$T/c$i.out" 2>"$T/c$i.err" &
   pids="$pids $!"
 done
-for p in $pids; do ( watchdog "$p" >/dev/null 2>&1 </dev/null & ) done
+for p in $pids; do ( watchdog "$p" >/dev/null 2>&1 </dev/null & ) || fail "could not start a watchdog"; done
 for p in $pids; do wait "$p" || fail "concurrent_compiles_serialize: a run failed: $(cat "$T"/c*.err)"; done
 [ -L "$O/system/current" ] || fail "concurrent_compiles_serialize: no current"
 complete "$O/system/current"
@@ -124,7 +121,7 @@ for d in "$O/system"/build-*; do complete "$d"; done
 [ "$(cd "$O/system" && echo build-*)" = "build-4 build-5" ] || fail "concurrent_compiles_serialize: $(cd "$O/system" && echo build-*)"
 echo "ok concurrent_compiles_serialize"
 
-# --- bad_bundle_one_line: malformed, certificate-free and unreadable bundles
+scenario "bad_bundle_one_line: malformed, certificate-free and unreadable bundles"
 printf -- '-----BEGIN CERTIFICATE-----\nnot*base64\n-----END CERTIFICATE-----\n' > "$T/bad.pem"
 printf 'no certificates here\n' > "$T/empty.pem"
 mkdir "$T/dir.pem"
@@ -139,7 +136,7 @@ for b in "$T/bad.pem" "$T/empty.pem" "$T/dir.pem"; do
 done
 echo "ok bad_bundle_one_line"
 
-# --- missing_bundle_silent
+scenario "missing_bundle_silent"
 O="$T/o6"
 compile "$O" "$T/no-such-bundle.pem" || fail "missing_bundle_silent: exit $?"
 [ ! -s "$T/err" ] || fail "missing_bundle_silent: stderr: $(cat "$T/err")"
@@ -147,14 +144,14 @@ compile "$O" "$T/no-such-bundle.pem" || fail "missing_bundle_silent: exit $?"
   || fail "missing_bundle_silent: bundle-anchors.pem"
 echo "ok missing_bundle_silent"
 
-# --- good_run_silent
+scenario "good_run_silent"
 O="$T/o7"
 compile "$O" || fail "good_run_silent: exit $?"
 [ ! -s "$T/err" ] || fail "good_run_silent: stderr: $(cat "$T/err")"
 [ ! -s "$T/stdout" ] || fail "good_run_silent: stdout: $(cat "$T/stdout")"
 echo "ok good_run_silent"
 
-# --- uid_output
+scenario "uid_output"
 O="$T/o8"
 compile "$O" "$T/bundle.pem" --uid 501 || fail "uid_output: exit $?"
 [ -L "$O/uid/501/current" ] || fail "uid_output: no uid/501/current"
@@ -165,7 +162,7 @@ for d in "$O/uid" "$O/uid/501"; do
 done
 echo "ok uid_output"
 
-# --- inputs_sorted
+scenario "inputs_sorted"
 O="$T/o9"
 pem "$FX/root2.der" > "$T/blocked/b.pem"
 compile "$O" || fail "inputs_sorted: exit $?"
@@ -179,7 +176,27 @@ grep -q "^$T/distrust/inter.pem $(sz "$T/distrust/inter.pem") [0-9][0-9]*\$" "$I
 grep -q "^$T/blocked/b.pem " "$I" || fail "inputs_sorted: blocked line"
 echo "ok inputs_sorted"
 
-# --- usage_exits_2
+scenario "inputs_prefix_rewrites: --inputs-prefix FROM=TO names inputs where they will be installed, keeping each size and mtime, and rewrites only a FROM that ends at a path component"
+O="$T/o9p"
+mt() { sed -n "s|^$1 [0-9][0-9]* \\([0-9][0-9]*\\)\$|\\1|p" "$2"; }
+compile "$O" "$T/bundle.pem" --inputs-prefix "$T=/usr/local/mavergreen/ca-certs/share" \
+  || fail "inputs_prefix_rewrites: exit $?: $(cat "$T/err")"
+I="$O/system/current/inputs"
+[ ! -s "$T/err" ] || fail "inputs_prefix_rewrites: stderr: $(cat "$T/err")"
+if grep -q "^$T/" "$I"; then fail "inputs_prefix_rewrites: a build path survived: $(cat "$I")"; fi
+grep -q "^/usr/local/mavergreen/ca-certs/share/bundle.pem $(sz "$T/bundle.pem") $(mt "$T/bundle.pem" "$T/o9/system/current/inputs")\$" "$I" \
+  || fail "inputs_prefix_rewrites: bundle line: $(cat "$I")"
+grep -q "^/usr/local/mavergreen/ca-certs/share/distrust/inter.pem $(sz "$T/distrust/inter.pem") [0-9][0-9]*\$" "$I" \
+  || fail "inputs_prefix_rewrites: distrust line: $(cat "$I")"
+LC_ALL=C sort "$I" | cmp -s - "$I" || fail "inputs_prefix_rewrites: not sorted after the rewrite"
+compile "$T/o9q" "$T/bundle.pem" --inputs-prefix "${T%?}=/x" || fail "inputs_prefix_rewrites: partial-component run: $(cat "$T/err")"
+grep -q "^$T/bundle.pem " "$T/o9q/system/current/inputs" \
+  || fail "inputs_prefix_rewrites: a FROM ending mid-component must not match: $(cat "$T/o9q/system/current/inputs")"
+rc=0; compile "$T/o9r" "$T/bundle.pem" --inputs-prefix "no-equals-sign" || rc=$?
+[ "$rc" = 2 ] || fail "inputs_prefix_rewrites: --inputs-prefix without FROM=TO must exit 2, exit $rc"
+echo "ok inputs_prefix_rewrites"
+
+scenario "usage_exits_2"
 O="$T/o10"
 for args in "--bundle $T/bundle.pem --distrust $T/distrust --blocked $T/blocked --out $O --entries" \
             "--entries $T/case/entries --bundle $T/bundle.pem --distrust $T/distrust --blocked $T/blocked" \
@@ -199,7 +216,7 @@ fi
 [ ! -e "$O" ] || fail "usage_exits_2: wrote output"
 echo "ok usage_exits_2"
 
-# --- missing_deny_dir_fails (an empty one is fine)
+scenario "missing_deny_dir_fails (an empty one is fine)"
 O="$T/o11"
 rc=0; bounded "$T/stdout" "$T/err" --entries "$T/case/entries" --bundle "$T/bundle.pem" \
   --distrust "$T/no-such-dir" --blocked "$T/blocked" --out "$O" || rc=$?
@@ -208,9 +225,8 @@ grep -qF "$T/no-such-dir" "$T/err" || fail "missing_deny_dir_fails: message: $(c
 [ ! -e "$O/system/current" ] || fail "missing_deny_dir_fails: published"
 echo "ok missing_deny_dir_fails"
 
-# --- the trust-settings plist path (--admin-plist/--user-plist)
-# spec: "Amendment (2026-12-13)", "User domain"
-# tbs N DER -- "offset header-length length" of the Nth INTEGER (N=i1) or SEQUENCE (N=s2) at depth 2
+scenario "the trust-settings plist path (--admin-plist/--user-plist)"
+# spec: .superpowers/specs/2026-12-13-trust-compiler-design.md "Amendment (2026-12-13)", "User domain"
 tbs() {
   openssl asn1parse -inform DER -in "$2" | awk -v want="$1" '
     /:d=2 / {
@@ -225,8 +241,6 @@ tbs() {
     }'
 }
 cut_b64() { dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null | openssl base64 -A; }
-# tsentry DER SETTINGS -- a trustList entry: key the SHA-1 (uppercase), issuerName (the issuer TLV)
-# and serialNumber (the INTEGER contents) cut from DER; SETTINGS (if any) as its trustSettings
 tsentry() {
   set -- "$1" "$2" $(tbs s2 "$1") $(tbs i1 "$1")
   printf '\t\t<key>%s</key>\n\t\t<dict>\n' "$(fp sha1 "$1" | tr 'a-f' 'A-F')"
@@ -236,7 +250,6 @@ tsentry() {
   [ -z "$2" ] || printf '\t\t\t<key>trustSettings</key>\n\t\t\t%s\n' "$2"
   printf '\t\t</dict>\n'
 }
-# tsplist OUT ENTRY... -- a whole trust-settings plist, as `security trust-settings-export` writes it
 tsplist() {
   o="$1"; shift
   { printf '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -249,7 +262,6 @@ tsplist() {
 DENY='<array><dict><key>kSecTrustSettingsPolicy</key><data>KoZIhvdjZAED</data><key>kSecTrustSettingsResult</key><integer>3</integer></dict></array>'
 mkdir "$T/nocerts" "$T/noblocked" "$T/blocked2"
 pem "$FX/root2.der" > "$T/blocked2/root2.pem"
-# pcompile OUT BUNDLE BLOCKED [EXTRA ARGS...] -- portable mode without --entries; stderr in $T/err
 pcompile() {
   out="$1" bundle="$2" blk="$3"; shift 3
   bounded "$T/stdout" "$T/err" --bundle "$bundle" --distrust "$T/distrust" --blocked "$blk" --out "$out" "$@"
@@ -258,7 +270,7 @@ deny_lines() { for d in "$@"; do printf '%s\n' "$d"; done | LC_ALL=C sort > "$T/
 INTER_DENY="sha1 $(fp sha1 "$FX/inter.der")
 sha256 $(fp sha256 "$FX/inter.der")"
 
-# --- admin_plist_deny_blocked_cert: the Deny's certificate is only in --blocked
+scenario "admin_plist_deny_blocked_cert: the Deny's certificate is only in --blocked"
 O="$T/p1"
 tsplist "$T/p1.plist" "$(tsentry "$FX/root2.der" "$DENY")"
 pcompile "$O" "$T/root.pem" "$T/blocked2" --admin-plist "$T/p1.plist" --admin-certs "$T/nocerts" \
@@ -270,8 +282,7 @@ cmp -s "$O/system/current/deny" "$T/want-deny" || fail "admin_plist_deny_blocked
 cmp -s "$O/system/current/bundle-anchors.pem" "$T/root.pem" || fail "admin_plist_deny_blocked_cert: bundle anchors"
 echo "ok admin_plist_deny_blocked_cert"
 
-# --- admin_plist_deny_bundle_cert: the Deny's certificate is only in the bundle; it is the
-# candidate that gives sha256 (nothing else denies root2 here)
+scenario "admin_plist_deny_bundle_cert: the Deny's certificate is only in the bundle; it is the candidate that gives sha256 (nothing else denies root2 here)"
 O="$T/p2"
 pcompile "$O" "$T/bundle.pem" "$T/noblocked" --admin-plist "$T/p1.plist" --admin-certs "$T/nocerts" \
   || fail "admin_plist_deny_bundle_cert: exit $?: $(cat "$T/err")"
@@ -279,7 +290,7 @@ cmp -s "$O/system/current/deny" "$T/want-deny" || fail "admin_plist_deny_bundle_
 [ ! -s "$O/system/current/bundle-anchors.pem" ] || fail "admin_plist_deny_bundle_cert: root2 still in bundle anchors"
 echo "ok admin_plist_deny_bundle_cert"
 
-# --- admin_plist_deny_nowhere: no candidate anywhere gives sha1 only
+scenario "admin_plist_deny_nowhere: no candidate anywhere gives sha1 only"
 O="$T/p3"
 tsplist "$T/p3.plist" "$(tsentry "$FX/root.der" "$DENY")"
 pcompile "$O" "$T/bundle.pem" "$T/noblocked" --admin-plist "$T/p3.plist" --admin-certs "$T/nocerts" \
@@ -289,7 +300,7 @@ cmp -s "$O/system/current/deny" "$T/want-deny" || fail "admin_plist_deny_nowhere
 cmp -s "$O/system/current/bundle-anchors.pem" "$T/bundle.pem" || fail "admin_plist_deny_nowhere: bundle anchors"
 echo "ok admin_plist_deny_nowhere"
 
-# --- admin_plist_trust_from_certs_dir: *.der and multi-cert *.pem candidates; a TrustRoot anchors
+scenario "admin_plist_trust_from_certs_dir: *.der and multi-cert *.pem candidates; a TrustRoot anchors"
 O="$T/p4"
 mkdir "$T/acerts"
 cp "$FX/root.der" "$T/acerts/a.der"
@@ -300,7 +311,6 @@ pcompile "$O" "$T/no-such-bundle.pem" "$T/noblocked" --admin-plist "$T/p4.plist"
   || fail "admin_plist_trust_from_certs_dir: exit $?: $(cat "$T/err")"
 [ ! -s "$T/err" ] || fail "admin_plist_trust_from_certs_dir: stderr: $(cat "$T/err")"
 { pem "$FX/root.der"; pem "$FX/root2.der"; } > "$T/want-anchors"
-# sort_pem FILE -- each PEM block as one line, sorted: the set of certificates, in any order
 sort_pem() { awk '/BEGIN/{b=""} {b=b $0 "|"} /END/{print b}' "$1" | LC_ALL=C sort; }
 [ "$(sort_pem "$O/system/current/keychain-anchors.pem")" = "$(sort_pem "$T/want-anchors")" ] \
   || fail "admin_plist_trust_from_certs_dir: keychain anchors: $(cat "$O/system/current/keychain-anchors.pem")"
@@ -311,7 +321,7 @@ done
 ! grep -q readme "$I" || fail "admin_plist_trust_from_certs_dir: readme.txt read"
 echo "ok admin_plist_trust_from_certs_dir"
 
-# --- user_plist_cli_end_to_end: --entries anchors root for admin; the user's plist denies it
+scenario "user_plist_cli_end_to_end: --entries anchors root for admin; the user's plist denies it"
 O="$T/p5"
 mkdir "$T/ucerts"
 pem "$FX/root.der" > "$T/ucerts/root.pem"
@@ -326,7 +336,7 @@ cmp -s "$O/uid/501/current/deny" "$T/want-deny" || fail "user_plist_cli_end_to_e
 [ ! -e "$O/system" ] || fail "user_plist_cli_end_to_end: system/ was written"
 echo "ok user_plist_cli_end_to_end"
 
-# --- plist_debug_silent: CA_CERTS_COMPILE_DEBUG=1 prints nothing new in portable mode
+scenario "plist_debug_silent: CA_CERTS_COMPILE_DEBUG=1 prints nothing new in portable mode"
 O="$T/p6"
 rc=0; ( CA_CERTS_COMPILE_DEBUG=1; export CA_CERTS_COMPILE_DEBUG
   pcompile "$O" "$T/bundle.pem" "$T/noblocked" --admin-plist "$T/p4.plist" --admin-certs "$T/acerts" ) || rc=$?
@@ -334,7 +344,7 @@ rc=0; ( CA_CERTS_COMPILE_DEBUG=1; export CA_CERTS_COMPILE_DEBUG
 [ ! -s "$T/err" ] && [ ! -s "$T/stdout" ] || fail "plist_debug_silent: output: $(cat "$T/err" "$T/stdout")"
 echo "ok plist_debug_silent"
 
-# --- plist_flag_errors
+scenario "plist_flag_errors"
 O="$T/p7"
 for args in "--user-plist $T/p5.plist --user-certs $T/ucerts" \
             "--admin-plist $T/p1.plist" \
@@ -347,7 +357,7 @@ for args in "--user-plist $T/p5.plist --user-certs $T/ucerts" \
   [ "$rc" = 2 ] || fail "plist_flag_errors: '$args' exit $rc"
   [ -s "$T/err" ] || fail "plist_flag_errors: '$args' gave no message"
 done
-# an unreadable plist or certs dir is an error (exit 1); a malformed plist is not (plist_void_one_stderr_line)
+scenario "an unreadable plist or certs dir is an error (exit 1); a malformed plist is not (plist_void_one_stderr_line)"
 for args in "--admin-plist $T/p1.plist --admin-certs $T/no-such-dir" \
             "--admin-plist $T/no-such.plist --admin-certs $T/nocerts" \
             "--uid 501 --user-plist $T/no-such.plist --user-certs $T/nocerts"; do
@@ -362,9 +372,7 @@ done
 [ ! -e "$O/system/current" ] && [ ! -e "$O/uid" ] || fail "plist_flag_errors: published"
 echo "ok plist_flag_errors"
 
-# --- plist_void_one_stderr_line: a plist Apple would refuse to load voids its domain (spec,
-# "Amendment (2026-12-13, shipyard ruling A)"): the build is still published, without that
-# domain, with exactly one stderr line naming the file and the first failing check; exit 0
+scenario "plist_void_one_stderr_line: a plist Apple would refuse to load voids its domain (spec, \"Amendment (2026-12-13, shipyard ruling A)\"): the build is still published, without that domain, with exactly one stderr line naming the file and the first failing check; exit 0"
 printf '<plist><dict><key>trustList</key><dict>\n' > "$T/bad.plist"
 tsplist "$T/void.plist" "$(tsentry "$FX/root2.der" "$DENY")" "$(tsentry "$FX/root.der" '<dict/>')"
 n=0
@@ -384,7 +392,7 @@ for args in "--admin-plist $T/bad.plist --admin-certs $T/nocerts" \
   grep -qF "$want" "$T/err" || fail "plist_void_one_stderr_line: '$args' message: $(cat "$T/err")"
   case "$args" in --uid*) sub=uid/501 ;; *) sub=system ;; esac
   [ -f "$O/$sub/current/format" ] || fail "plist_void_one_stderr_line: '$args' not published"
-  # root2's Deny went with its domain: only ca-certs' own denies remain, and root2 stays a bundle anchor
+  # spec: .superpowers/specs/2026-12-13-trust-compiler-design.md "Amendment (2026-12-13, shipyard ruling A)" -- root2's Deny went with its domain: only ca-certs' own denies remain, and root2 stays a bundle anchor
   deny_lines "$INTER_DENY"
   cmp -s "$O/$sub/current/deny" "$T/want-deny" || fail "plist_void_one_stderr_line: '$args' deny: $(cat "$O/$sub/current/deny")"
   cmp -s "$O/$sub/current/bundle-anchors.pem" "$T/bundle.pem" || fail "plist_void_one_stderr_line: '$args' bundle anchors"
@@ -392,8 +400,7 @@ for args in "--admin-plist $T/bad.plist --admin-certs $T/nocerts" \
 done
 echo "ok plist_void_one_stderr_line"
 
-# --- uid_dir_written_when_voided (portable): a malformed user plist voids the user domain, and
-# uid/N is still published, with one stderr line; exit 0 (Task 6b rule 5)
+scenario "uid_dir_written_when_voided (portable): a malformed user plist voids the user domain, and uid/N is still published, with one stderr line; exit 0 (Task 6b rule 5)"
 O="$T/u1"
 rc=0; pcompile "$O" "$T/bundle.pem" "$T/noblocked" --uid 501 --user-plist "$T/bad.plist" --user-certs "$T/nocerts" || rc=$?
 [ "$rc" = 0 ] || fail "uid_dir_written_when_voided: exit $rc: $(cat "$T/err")"
@@ -402,10 +409,7 @@ rc=0; pcompile "$O" "$T/bundle.pem" "$T/noblocked" --uid 501 --user-plist "$T/ba
 complete "$O/uid/501/current"
 echo "ok uid_dir_written_when_voided"
 
-# --- compile_and_remove_uid_race: uid/N removed while a compile of N waits for the lock (Task 4
-# review). A stand-in remover takes .lock as remove_uid does, waits until the compile has started
-# (and, before the fix, made uid/N's directories outside the lock), then renames uid/N away and
-# deletes it, as remove_uid does, and lets go. The compile must still publish uid/N.
+scenario "compile_and_remove_uid_race: uid/N removed while a compile of N waits for the lock (Task 4 review). A stand-in remover takes .lock as remove_uid does, waits until the compile has started (and, before the fix, made uid/N's directories outside the lock), then renames uid/N away and deletes it, as remove_uid does, and lets go. The compile must still publish uid/N."
 O="$T/r1"
 compile "$O" "$T/bundle.pem" --uid 501 || fail "compile_and_remove_uid_race: first run: $(cat "$T/err")"
 rm -f "$T/held" "$T/started"
@@ -420,12 +424,12 @@ perl -e '
   system("rm", "-rf", "$o/uid/501.tmp") == 0 or die "rm";
 ' "$O" "$T/held" "$T/started" 2>"$T/remover.err" &
 rp=$!
-( watchdog "$rp" >/dev/null 2>&1 </dev/null & )
+( watchdog "$rp" >/dev/null 2>&1 </dev/null & ) || fail "could not start a watchdog"
 i=0; while [ ! -e "$T/held" ]; do i=$((i + 1)); [ "$i" -le 300 ] || fail "compile_and_remove_uid_race: remover never took the lock"; sleep 0.1; done
 "$B" --entries "$T/case/entries" --bundle "$T/bundle.pem" --distrust "$T/distrust" --blocked "$T/blocked" \
   --out "$O" --uid 501 >"$T/stdout" 2>"$T/err" &
 cp=$!
-( watchdog "$cp" >/dev/null 2>&1 </dev/null & )
+( watchdog "$cp" >/dev/null 2>&1 </dev/null & ) || fail "could not start a watchdog"
 : > "$T/started"
 wait "$rp" || fail "compile_and_remove_uid_race: remover failed: $(cat "$T/remover.err")"
 rc=0; wait "$cp" || rc=$?
@@ -434,20 +438,18 @@ complete "$O/uid/501/current"
 [ "$(target "$O/uid/501/current")" = build-1 ] || fail "compile_and_remove_uid_race: current -> $(target "$O/uid/501/current")"
 echo "ok compile_and_remove_uid_race"
 
-# --- production mode's user domain (Darwin): the Trust Settings directory is a test hook,
-# CA_CERTS_TRUST_SETTINGS_DIR, beside CA_CERTS_TREE; this user's own GeneratedUID names the plist
+scenario "production mode's user domain (Darwin): the Trust Settings directory is a test hook, CA_CERTS_TRUST_SETTINGS_DIR, beside CA_CERTS_TREE; this user's own GeneratedUID names the plist"
 # platform: macOS-only -- reads this Mac's trust settings (system, admin) and this user's keychains
 if [ "$darwin" = yes ]; then
   me="$(id -u)"
   guid="$(dscl . -read "/Users/$(id -un)" GeneratedUID | sed 's/^GeneratedUID: *//')"
   case "$guid" in ????????-????-????-????-????????????) ;; *) fail "production: no GeneratedUID for $(id -un): $guid" ;; esac
-  # outcome (b) of the Task 0 spike: from macOS 11 (Darwin 20) on, no per-user outputs
+  # spec: .superpowers/specs/2026-12-13-trust-compiler-design.md "Spike first" -- outcome (b): from macOS 11 (Darwin 20) on, no per-user outputs
   if [ "$(uname -r | cut -d. -f1)" -ge 20 ]; then users=no; else users=yes; fi
   TS="$T/ts"; PT="$T/ptree"
   mkdir -p "$TS" "$PT/share/ca-certs/distrust" "$PT/share/ca-certs/blocked"
   cp "$T/bundle.pem" "$PT/share/ca-certs/ca-certificates.crt"
   cp "$T/distrust/inter.pem" "$PT/share/ca-certs/distrust/"
-  # prod OUT [ARGS...] -- a production run against the stand-in tree and Trust Settings directory
   prod() {
     out="$1"; shift
     ( CA_CERTS_TREE="$PT" CA_CERTS_TRUST_SETTINGS_DIR="$TS"; export CA_CERTS_TREE CA_CERTS_TRUST_SETTINGS_DIR
@@ -456,8 +458,7 @@ if [ "$darwin" = yes ]; then
   uids() { for u in "$1"/uid/*; do [ -e "$u" ] && printf '%s ' "${u##*/}"; done | sed 's/ $//'; }
   UP="$TS/$guid.plist"
 
-  # --- production_uid_dir_written_when_voided: a user file CF can't read voids the user domain,
-  # as Apple's initFromData does; uid/N is still published, with one stderr line naming the file
+  scenario "production_uid_dir_written_when_voided: a user file CF can't read voids the user domain, as Apple's initFromData does; uid/N is still published, with one stderr line naming the file"
   O="$T/w1"
   printf 'not a property list\n' > "$UP"
   rc=0; prod "$O" --uid "$me" || rc=$?
@@ -467,7 +468,7 @@ if [ "$darwin" = yes ]; then
       || fail "production_uid_dir_written_when_voided: stderr: $(cat "$T/err")"
     complete "$O/uid/$me/current"
     [ ! -e "$O/system" ] || fail "production_uid_dir_written_when_voided: --uid wrote system/"
-    # ...and a well-formed plist Apple would refuse voids it too, naming the check
+    scenario "...and a well-formed plist Apple would refuse voids it too, naming the check"
     cp "$T/void.plist" "$UP"
     rc=0; prod "$O" --uid "$me" || rc=$?
     [ "$rc" = 0 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -q 'trustSettings is not an array' "$T/err" \
@@ -478,14 +479,14 @@ if [ "$darwin" = yes ]; then
   fi
   echo "ok production_uid_dir_written_when_voided"
 
-  # --- production_user_outputs: system/ and then every user with a plist; an orphan plist (no
-  # local account) is ignored; a uid/ without a plist is removed; XML and binary plists alike
+  scenario "production_user_outputs: system/ and then every user with a plist; an orphan plist (no local account) is ignored; a uid/ without a plist is removed; XML and binary plists alike"
   O="$T/w2"
   tsplist "$UP" "$(tsentry "$FX/root2.der" "$DENY")"
   : > "$TS/12345678-9ABC-4DEF-8123-456789ABCDEF.plist"
   : > "$TS/Admin.plist.not-a-user"
   compile "$O" "$T/bundle.pem" --uid 99999 || fail "production_user_outputs: seeding uid/99999: $(cat "$T/err")"
   for form in xml binary; do
+    # platform: guarded macOS-only call -- this whole block runs only when [ "$darwin" = yes ]
     [ "$form" = xml ] || plutil -convert binary1 "$UP" || fail "production_user_outputs: plutil"
     rc=0; prod "$O" || rc=$?
     [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "production_user_outputs: $form: exit $rc: $(cat "$T/err")"
@@ -511,12 +512,12 @@ if [ "$darwin" = yes ]; then
       [ -z "$(uids "$O")" ] || fail "production_user_outputs: macOS 11+: uid/ holds $(uids "$O")"
     fi
   done
-  # the plist goes: so does uid/N
+  scenario "the plist goes: so does uid/N"
   rm "$UP"
   rc=0; prod "$O" || rc=$?
   [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "production_user_outputs: after removal: exit $rc: $(cat "$T/err")"
   [ -z "$(uids "$O")" ] || fail "production_user_outputs: after removal: uid/ holds $(uids "$O")"
-  # --uid of a user without a plist removes just that user
+  scenario "--uid of a user without a plist removes just that user"
   compile "$O" "$T/bundle.pem" --uid "$me" || fail "production_user_outputs: reseeding"
   compile "$O" "$T/bundle.pem" --uid 99999 || fail "production_user_outputs: reseeding"
   rc=0; prod "$O" --uid "$me" || rc=$?
@@ -525,8 +526,7 @@ if [ "$darwin" = yes ]; then
   rm -f "$TS"/*
   echo "ok production_user_outputs"
 
-  # --- production_alias_uuid_ignored: a compatibility UUID (FFFFEEEE-DDDD-CCCC-BBBB-AAAA<uid>)
-  # maps to this uid, but Apple reads only the user's own GeneratedUID file, so it is ignored
+  scenario "production_alias_uuid_ignored: a compatibility UUID (FFFFEEEE-DDDD-CCCC-BBBB-AAAA<uid>) maps to this uid, but Apple reads only the user's own GeneratedUID file, so it is ignored"
   O="$T/w3"
   tsplist "$TS/FFFFEEEE-DDDD-CCCC-BBBB-AAAA$(printf '%08X' "$me").plist" "$(tsentry "$FX/root2.der" "$DENY")"
   rc=0; prod "$O" || rc=$?
@@ -535,9 +535,7 @@ if [ "$darwin" = yes ]; then
   rm -f "$TS"/*
   echo "ok production_alias_uuid_ignored"
 
-  # --- production_unreadable_plist_skipped: not as root, a user file it may not read (EACCES) is
-  # skipped silently: nothing written, and an existing uid/N kept. (As root every read failure
-  # voids instead; unit unreadable_user_plist_decision covers that branch.)
+  scenario "production_unreadable_plist_skipped: not as root, a user file it may not read (EACCES) is skipped silently: nothing written, and an existing uid/N kept. (As root every read failure voids instead; unit unreadable_user_plist_decision covers that branch.)"
   if [ "$(id -u)" != 0 ] && [ "$users" = yes ]; then
     O="$T/w4"
     compile "$O" "$T/bundle.pem" --uid "$me" || fail "production_unreadable_plist_skipped: seeding"

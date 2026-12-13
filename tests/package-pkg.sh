@@ -87,6 +87,22 @@ done
 awk -F '\t' '$1 ~ /^\.\/usr\/local\/mavergreen\/ca-certs\/var\/trust\// && $2 ~ /^100/ && $2 != "100644" { bad = 1 } END { exit bad }' "$T/list" \
   || fail "every file under var/trust must be mode 0644, as the compiler writes them"
 
+scenario pkg_build0_inputs_installed_paths
+epoch="$(sh "$SHIPYARD/source-date-epoch.sh" 2>/dev/null)" || fail "no SOURCE_DATE_EPOCH or commit time to check build-0's inputs against"
+ni=0
+while read -r path size mtime; do
+  case "$path" in
+    /usr/local/mavergreen/ca-certs/share/ca-certs/*) ;;
+    *) fail "build-0's inputs must name each file where the pkg installs it, under /usr/local/mavergreen/ca-certs/share/ca-certs/, not: $path" ;;
+  esac
+  f="$T/root/${path#/}"
+  [ -f "$f" ] || fail "build-0's inputs names $path, which the payload does not install"
+  [ "$size" = "$(wc -c < "$f" | tr -d ' ')" ] || fail "build-0's inputs gives $path size $size, the payload's is $(wc -c < "$f" | tr -d ' ')"
+  [ "$mtime" = "$epoch" ] || fail "build-0's inputs gives $path mtime $mtime, but the payload stamps every file $epoch (SOURCE_DATE_EPOCH): a freshness check would always find build-0 stale"
+  ni=$((ni + 1))
+done < "$b0/inputs"
+[ "$ni" = "$((nd + 1))" ] || fail "build-0's inputs must list the bundle and every distrust and blocked certificate ($((nd + 1))), lists $ni"
+
 scenario pkg_has_launchdaemon
 ld="Library/LaunchDaemons/dev.mavergreen.ca-certs.compile.plist"
 [ -f "$T/root/$ld" ] && [ ! -h "$T/root/$ld" ] || fail "no $ld in the payload"
