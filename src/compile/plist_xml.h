@@ -19,6 +19,7 @@ struct pl_node {
   uint8_t *bytes;
   size_t len;
   long long ival;        /* PL_INTEGER */
+  double rval;           /* PL_REAL: the value (NaN or infinite for nan, inf and infinity) */
   size_t n;              /* PL_ARRAY: elements; PL_DICT: key/value pairs */
   char **keys;           /* PL_DICT: decoded, NUL-terminated, no two equal */
   size_t *keylens;       /* PL_DICT: each key's length (a key may hold no NUL, so strlen agrees) */

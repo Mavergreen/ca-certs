@@ -16,7 +16,8 @@
  *     contents of OID 1.2.840.113635.100.1.3 (kSecPolicyAppleSSL);
  *   - kSecTrustSettingsPolicyString present: has_policystring;
  *   - kSecTrustSettingsResult present: result_present; result_numeric when it is an integer that
- *     fits an int (anything else is Invalid);
+ *     fits an int, or a real holding a whole number that fits an int, as CFNumberGetValue to an
+ *     int succeeds exactly then (anything else is Invalid);
  *   - Application, KeyUsage, AllowedError and any other key: ignored;
  *   - an empty or missing trustSettings: empty_array;
  *   - an element that is not a dict: Invalid (result_present, not result_numeric), never TrustRoot.

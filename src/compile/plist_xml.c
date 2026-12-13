@@ -240,17 +240,45 @@ static int integer_text(px *x, long long *v) {
   return 0;
 }
 
-/* real: a run of [0-9+-.eE] holding a digit; kept as written. */
-static int real_text(px *x, uint8_t **out, size_t *outn) {
-  const uint8_t *t; size_t tn, i; int digit = 0; uint8_t *b;
-  if (raw_text(x, &t, &tn)) return -1;
-  for (i = 0; i < tn; i++) {
-    if (t[i] >= '0' && t[i] <= '9') digit = 1;
-    else if (!t[i] || !strchr("+-.eE", t[i])) return bad(x, "a bad real");
+static int ieq(const uint8_t *t, size_t tn, const char *w) {
+  size_t i, l = strlen(w);
+  if (tn != l) return 0;
+  for (i = 0; i < l; i++) {
+    int c = t[i];
+    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    if (c != w[i]) return 0;
   }
-  if (!digit) return bad(x, "a bad real");
+  return 1;
+}
+
+/* real: [+-]?(digits[.digits*]|.digits)([eE][+-]?digits)?, or nan, inf or infinity (any case,
+ * inf and infinity signed or not). Kept as written, and its value in rval (by strtod, in the C
+ * locale this program never leaves). */
+static int real_text(px *x, uint8_t **out, size_t *outn, double *v) {
+  const uint8_t *t; size_t tn, i = 0, s = 0, mant = 0; uint8_t *b; int special;
+  if (raw_text(x, &t, &tn)) return -1;
+  if (tn && (t[0] == '+' || t[0] == '-')) s = 1;
+  special = (!s && ieq(t, tn, "nan")) || ieq(t + s, tn - s, "inf") || ieq(t + s, tn - s, "infinity");
+  if (!special) {
+    i = s;
+    while (i < tn && t[i] >= '0' && t[i] <= '9') { i++; mant++; }
+    if (i < tn && t[i] == '.') {
+      i++;
+      while (i < tn && t[i] >= '0' && t[i] <= '9') { i++; mant++; }
+    }
+    if (!mant) return bad(x, "a bad real");
+    if (i < tn && (t[i] == 'e' || t[i] == 'E')) {
+      size_t ed = 0;
+      i++;
+      if (i < tn && (t[i] == '+' || t[i] == '-')) i++;
+      while (i < tn && t[i] >= '0' && t[i] <= '9') { i++; ed++; }
+      if (!ed) return bad(x, "a bad real");
+    }
+    if (i != tn) return bad(x, "a bad real");
+  }
   if (!(b = malloc(tn + 1))) return bad(x, "out of memory");
   memcpy(b, t, tn); b[tn] = '\0';
+  *v = strtod((const char *)b, NULL);
   *out = b; *outn = tn;
   return 0;
 }
@@ -356,7 +384,7 @@ static pl_node *value(px *x, int depth) {
   } else if (!strcmp(name, "real")) {
     nd->type = PL_REAL;
     if (empty) rc = bad(x, "an empty real");
-    else rc = (real_text(x, &nd->bytes, &nd->len) || expect_close(x, name)) ? -1 : 0;
+    else rc = (real_text(x, &nd->bytes, &nd->len, &nd->rval) || expect_close(x, name)) ? -1 : 0;
   } else if (!strcmp(name, "date")) {
     nd->type = PL_DATE;
     if (empty) rc = bad(x, "an empty date");

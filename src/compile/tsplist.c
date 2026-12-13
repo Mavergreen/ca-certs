@@ -52,6 +52,12 @@ static void read_dict(const pl_node *v, tsdict *t) {
     if (res->type == PL_INTEGER && res->ival >= INT_MIN && res->ival <= INT_MAX) {
       t->result_numeric = 1;
       t->result = (int)res->ival;
+    } else if (res->type == PL_REAL && res->rval >= INT_MIN && res->rval <= INT_MAX
+               && res->rval == (double)(int)res->rval) {
+      /* as CFNumberGetValue(kCFNumberIntType) on a real: numeric only when lossless. NaN and
+       * the infinities fail the range test before the cast. */
+      t->result_numeric = 1;
+      t->result = (int)res->rval;
     }
   }
 }

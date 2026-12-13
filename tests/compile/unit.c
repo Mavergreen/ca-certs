@@ -805,7 +805,6 @@ static int t_plist_result_nonnumber_invalid(void) {
   CHECK(es.e[0].dicts[0].result_present && !es.e[0].dicts[0].result_numeric);
   CHECK(tsdicts_ssl_result(&es.e[0]) == R_INVALID);
   entries_free(&es);
-  CHECK(ts_result("<key>trustSettings</key><array><dict><key>kSecTrustSettingsResult</key><real>3</real></dict></array>") == R_INVALID);
   CHECK(ts_result("<key>trustSettings</key><array><dict><key>kSecTrustSettingsResult</key><true/></dict></array>") == R_INVALID);
   /* an integer too big for an int */
   CHECK(ts_result("<key>trustSettings</key><array><dict><key>kSecTrustSettingsResult</key><integer>4294967299</integer></dict></array>") == R_INVALID);
@@ -813,6 +812,38 @@ static int t_plist_result_nonnumber_invalid(void) {
   CHECK(ts_result("<key>trustSettings</key><array><dict><key>kSecTrustSettingsKeyUsage</key><integer>1</integer></dict></array>") == R_TRUST_ROOT);
   return 1;
 }
+
+#define RES(v) "<key>trustSettings</key><array><dict><key>kSecTrustSettingsResult</key>" v "</dict></array>"
+/* A real Result is numeric exactly when CFNumberGetValue to an int would be lossless (the CF path
+ * and kcu accept any CFNumber): a whole number within int range. */
+static int t_plist_result_real_whole_is_numeric(void) {
+  entries es;
+  CHECK(ts_one(RES("<real>3</real>"), &es) == 0);
+  CHECK(es.e[0].dicts[0].result_present && es.e[0].dicts[0].result_numeric && es.e[0].dicts[0].result == R_DENY);
+  entries_free(&es);
+  CHECK(ts_result(RES("<real>3.0</real>")) == R_DENY);
+  CHECK(ts_result(RES("<real>0.3e1</real>")) == R_DENY);
+  CHECK(ts_result(RES("<real>+1.</real>")) == R_TRUST_ROOT);
+  CHECK(ts_result(RES("<real>2e0</real>")) == R_TRUST_AS_ROOT);
+  return 1;
+}
+
+static int t_plist_result_real_fraction_invalid(void) {
+  static const char *const bad[] = {
+    RES("<real>3.5</real>"), RES("<real>2.9999</real>"), RES("<real>4294967299.0</real>"),
+    RES("<real>-2147483649</real>"), RES("<real>1e999</real>"), RES("<real>nan</real>"),
+    RES("<real>NaN</real>"), RES("<real>inf</real>"), RES("<real>+infinity</real>"), RES("<real>-Infinity</real>"),
+  };
+  size_t i; entries es;
+  for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+    CHECK(ts_one(bad[i], &es) == 0);
+    CHECK(es.e[0].dicts[0].result_present && !es.e[0].dicts[0].result_numeric);
+    CHECK(tsdicts_ssl_result(&es.e[0]) == R_INVALID);
+    entries_free(&es);
+  }
+  return 1;
+}
+#undef RES
 
 static int t_plist_empty_and_missing_settings_trustroot(void) {
   entries es;
@@ -966,6 +997,10 @@ static int t_plist_rejects_garbage(void) {
   CHECK(rejects("<plist><dict><key>trustList</key><dict/><key>x</key><integer/></dict></plist>"));
   CHECK(rejects("<plist><dict><key>trustList</key><dict/><key>x</key><integer>99999999999999999999</integer></dict></plist>"));
   CHECK(rejects("<plist><dict><key>trustList</key><dict/><key>x</key><date>yesterday</date></dict></plist>"));
+  CHECK(rejects("<plist><dict><key>trustList</key><dict/><key>x</key><real>1.2.3</real></dict></plist>"));
+  CHECK(rejects("<plist><dict><key>trustList</key><dict/><key>x</key><real>1e</real></dict></plist>"));
+  CHECK(rejects("<plist><dict><key>trustList</key><dict/><key>x</key><real>nanx</real></dict></plist>"));
+  CHECK(rejects("<plist><dict><key>trustList</key><dict/><key>x</key><real>0x10</real></dict></plist>"));
   CHECK(rejects("<plist><dict><key>trustList</key><dict/><key>x</key><dict attr=\"1\"/></dict></plist>"));
   CHECK(rejects("<plist><dict><key>trustList</key><dict/><key>x</key><string>a<b</string></dict></plist>"));
   CHECK(rejects("<plist><dict><key>trustList</key><dict/></dict></plist><!-- unterminated"));
@@ -1076,6 +1111,8 @@ int main(int argc, char **argv) {
   RUN(plist_policy_oid_ssl);
   RUN(plist_policystring_skips);
   RUN(plist_result_nonnumber_invalid);
+  RUN(plist_result_real_whole_is_numeric);
+  RUN(plist_result_real_fraction_invalid);
   RUN(plist_empty_and_missing_settings_trustroot);
   RUN(plist_nondict_element_invalid);
   RUN(candidate_sha1_match_wrong_issuer_ignored);
