@@ -3,7 +3,9 @@
 #   usage: package-pkg.sh --version V --updater APP --out DIR
 #          Stages the ca-certs tree from $CA_BUILD/data and payload/, lets shipyard write the
 #          install scripts and manifest, and builds DIR/ca-certs-V.pkg with the family's install
-#          floor. Copies roots.txt to DIR for the release notes of the next release.
+#          floor. Copies roots.txt to DIR for the release notes of the next release. Needs
+#          build/build-compiler.sh first: ships its compiler, and runs its compile-host once over the
+#          bundle and deny lists to ship var/trust/system/build-0, the bootstrap output.
 # spec: tests/package-pkg.sh
 set -eu
 . "$(cd "$(dirname "$0")" && pwd)/lib.sh"
@@ -38,8 +40,30 @@ cp "$MAVERICKS_ROOT"/aquatransport-withdrawn/*.pem "$P/share/ca-certs/aquatransp
 cp "$D/ca-certificates.crt" "$D/ca-certificates.sha1" "$P/share/ca-certs/"
 cp "$MAVERICKS_ROOT/THIRD-PARTY-NOTICES.txt" "$P/share/ca-certs/"
 sh "$MAVERICKS_ROOT/build/derive-upstream-version.sh" > "$P/share/ca-certs/nss-version"
+TC="$MAVERICKS_ROOT/tests/trust-cases"
+if [ -d "$TC" ]; then
+  mkdir -p "$P/share/ca-certs/trust-cases"
+  [ ! -f "$TC/CONSUMER.md" ] || cp "$TC/CONSUMER.md" "$P/share/ca-certs/trust-cases/"
+  [ ! -d "$TC/consumer" ] || cp -R "$TC/consumer" "$P/share/ca-certs/trust-cases/"
+fi
+[ -x "$CA_BUILD/ca-certs-compile" ] && [ -x "$CA_BUILD/compile-host" ] || build_die "no compiler; run build/build-compiler.sh"
+cp "$CA_BUILD/ca-certs-compile" "$P/libexec/ca-certs-compile"
+chmod 755 "$P/libexec/ca-certs-compile"
+T="$P/var/trust"; mkdir -p "$P/var"
+"$CA_BUILD/compile-host" --entries /dev/null --bundle "$D/ca-certificates.crt" \
+  --distrust "$D/distrust" --blocked "$D/blocked" --out "$T" || build_die "the compiler could not write build-0"
+[ "$(readlink "$T/system/current")" = build-1 ] && [ -d "$T/system/build-1" ] \
+  || build_die "the compiler's first build is not system/build-1"
+mv "$T/system/build-1" "$T/system/build-0"
+rm "$T/system/current"
+ln -s build-0 "$T/system/current"
+rm -f "$T/.lock"
+mkdir -p "$ST/Library/LaunchDaemons"
+cp "$MAVERICKS_ROOT/payload/Library/LaunchDaemons/dev.mavergreen.ca-certs.compile.plist" "$ST/Library/LaunchDaemons/"
+chmod 644 "$ST/Library/LaunchDaemons/dev.mavergreen.ca-certs.compile.plist"
 sh "$SHIPYARD/stage_product.sh" --stage "$ST" --product ca-certs \
   --name "CA Certificates for Mavericks" --version "$V" --scripts-out "$SCR" \
+  --slim-host libexec/ca-certs-compile \
   --updater-app "$APP" --postinstall-hook "$MAVERICKS_ROOT/build/postinstall-hook.sh"
 id="$(sh "$SHIPYARD/product-name.sh" identifier ca-certs)" || build_die "ca-certs is not in shipyard's registry"
 comp="$(sh "$SHIPYARD/build_component_pkg.sh" --root "$ST" --identifier "$id" --version "$V" \

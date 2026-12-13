@@ -68,12 +68,14 @@ those pages with its own spelling (`nss_3_130.html`, `nss_3_126_1.html`), so the
 
 ## Trust
 
-- trust: none: provides the contract bundle and decides nothing
+- trust: compiler: compiles the family's trust from the keychain and bundle; consumers read its outputs (contract: share/ca-certs/trust-cases/CONSUMER.md)
 
 ## Conformance deviations
 
 - unlinked:components/aquatransport/version:VERSION: the custom datasource identifies an observed, mirrored download rather than a GitHub release; upstream replaces one URL in place, and trust changes are reviewed under docs/TRUST-POLICY.md #12.
-- macos-runner:release.yml:on-macos: the product's promise on current macOS is that it installs the bundle and changes no system trust settings, and only the system trust store of a current macOS can show that (docs/TRUST-POLICY.md #10); the job runs only in a publishing run, on Apple Silicon and Intel. Exit: drop the Intel leg when GitHub retires macos-26-intel, and the job when ca-certs stops supporting current macOS.
+- macos-runner:release.yml:on-macos: the product's promise on current macOS is that it installs the bundle and changes no system trust settings, and only the system trust store of a current macOS can show that (docs/TRUST-POLICY.md #10); the job runs only in a publishing run, on Intel (modern-smoke covers Apple Silicon). Exit: drop the job when GitHub retires macos-26-intel.
+- macos-runner:release.yml:modern-smoke: the arm64 proof for the arm64 ca-certs-compile slice, which launches natively only on Apple Silicon, and whose production mode reads only a real macOS's trust settings; the job runs only in a publishing run. Exit: a static proof of a C arm64 slice from Linux, as pure-Go slices have, or ca-certs no longer shipping an arm64 slice.
+- arm64:usr/local/mavergreen/ca-certs/libexec/ca-certs-compile: runs as a LaunchDaemon on Apple Silicon Macs, which may lack Rosetta; arm64 family toolchains read its outputs
 
 ## What other products can rely on
 

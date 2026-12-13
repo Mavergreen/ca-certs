@@ -83,18 +83,31 @@ printf '%s\n' "$ONM" | grep -qE '^ +sync-time: true$' \
   || fail "on-mavericks must pass sync-time: true -- verify-cert judges validity dates by the guest's clock, and a cached guest's clock is stale"
 job publish | grep -E '^    needs:' | grep -q 'on-mavericks' || fail "publish must need on-mavericks, so no release ships that failed on the guest"
 
-scenario "an on-macos job runs acceptance-onbox.sh on Apple Silicon and on Intel, and publish waits for it"
-ONM2="$(job on-macos)"
-[ -n "$ONM2" ] || fail "release.yml needs an on-macos job: tests/acceptance-onbox.sh on the newest macOS runners, where the product promises to change no trust settings"
-printf '%s\n' "$ONM2" | grep -qE '^    needs: \[ver, build\]$' || fail "on-macos must need [ver, build]: build's ca-certs-dist artifact, and ver's publish decision"
-printf '%s\n' "$ONM2" | grep -qxF "    if: needs.ver.outputs.publish == 'yes'" || fail "on-macos runs only in a run that publishes: its if: must be needs.ver.outputs.publish == 'yes'"
-printf '%s\n' "$ONM2" | grep -qE '^ +fail-fast: false$' || fail "on-macos must set fail-fast: false, so one runner's failure does not hide the other's result"
-printf '%s\n' "$ONM2" | grep -qE '^ +runs-on: \$\{\{ matrix.runner \}\}$' || fail "on-macos must run on its matrix's runner"
-printf '%s\n' "$ONM2" | awk '/- runner: macos-26$/ { getline; print }' | grep -qE "arm64: '1'$" \
-  || fail "on-macos's matrix must include runner: macos-26 with arm64: '1' (Apple Silicon)"
-printf '%s\n' "$ONM2" | awk '/- runner: macos-26-intel$/ { getline; print }' | grep -qE "arm64: '0'$" \
-  || fail "on-macos's matrix must include runner: macos-26-intel with arm64: '0' (Intel)"
-job publish | grep -E '^    needs:' | grep -q 'on-macos' || fail "publish must need on-macos, so no release ships that failed on a modern Mac"
+scenario "on-macos runs acceptance-onbox.sh on Intel, modern-smoke on Apple Silicon, and publish waits for both"
+for j in on-macos modern-smoke; do
+  J="$(job "$j")"
+  [ -n "$J" ] || fail "release.yml needs a $j job: tests/acceptance-onbox.sh on the newest macOS runners, where the product promises to change no trust settings"
+  printf '%s\n' "$J" | grep -qE '^    needs: \[ver, build\]$' || fail "$j must need [ver, build]: build's ca-certs-dist artifact, and ver's publish decision"
+  printf '%s\n' "$J" | grep -qxF "    if: needs.ver.outputs.publish == 'yes'" || fail "$j runs only in a run that publishes: its if: must be needs.ver.outputs.publish == 'yes'"
+  job publish | grep -E '^    needs:' | grep -qw "$j" || fail "publish must need $j, so no release ships that failed on a modern Mac"
+done
+job on-macos | grep -qxF '    runs-on: macos-26-intel' || fail "on-macos must run on macos-26-intel: the Intel leg, with the Apple-tool oracles"
+job modern-smoke | grep -qxF '    runs-on: macos-26' || fail "modern-smoke must run on macos-26: Apple Silicon, where the arm64 slices run"
+for j in on-macos:0 modern-smoke:1; do
+  step_env="$(job "${j%:*}" | awk '/name: Acceptance on this runner.s macOS/ { f = 1; next } f && /^ +WANT_ARM64:/ { print; exit } f && /^      - / { exit }')"
+  printf '%s\n' "$step_env" | grep -qE "WANT_ARM64: '${j#*:}'$" || fail "${j%:*}'s acceptance step must set WANT_ARM64: '${j#*:}', the hardware it tests"
+done
+
+scenario "modern-smoke runs the pkg's arm64 compiler on the installed product, and uninstalls it whatever happened"
+SMOKE="$(step_run modern-smoke 'name: The arm64 compiler on the installed pkg')"
+[ -n "$SMOKE" ] || fail "modern-smoke needs a step named 'The arm64 compiler on the installed pkg'"
+printf '%s\n' "$SMOKE" | grep -q 'sudo arch -arm64 "$tree/libexec/ca-certs-compile"' \
+  || fail "modern-smoke must run the installed compiler's arm64 slice by name (arch -arm64), so Rosetta cannot stand in for it"
+printf '%s\n' "$SMOKE" | grep -q 'mavergreen-trust 1' || fail "modern-smoke must check the format line"
+printf '%s\n' "$SMOKE" | grep -q 'openssl x509' || fail "modern-smoke must parse every anchor certificate"
+printf '%s\n' "$SMOKE" | grep -q 'build-0' || fail "modern-smoke must check the shipped build-0 survives the first compile"
+printf '%s\n' "$SMOKE" | tail -n 2 | head -n 1 | grep -qxF 'sudo /usr/local/bin/mavergreen uninstall ca-certs' \
+  || fail "modern-smoke must uninstall after the checks, whatever they found, so the runner is left as it was"
 
 ONB="$(mktemp -d "${TMPDIR:-/tmp}/release-onmavericks.XXXXXX")"
 trap 'rm -rf "$ONB"' EXIT
@@ -102,7 +115,9 @@ step_run on-mavericks 'uses: Mavergreen/mavericks-vm@v1' > "$ONB/guest.sh"
 [ -s "$ONB/guest.sh" ] || fail "could not extract the mavericks-vm step's run: text from on-mavericks"
 step_run on-macos "name: Acceptance on this runner's macOS" > "$ONB/macos.sh"
 [ -s "$ONB/macos.sh" ] || fail "on-macos needs a step named \"Acceptance on this runner's macOS\""
-for j in on-mavericks on-macos; do
+step_run modern-smoke "name: Acceptance on this runner's macOS" > "$ONB/smoke.sh"
+cmp -s "$ONB/macos.sh" "$ONB/smoke.sh" || fail "on-macos and modern-smoke must run one acceptance step, differing only in WANT_ARM64"
+for j in on-mavericks on-macos modern-smoke; do
   step_run "$j" 'name: The latest published release, to upgrade from' > "$ONB/previous-$j.sh"
   [ -s "$ONB/previous-$j.sh" ] || fail "$j needs a step named 'The latest published release, to upgrade from' that fetches the pkg it upgrades from"
 done
@@ -138,15 +153,15 @@ for step in guest macos; do
   [ "$rc" -ne 0 ] || fail "$step: acceptance-onbox.sh failing must fail the step"
 done
 
-scenario "the macos step refuses a runner whose hardware is not what its matrix leg says"
+scenario "the macos step refuses a runner whose hardware is not what its WANT_ARM64 says"
 rc=0; acceptance "$ONB/macos.sh" 0 0 '' 0 || rc=$?
 [ "$rc" -eq 0 ] || fail "on Intel (no hw.optional.arm64) with WANT_ARM64=0, the step must pass, exited $rc: $(cat "$ONB/g/log")"
 rc=0; acceptance "$ONB/macos.sh" 0 0 1 0 || rc=$?
-[ "$rc" -ne 0 ] || fail "an Apple Silicon runner on the Intel leg must fail the step -- the label did not give the hardware the leg tests"
+[ "$rc" -ne 0 ] || fail "an Apple Silicon runner in on-macos must fail the step -- the label did not give the hardware the job tests"
 rc=0; acceptance "$ONB/macos.sh" 0 0 '' 1 || rc=$?
-[ "$rc" -ne 0 ] || fail "an Intel runner on the Apple Silicon leg must fail the step -- a macos-26 label has landed on x86_64 before"
+[ "$rc" -ne 0 ] || fail "an Intel runner in modern-smoke must fail the step -- a macos-26 label has landed on x86_64 before"
 rc=0; acceptance "$ONB/macos.sh" 0 0 0 1 || rc=$?
-[ "$rc" -ne 0 ] || fail "hw.optional.arm64=0 on the Apple Silicon leg must fail the step"
+[ "$rc" -ne 0 ] || fail "hw.optional.arm64=0 in modern-smoke must fail the step"
 
 cat > "$ONB/bin/gh" <<'FAKEGH'
 #!/bin/sh
@@ -166,7 +181,7 @@ previous() {  # $1=step script; $2=latest tag or empty; $3=1 to fail every gh ca
   ( cd "$ONB/p" && PATH="$ONB/bin:$PATH" GH_LOG="$ONB/p/gh.log" GH_FAKE_LATEST="$2" GH_FAKE_FAIL="$3" \
       GH_TOKEN=dummy GITHUB_REPOSITORY=Mavergreen/ca-certs bash -e "$1" ) > "$ONB/p/log" 2>&1
 }
-for j in on-mavericks on-macos; do
+for j in on-mavericks on-macos modern-smoke; do
   scenario "$j's previous-release step downloads the latest release's pkg, fetches nothing when there is none, and fails when gh does"
   rc=0; previous "$ONB/previous-$j.sh" 3.130.0-mavericks.1 0 || rc=$?
   [ "$rc" -eq 0 ] || fail "$j: with a published release, the step must pass, exited $rc: $(cat "$ONB/p/log")"

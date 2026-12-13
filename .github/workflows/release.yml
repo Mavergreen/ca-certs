@@ -161,6 +161,22 @@ jobs:
           archs="$("$LIPO" -info "$exe")"
           case "$archs" in *x86_64*arm64*|*arm64*x86_64*) ;; *) echo "::error::updater is not universal: $archs"; exit 1;; esac
 
+      - name: Build the universal compiler
+        run: |
+          set -eu
+          exe="$(sh build/build-compiler.sh)"
+          . "$SHIPYARD_SCRIPTS/lib/mach-nm.sh"
+          LIPO="$(shipyard_mach_tool lipo)"
+          archs="$("$LIPO" -info "$exe")"
+          case "$archs" in *x86_64*arm64*|*arm64*x86_64*) ;; *) echo "::error::ca-certs-compile is not universal: $archs"; exit 1;; esac
+
+      # spec: tests/compile-unit.sh, tests/compile-cli.sh -- run-repo-tests.sh below runs them too; here they fail before packaging
+      - name: Compiler tests
+        run: |
+          set -eu
+          sh tests/compile-unit.sh
+          sh tests/compile-cli.sh
+
       - name: Package
         env:
           VER: ${{ needs.ver.outputs.full }}
@@ -292,24 +308,16 @@ jobs:
             [ "$status" -eq 0 ] || { echo "acceptance-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
 
   # spec: tests/acceptance-onbox.sh, docs/TRUST-POLICY.md #10 -- the same acceptance on the newest
-  #       macOS, Apple Silicon and Intel, where the product installs the bundle and changes no
-  #       trust settings: the trust store unchanged throughout, the updater native to the
-  #       hardware, an upgrade from the latest published release, and an uninstall that leaves
-  #       nothing. The step checks the runner's hardware, since a label has landed on the wrong
-  #       one before. Drop the Intel leg when GitHub retires macos-26-intel.
+  #       macOS on Intel, where the product installs the bundle and changes no trust settings: the
+  #       trust store unchanged throughout, the updater native to the hardware, an upgrade from the
+  #       latest published release, and an uninstall that leaves nothing; and the macOS-only repo
+  #       tests with their Apple-tool oracles. The step checks the runner's hardware, since a label
+  #       has landed on the wrong one before. Apple Silicon is modern-smoke's. Drop this job when
+  #       GitHub retires macos-26-intel.
   on-macos:
     needs: [ver, build]
-    name: on-macos (${{ matrix.runner }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-26
-            arm64: '1'
-          - runner: macos-26-intel
-            arm64: '0'
     if: needs.ver.outputs.publish == 'yes'
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-26-intel
     timeout-minutes: 15
     permissions:
       contents: read
@@ -334,15 +342,12 @@ jobs:
           fi
       # platform: Apple-tool oracles stay on Intel; portable build/package/tests run in build on Linux.
       - name: Install shipyard for Apple-tool oracles
-        if: matrix.arm64 == '0'
         uses: Mavergreen/shipyard/.github/actions/install@v1
 
       - name: Check AquaTransport's root list against the pinned download
-        if: matrix.arm64 == '0'
         run: sh build/aquatransport-roots.sh --check aquatransport-roots.txt "$(sh build/fetch-aquatransport.sh)"
 
       - name: macOS repo tests and Apple package oracle
-        if: matrix.arm64 == '0'
         env:
           DIST: ${{ github.workspace }}/dist
         run: |
@@ -356,11 +361,11 @@ jobs:
 
       - name: Acceptance on this runner's macOS
         env:
-          WANT_ARM64: ${{ matrix.arm64 }}
+          WANT_ARM64: '0'
         run: |
           set -eu
           got="$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)"
-          [ "$got" = "$WANT_ARM64" ] || { echo "::error::hw.optional.arm64 is $got, want $WANT_ARM64: this runner is not the hardware its leg tests"; exit 1; }
+          [ "$got" = "$WANT_ARM64" ] || { echo "::error::hw.optional.arm64 is $got, want $WANT_ARM64: this runner is not the hardware this job tests"; exit 1; }
           pkg="$(ls dist/ca-certs-*.pkg)"
           prev="$(ls previous/ca-certs-*.pkg 2>/dev/null || :)"
           status=0
@@ -370,6 +375,95 @@ jobs:
             CA_CERTS_ONBOX=1 sh tests/acceptance-onbox.sh "$pkg" || status=$?
           fi
           [ "$status" -eq 0 ] || { echo "acceptance-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
+
+  # spec: tests/acceptance-onbox.sh, docs/TRUST-POLICY.md #10 -- the arm64 proof: the same acceptance
+  #       on the newest macOS on Apple Silicon, then the pkg's arm64 compiler run once on the
+  #       installed product, in production mode, and its outputs read back. Only a publishing run
+  #       spends the runner; publish waits for it.
+  modern-smoke:
+    needs: [ver, build]
+    if: needs.ver.outputs.publish == 'yes'
+    runs-on: macos-26
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ca-certs-dist
+          path: dist
+      - name: The latest published release, to upgrade from
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p previous
+          tag="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 1 \
+            --json tagName --jq '.[0].tagName // empty')"
+          if [ -n "$tag" ]; then
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'ca-certs-*.pkg' --dir previous
+          fi
+
+      - name: Acceptance on this runner's macOS
+        env:
+          WANT_ARM64: '1'
+        run: |
+          set -eu
+          got="$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)"
+          [ "$got" = "$WANT_ARM64" ] || { echo "::error::hw.optional.arm64 is $got, want $WANT_ARM64: this runner is not the hardware this job tests"; exit 1; }
+          pkg="$(ls dist/ca-certs-*.pkg)"
+          prev="$(ls previous/ca-certs-*.pkg 2>/dev/null || :)"
+          status=0
+          if [ -n "$prev" ]; then
+            CA_CERTS_ONBOX=1 sh tests/acceptance-onbox.sh "$pkg" "$prev" || status=$?
+          else
+            CA_CERTS_ONBOX=1 sh tests/acceptance-onbox.sh "$pkg" || status=$?
+          fi
+          [ "$status" -eq 0 ] || { echo "acceptance-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
+
+      # spec: tests/package-pkg.sh pkg_has_build0 -- the outputs every consumer reads, compiled once from the shipped build-0
+      - name: The arm64 compiler on the installed pkg
+        run: |
+          set -eu
+          pkg="$(ls dist/ca-certs-*.pkg)"
+          tree=/usr/local/mavergreen/ca-certs
+          sudo installer -pkg "$pkg" -target /
+          status=0
+          (
+            set -eu
+            err() { echo "::error::$*"; exit 1; }
+            rc=0; sudo arch -arm64 "$tree/libexec/ca-certs-compile" 2> "$RUNNER_TEMP/compile.err" || rc=$?
+            cat "$RUNNER_TEMP/compile.err"
+            [ "$rc" -eq 0 ] || err "the arm64 ca-certs-compile exited $rc"
+            sys="$tree/var/trust/system"
+            [ "$(readlink "$sys/current")" = build-1 ] || err "system/current is $(readlink "$sys/current"), want build-1: the first compile follows the shipped build-0"
+            [ -d "$sys/build-0" ] || err "the first compile removed the shipped build-0, which it must keep as current's predecessor"
+            b="$sys/build-1"
+            [ "$(cat "$b/format")" = "mavergreen-trust 1" ] || err "build-1's format is not the single line 'mavergreen-trust 1'"
+            if grep -v -E '^(sha256 [0-9a-f]{64}|sha1 [0-9a-f]{40})$' "$b/deny" | grep -q .; then
+              err "build-1's deny has a line other than 'sha256 <hex>' or 'sha1 <hex>'"
+            fi
+            LC_ALL=C sort -u -c "$b/deny" || err "build-1's deny is not sorted without duplicates"
+            for f in keychain-anchors.pem bundle-anchors.pem; do
+              d="$RUNNER_TEMP/split-$f"; mkdir -p "$d"
+              awk -v d="$d" '/-----BEGIN CERTIFICATE-----/ { n++; o = sprintf("%s/%05d.pem", d, n) } o { print > o } /-----END CERTIFICATE-----/ { close(o); o = "" }' "$b/$f"
+              n=0
+              for p in "$d"/*.pem; do
+                [ -f "$p" ] || continue
+                openssl x509 -noout -in "$p" || err "$f holds a certificate openssl cannot parse: $p"
+                n=$((n + 1))
+              done
+              [ "$n" -eq "$(grep -c -e '-----BEGIN CERTIFICATE-----' "$b/$f" || :)" ] || err "$f has a BEGIN without its END"
+              echo "$f: $n certificates"
+            done
+            [ -s "$b/bundle-anchors.pem" ] || err "build-1's bundle-anchors.pem is empty"
+            [ -s "$b/inputs" ] || err "build-1's inputs is empty"
+          ) || status=$?
+          sudo /usr/local/bin/mavergreen uninstall ca-certs
+          [ "$status" -eq 0 ]
 
   scan:
     needs: [ver, build]
@@ -384,7 +478,7 @@ jobs:
       SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
 
   publish:
-    needs: [ver, version-check, build, scan, on-mavericks, on-macos]
+    needs: [ver, version-check, build, scan, on-mavericks, on-macos, modern-smoke]
     if: needs.ver.outputs.publish == 'yes'
     permissions:
       contents: write

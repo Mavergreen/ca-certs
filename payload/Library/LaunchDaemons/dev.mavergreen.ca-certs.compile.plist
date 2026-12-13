@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.mavergreen.ca-certs.compile</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/mavergreen/ca-certs/libexec/ca-certs-compile</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>1</integer>
+	<key>WatchPaths</key>
+	<array>
+		<string>/Library/Security/Trust Settings/</string>
+		<string>/Library/Keychains/System.keychain</string>
+		<string>/System/Library/Keychains/</string>
+		<string>/usr/local/mavergreen/ca-certs/share/ca-certs/ca-certificates.crt</string>
+		<string>/usr/local/mavergreen/ca-certs/share/ca-certs/</string>
+	</array>
+</dict>
+</plist>

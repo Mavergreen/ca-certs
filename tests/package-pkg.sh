@@ -1,21 +1,25 @@
 #!/bin/sh
-# platform: macOS-only -- pkgutil expands the built pkg
+# platform: host-agnostic -- shipyard's pkg_read.sh (stevedore) reads the built pkg, and clang22's llvm-lipo its Mach-O
 # spec: README.md "For other Mavergreen products" -- the bundle path is a contract; and the hook must be a real file
 set -eu
 R="$(cd "$(dirname "$0")/.." && pwd)"
 . "$R/tests/lib/assert.sh"
 PKG="$(ls "${DIST:-/nonexistent}"/ca-certs-*.pkg 2>/dev/null | head -n 1)"
 [ -n "$PKG" ] || { echo "package-pkg: no DIST/ca-certs-*.pkg -- skipping"; exit 77; }
+MAVERICKS_ROOT="$R"; export MAVERICKS_ROOT
+. "$R/build/msc.sh"
+. "$SHIPYARD/lib/mach-nm.sh"
+LIPO="$(shipyard_mach_tool lipo)"
 T="$(mktemp -d "${TMPDIR:-/tmp}/capkg.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
-pkgutil --expand "$PKG" "$T/x" >/dev/null || fail "pkgutil could not expand $PKG"
-for c in "$T"/x/*.pkg; do
-  [ -f "$c/Payload" ] || continue
-  mkdir "$c.root" && (cd "$c.root" && gunzip -c "$c/Payload" | cpio -id 2>/dev/null) || fail "could not unpack $c"
-done
-tree="$(find "$T/x" -type d -path '*.root/usr/local/mavergreen/ca-certs' | head -n 1)"
+id="$(sh "$SHIPYARD/product-name.sh" identifier ca-certs)" || fail "ca-certs is not in shipyard's registry"
+sh "$SHIPYARD/pkg_read.sh" expand "$PKG" "$T/x" || fail "pkg_read could not expand $PKG"
+sh "$SHIPYARD/pkg_read.sh" payload "$T/x" "$id" "$T/root" || fail "could not unpack the $id payload"
+sh "$SHIPYARD/pkg_read.sh" list "$T/x" "$id" > "$T/list" || fail "could not list the $id payload"
+tree="$T/root/usr/local/mavergreen/ca-certs"
 post="$(find "$T/x" -type f -path '*/Scripts/postinstall' | head -n 1)"
-[ -n "$tree" ] || fail "no usr/local/mavergreen/ca-certs in the payload"
+[ -d "$tree" ] || fail "no usr/local/mavergreen/ca-certs in the payload"
+[ -n "$post" ] || fail "no postinstall in the pkg"
 [ -s "$tree/etc/openssl/certs/ca-certificates.crt" ] || fail "the reserved bundle path is empty or missing"
 h="$tree/libexec/mavergreen/pre-uninstall"
 [ -f "$h" ] && [ ! -h "$h" ] && [ -x "$h" ] || fail "the uninstall hook must be an executable regular file (shipyard refuses a symlink)"
@@ -35,7 +39,61 @@ for w in "$R"/aquatransport-withdrawn/*.pem; do
 done
 [ -s "$tree/share/ca-certs/blocked.entries" ] || fail "the pkg must ship blocked.entries: the applier blocks by issuer and serial"
 ls "$tree"/share/ca-certs/blocked/*.pem >/dev/null 2>&1 || fail "the pkg must ship blocked/*.pem"
-owners="$(for b in "$T"/x/*.pkg/Bom; do lsbom -p fug "$b"; done \
-  | awk -F '\t' '$1 ~ /^\.\/usr\/local\/mavergreen\/ca-certs(\/|$)/ { print $2 "/" $3 }' | sort -u)"
+owners="$(awk -F '\t' '$1 ~ /^\.\/usr\/local\/mavergreen\/ca-certs(\/|$)/ { print $3 "/" $4 }' "$T/list" | sort -u)"
 [ "$owners" = 0/0 ] || fail "every file under usr/local/mavergreen/ca-certs must be root's (a consumer refuses a bundle anyone else could write); owners: $owners"
-echo "package-pkg: ok ($n roots)"
+
+scenario pkg_has_compiler_universal
+c="$tree/libexec/ca-certs-compile"
+[ -f "$c" ] && [ ! -h "$c" ] && [ -x "$c" ] || fail "libexec/ca-certs-compile must be an executable regular file: the LaunchDaemon and the applier run it"
+archs="$("$LIPO" -archs "$c")" || fail "$LIPO cannot read libexec/ca-certs-compile"
+case " $archs " in
+  *" x86_64 "*) ;; *) fail "ca-certs-compile has no x86_64 slice (has: $archs): every Intel Mac, 10.9 included, runs it" ;;
+esac
+case " $archs " in
+  *" arm64 "*) ;; *) fail "ca-certs-compile has no arm64 slice (has: $archs): an Apple Silicon Mac's LaunchDaemon must not need Rosetta" ;;
+esac
+
+scenario pkg_has_build0
+sys="$tree/var/trust/system"
+[ -h "$sys/current" ] || fail "var/trust/system/current must be a symlink: consumers read the shipped bootstrap output through it"
+[ "$(readlink "$sys/current")" = build-0 ] \
+  || fail "var/trust/system/current must read exactly build-0 (got $(readlink "$sys/current")): the writer keeps only the build current names verbatim, so anything else loses build-0 at the first compile"
+b0="$sys/build-0"
+[ -d "$b0" ] && [ ! -h "$b0" ] || fail "no var/trust/system/build-0 directory"
+[ "$(ls -A "$sys" | LC_ALL=C sort | tr '\n' ' ')" = "build-0 current " ] || fail "var/trust/system must hold only build-0 and current, holds: $(ls -A "$sys" | tr '\n' ' ')"
+[ "$(ls -A "$tree/var/trust" | LC_ALL=C sort | tr '\n' ' ')" = "system " ] \
+  || fail "var/trust must ship only system/ (no .lock, no uid/), holds: $(ls -A "$tree/var/trust" | tr '\n' ' ')"
+[ "$(cat "$b0/format")" = "mavergreen-trust 1" ] || fail "build-0's format must be the single line 'mavergreen-trust 1'"
+for f in keychain-anchors.pem bundle-anchors.pem deny inputs; do
+  [ -f "$b0/$f" ] || fail "build-0 has no $f"
+done
+[ ! -s "$b0/keychain-anchors.pem" ] || fail "build-0 is compiled with no keychain, so keychain-anchors.pem must be empty"
+grep -q 'BEGIN CERTIFICATE' "$b0/bundle-anchors.pem" || fail "build-0's bundle-anchors.pem holds no certificate"
+if grep -v -E '^(sha256 [0-9a-f]{64}|sha1 [0-9a-f]{40})$' "$b0/deny" | grep -q .; then
+  fail "build-0's deny has a line other than 'sha256 <hex>' or 'sha1 <hex>'"
+fi
+LC_ALL=C sort -u -c "$b0/deny" 2>/dev/null || fail "build-0's deny must be sorted without duplicates"
+fp() { openssl x509 -noout -fingerprint "-$1" -in "$2" | sed 's/^[^=]*=//' | tr -d : | tr 'A-F' 'a-f'; }
+nd=0
+for pem in "$tree"/share/ca-certs/distrust/*.pem "$tree"/share/ca-certs/blocked/*.pem; do
+  [ -f "$pem" ] || continue
+  for alg in sha256 sha1; do
+    h="$(fp "$alg" "$pem")" || fail "openssl cannot read $pem"
+    grep -qx "$alg $h" "$b0/deny" || fail "build-0's deny lacks '$alg $h' for ${pem#"$tree"/}"
+  done
+  nd=$((nd + 1))
+done
+[ "$nd" -gt 0 ] || fail "no distrust or blocked certificates to check build-0's deny against"
+awk -F '\t' '$1 ~ /^\.\/usr\/local\/mavergreen\/ca-certs\/var\/trust\// && $2 ~ /^100/ && $2 != "100644" { bad = 1 } END { exit bad }' "$T/list" \
+  || fail "every file under var/trust must be mode 0644, as the compiler writes them"
+
+scenario pkg_has_launchdaemon
+ld="Library/LaunchDaemons/dev.mavergreen.ca-certs.compile.plist"
+[ -f "$T/root/$ld" ] && [ ! -h "$T/root/$ld" ] || fail "no $ld in the payload"
+cmp -s "$T/root/$ld" "$R/payload/$ld" || fail "$ld must ship as committed in payload/"
+[ "$(awk -F '\t' -v p="./$ld" '$1 == p { print $2 " " $3 "/" $4 }' "$T/list")" = "100644 0/0" ] \
+  || fail "$ld must be root:wheel 0644, or launchd refuses to load it"
+grep -q '<string>dev.mavergreen.ca-certs.compile</string>' "$T/root/$ld" || fail "$ld has the wrong Label"
+grep -q '<string>/usr/local/mavergreen/ca-certs/libexec/ca-certs-compile</string>' "$T/root/$ld" \
+  || fail "$ld must run libexec/ca-certs-compile by its installed path"
+echo "package-pkg: ok ($n roots, $nd denied certificates in build-0)"
