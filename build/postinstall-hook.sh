@@ -13,9 +13,9 @@ if [ "$(stat -f %d:%i "$ROOT/")" = "$(stat -f %d:%i "${CA_CERTS_BOOTED_ROOT:-/}"
 if [ "$_ca_booted" = yes ] && "$_ca_lc" list "$_ca_job" >/dev/null 2>&1; then
   "$_ca_lc" unload "$_ca_plist" 2>/dev/null || echo "ca-certs: could not stop $_ca_job before applying; it may compile while the apply runs" >&2
 fi
-_ca_rc=0
-"$ROOT/usr/local/mavergreen/ca-certs/libexec/ca-certs-apply" --root "$ROOT/" || _ca_rc=$?
+_rc=0
+"$ROOT/usr/local/mavergreen/ca-certs/libexec/ca-certs-apply" --root "$ROOT/" || _rc=1
 if [ "$_ca_booted" = yes ]; then
   "$_ca_lc" load -w "$_ca_plist" 2>/dev/null || echo "ca-certs: could not load $_ca_job, so trust changes are not recompiled until it is: sudo launchctl load -w $_ca_plist" >&2
 fi
-exit "$_ca_rc"
+[ "$_rc" -eq 0 ]
