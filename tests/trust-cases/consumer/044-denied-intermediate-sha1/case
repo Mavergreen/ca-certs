@@ -1,0 +1,4 @@
+desc=An intermediate denied by sha1 alone vetoes the chain.
+expect=refuse
+reason=denied
+expect-stderr=empty

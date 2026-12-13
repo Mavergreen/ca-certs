@@ -1,0 +1,11 @@
+desc=A user Deny with no bytes joins the admin's entry for the same certificate by SHA-1, and wins.
+uid=501
+entry=user missing:d844b87568d0c329670c0a67fbc26082cb86bee5 policy:ssl,result:Deny
+entry=admin certs/r1.der policy:ssl,result:TrustRoot
+bundle=certs/r2.pem
+expect-output=uid
+expect-keychain-anchors=none
+expect-bundle-anchors=24e6c1a006ce32e2febb5fad6222b78b7f44087c1b34445dc983bc5b04f38131
+expect-deny=sha1 d844b87568d0c329670c0a67fbc26082cb86bee5
+expect-deny=sha256 0539e22a2cd8c3138028f6a356ad4cef0b4c4b25a253a4291ea895dc97455ea8
+expect-stderr=empty

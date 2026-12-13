@@ -1,0 +1,9 @@
+desc=A user with no user-domain settings gets no uid output.
+uid=501
+entry=admin certs/r1.der policy:ssl,result:TrustRoot
+bundle=certs/r2.pem
+expect-output=none
+expect-keychain-anchors=none
+expect-bundle-anchors=none
+expect-deny=none
+expect-stderr=empty

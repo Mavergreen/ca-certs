@@ -1,0 +1,4 @@
+desc=An anchor denied by sha256 vetoes the chain even though it is in bundle-anchors.
+expect=refuse
+reason=denied
+expect-stderr=empty

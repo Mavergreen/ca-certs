@@ -1,0 +1,9 @@
+desc=A user Deny with no candidate certificate is denied by its SHA-1 key.
+uid=501
+user-plist=certs/user-missing-deny.xml
+bundle=certs/r2.pem
+expect-output=uid
+expect-keychain-anchors=none
+expect-bundle-anchors=24e6c1a006ce32e2febb5fad6222b78b7f44087c1b34445dc983bc5b04f38131
+expect-deny=sha1 b3ba20f4a68e3d4aed0e03616bea61675c55109b
+expect-stderr=empty

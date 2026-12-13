@@ -1,0 +1,4 @@
+desc=A deny line with a trailing space is malformed, so the store is broken.
+expect=refuse
+reason=store-broken
+expect-stderr=contains:$STORE/deny

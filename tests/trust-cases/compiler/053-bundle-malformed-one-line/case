@@ -1,0 +1,7 @@
+desc=A bundle that is present but malformed gives one stderr line naming it.
+bundle=malformed
+expect-output=system
+expect-keychain-anchors=none
+expect-bundle-anchors=none
+expect-deny=none
+expect-stderr=contains:$BUNDLE

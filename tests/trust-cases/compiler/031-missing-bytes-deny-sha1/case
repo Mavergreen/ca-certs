@@ -1,0 +1,8 @@
+desc=A Deny with no certificate bytes is denied by its SHA-1 alone, which also drops that root from bundle-anchors.
+entry=admin missing:242bcad2a9fc19a66e3da6bef1b6d036c0bc6154 policy:ssl,result:Deny
+bundle=certs/r2.pem
+expect-output=system
+expect-keychain-anchors=none
+expect-bundle-anchors=none
+expect-deny=sha1 242bcad2a9fc19a66e3da6bef1b6d036c0bc6154
+expect-stderr=empty
