@@ -11,6 +11,7 @@
 #include "../../src/compile/pem.h"
 #include "../../src/compile/entries.h"
 #include "../../src/compile/resolve.h"
+#include "../../src/compile/write.h"
 #include <unistd.h>
 #include <sys/stat.h>
 
@@ -597,6 +598,28 @@ static int t_system_deny_dict_still_trustroot(void) {
   resolved_free(&r); return 1;
 }
 
+/* --- write --- */
+static int t_remove_uid_removes_dir(void) {
+  const char *t = getenv("TMPDIR"); char root[1024], p[1200], cmd[1300]; resolved r; int ok;
+  struct stat st;
+  memset(&r, 0, sizeof r);
+  snprintf(root, sizeof root, "%s/wr.XXXXXX", t && *t ? t : "/tmp");
+  CHECK(mkdtemp(root) != NULL);
+  ok = write_build(root, "uid/501", &r, "") == 0 && write_build(root, "uid/501", &r, "") == 0
+    && write_build(root, "uid/502", &r, "") == 0;
+  snprintf(p, sizeof p, "%s/uid/501/current", root);
+  ok = ok && lstat(p, &st) == 0;
+  ok = ok && remove_uid(root, 501) == 0;
+  snprintf(p, sizeof p, "%s/uid/501", root);
+  ok = ok && lstat(p, &st) != 0;
+  snprintf(p, sizeof p, "%s/uid/502/current/format", root);
+  ok = ok && stat(p, &st) == 0;
+  ok = ok && remove_uid(root, 503) == 0;   /* no such dir: nothing to do */
+  snprintf(cmd, sizeof cmd, "rm -rf '%s'", root);
+  if (system(cmd)) {}
+  return ok;
+}
+
 #define RUN(name) do { if (t_##name()) printf("ok %s\n", #name); else { printf("not ok %s\n", #name); failures++; } } while (0)
 
 int main(int argc, char **argv) {
@@ -634,5 +657,6 @@ int main(int argc, char **argv) {
   RUN(missing_user_trustroot_over_admin_deny);
   RUN(missing_user_deny_over_admin_trustroot);
   RUN(system_deny_dict_still_trustroot);
+  RUN(remove_uid_removes_dir);
   return failures ? 1 : 0;
 }
