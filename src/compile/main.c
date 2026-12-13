@@ -168,7 +168,9 @@ out:
 }
 
 /* A trust-settings plist (FILE, given as FLAG) into es, for domain d, with candidates from the
- * certificates in CERTDIR and then cands. 0, or -1 with a message naming the file. */
+ * certificates in CERTDIR and then cands. A plist Apple would refuse to load voids its domain
+ * (nothing added): one stderr line names the file and the first failing check, and it is still 0.
+ * 0, or -1 (unreadable file or dir, or no memory) with a message naming the file. */
 static int read_plist(const char *flag, const char *file, const char *certflag, const char *certdir,
                       enum domain d, span *cands, int ncands, entries *es, strs *inputs) {
   spans dir = { NULL, 0, 0 }; span *all = NULL, x; uint8_t *text = NULL; size_t len; struct stat st;
@@ -187,9 +189,10 @@ static int read_plist(const char *flag, const char *file, const char *certflag, 
   for (i = 0; i < dir.n; i++) all[i] = dir.v[i];
   for (i = 0; i < ncands; i++) all[dir.n + i] = cands[i];
   x.p = text; x.n = len;
-  if (tsplist_entries(x, d, all, dir.n + ncands, es, err, sizeof err) != 0) {
-    fprintf(stderr, "ca-certs-compile: %s %s: %s\n", flag, file, err);
-    goto out;
+  switch (tsplist_entries(x, d, all, dir.n + ncands, es, err, sizeof err)) {
+  case 0: break;
+  case 1: fprintf(stderr, "ca-certs-compile: %s %s: domain void: %s\n", flag, file, err); break;
+  default: fprintf(stderr, "ca-certs-compile: %s %s: %s\n", flag, file, err); goto out;
   }
   rc = 0;
 out:
@@ -255,17 +258,52 @@ static int add_system_inputs(strs *inputs) {
   return add_dir_inputs(inputs, "/System/Library/Keychains", NULL);
 }
 
-/* CA_CERTS_COMPILE_DEBUG=1: one line per admin certificate, "admin <sha1> <result>". */
+/* CA_CERTS_COMPILE_DEBUG=1: one line per admin plist entry, "admin <sha1> <result>". */
 static void debug_admin(const entries *es) {
-  const char *v = getenv("CA_CERTS_COMPILE_DEBUG"); int i, j; uint8_t h[20];
+  const char *v = getenv("CA_CERTS_COMPILE_DEBUG"); int i, j; const uint8_t *h; uint8_t own[20];
   if (!v || strcmp(v, "1") != 0) return;
   for (i = 0; i < es->n; i++) {
     if (es->e[i].dom != D_ADMIN) continue;
-    sha1(es->e[i].der.p, es->e[i].der.n, h);
+    if (es->e[i].have_sha1) h = es->e[i].sha1;
+    else { sha1(es->e[i].der.p, es->e[i].der.n, own); h = own; }
     fprintf(stderr, "admin ");
     for (j = 0; j < 20; j++) fprintf(stderr, "%02x", h[j]);
     fprintf(stderr, " %d\n", (int)tsdicts_ssl_result(&es->e[i]));
   }
+}
+
+/* The admin domain (the spec's "Amendment (2026-12-13)"): its external representation, through
+ * the plist path, with candidates from Security.framework (the admin certificates, then the
+ * System keychain), the system roots already in es, and then cands (the bundle, distrust and
+ * blocked). An export that fails, or that Apple would refuse to load, contributes nothing and
+ * gets one stderr line. 0, or -1 when memory ran out. */
+static int read_admin(entries *es, span *cands, int ncands) {
+  spans sc = { NULL, 0, 0 }; span *all = NULL, x; uint8_t *xml = NULL; size_t xn;
+  char err[512]; int n = 0, i, rc = -1, sys = 0;
+  switch (sec_admin_export(&xml, &xn, err, sizeof err)) {
+  case 0: return 0;
+  case 1: break;
+  case -1: fprintf(stderr, "ca-certs-compile: admin export: %s; admin trust skipped\n", err); return 0;
+  default: return -1;
+  }
+  if (sec_admin_candidates(spans_cb, &sc)) goto out;
+  for (i = 0; i < es->n; i++) sys += es->e[i].dom == D_SYSTEM && es->e[i].der.n > 0;
+  if (sc.n + sys + ncands > 0 && !(all = malloc((size_t)(sc.n + sys + ncands) * sizeof *all))) goto out;
+  for (i = 0; i < sc.n; i++) all[n++] = sc.v[i];
+  for (i = 0; i < es->n; i++) if (es->e[i].dom == D_SYSTEM && es->e[i].der.n > 0) all[n++] = es->e[i].der;
+  for (i = 0; i < ncands; i++) all[n++] = cands[i];
+  x.p = xml; x.n = xn;
+  /* the DERs in all stay put while es grows: each is its own allocation */
+  switch (tsplist_entries(x, D_ADMIN, all, n, es, err, sizeof err)) {
+  case 0: break;
+  case 1: fprintf(stderr, "ca-certs-compile: admin export: domain void: %s\n", err); break;
+  default: goto out;
+  }
+  rc = 0;
+out:
+  free(all); free(xml);
+  spans_free(&sc);
+  return rc;
 }
 #endif
 
@@ -343,8 +381,7 @@ int main(int argc, char **argv) {
         || !(p_out = joinpath(tree, "var/trust"))) goto oom;
     o_bundle = p_bundle; o_distrust = p_distrust; o_blocked = p_blocked;
     if (!o_out) o_out = p_out;
-    if (sec_read_domain(D_SYSTEM, &ents) || sec_read_domain(D_ADMIN, &ents)) goto oom;
-    debug_admin(&ents);
+    if (sec_read_system(&ents)) goto oom;
     if (add_system_inputs(&inputs)) goto oom;
   }
 #endif
@@ -365,9 +402,10 @@ int main(int argc, char **argv) {
   if (read_cert_dir("--distrust", o_distrust, 0, &ca, &inputs)) goto out;
   if (read_cert_dir("--blocked", o_blocked, 0, &ca, &inputs)) goto out;
 
-  /* The plists' candidates beyond their own directories: the bundle (when good), then
-   * ca-certs' distrust and blocked certificates. Their entries follow --entries'. */
-  if (o_aplist || o_uplist) {
+  /* The plists' candidates beyond their own directories (or, in production, Security.framework's):
+   * the bundle (when good), then ca-certs' distrust and blocked certificates. Their entries follow
+   * --entries' (or the system domain's). */
+  if (o_aplist || o_uplist || production) {
     if (bok) {
       bt.p = btext; bt.n = blen;
       if (pem_each_cert(bt, spans_cb, &bcerts) < 0) goto oom;
@@ -379,6 +417,12 @@ int main(int argc, char **argv) {
                                cands, bcerts.n + ca.n, &ents, &inputs)) goto out;
     if (o_uplist && read_plist("--user-plist", o_uplist, "--user-certs", o_ucerts, D_USER,
                                cands, bcerts.n + ca.n, &ents, &inputs)) goto out;
+#ifdef __APPLE__
+    if (production) {
+      if (read_admin(&ents, cands, bcerts.n + ca.n)) goto oom;
+      debug_admin(&ents);
+    }
+#endif
   }
 
   if (inputs.n) qsort(inputs.v, (size_t)inputs.n, sizeof *inputs.v, cmp_str);

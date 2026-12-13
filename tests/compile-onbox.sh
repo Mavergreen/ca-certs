@@ -38,7 +38,13 @@ OUT="$T/out"
 
 compile() {
   CA_CERTS_TREE="$TREE" CA_CERTS_COMPILE_DEBUG=1 "$B" --out "$OUT" 2> "$T/err" || { cat "$T/err" >&2; fail "production mode failed"; }
-  grep -v '^admin \|^ca-certs-compile: debug: ' "$T/err" >&2 && fail "production mode wrote unexpected stderr (above)" || :
+  # grep: 0 found unexpected lines, 1 found none, anything else is grep's own failure
+  rc=0; grep -v '^admin \|^ca-certs-compile: debug: ' "$T/err" >&2 || rc=$?
+  case "$rc" in
+    0) fail "production mode wrote unexpected stderr (above)" ;;
+    1) ;;
+    *) fail "could not check production mode's stderr (grep exit $rc)" ;;
+  esac
 }
 admin_xml() {
   rm -f "$T/admin.plist"
@@ -47,7 +53,10 @@ admin_xml() {
   fi
 }
 
-scenario "admin_matches_security: the reader's admin results agree with trust-settings-export and today's shell rules"
+# Since the admin domain is read through its external representation ("Amendment (2026-12-13)"),
+# the debug lines cover every one of the export's entries, whether or not its certificate is in a
+# keychain: every SHA-1, and whether it is TLS-denied by ca_ssl_denied_in_xml's rules.
+scenario "admin_matches_security: the reader's admin results agree with all of trust-settings-export and today's shell rules"
 compile
 admin_xml > "$T/admin.xml"
 grep -o '<key>[0-9A-F]\{40\}</key>' "$T/admin.xml" | sed 's/<key>//; s/<\/key>//' | tr 'A-F' 'a-f' | LC_ALL=C sort > "$T/want-certs"
@@ -56,6 +65,7 @@ sed -n 's/^admin \([0-9a-f]\{40\}\) [0-9]*$/\1/p' "$T/err" | LC_ALL=C sort > "$T
 sed -n 's/^admin \([0-9a-f]\{40\}\) 3$/\1/p' "$T/err" | LC_ALL=C sort > "$T/got-denied"
 diff "$T/want-certs" "$T/got-certs" >&2 || fail "the reader's admin certificates are not trust-settings-export's (diff above)"
 diff "$T/want-denied" "$T/got-denied" >&2 || fail "the reader's admin TLS denies are not ca_ssl_denied_in_xml's (diff above)"
+[ "$(wc -l < "$T/got-certs")" = "$(wc -l < "$T/want-certs")" ] || fail "the reader's admin entry count is not the export's"
 echo "    $(wc -l < "$T/got-certs" | tr -d ' ') admin certificates, $(wc -l < "$T/got-denied" | tr -d ' ') denied for TLS"
 
 scenario "system_output_has_apple_roots: keychain-anchors.pem holds the system roots"

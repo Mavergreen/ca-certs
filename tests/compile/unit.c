@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "../../src/compile/sha.h"
 #include "../../src/compile/der.h"
 #include "../../src/compile/pem.h"
@@ -652,19 +653,24 @@ static span pl_doc(const char *body) {
 }
 
 /* Appends to o one trustList entry for cert: keyed by its SHA-1 (lower or upper hex), with its
- * issuerName and serialNumber (a byte flipped by bad_issuer or bad_serial), then tail verbatim. */
+ * issuerName and serialNumber, then tail verbatim. bad_issuer 1 flips the issuer's last byte, 2
+ * drops it; bad_serial 1 flips the serial's last byte, 2 adds a leading 00. */
 static void ts_entry(char *o, span cert, int lower, int bad_issuer, int bad_serial, const char *tail) {
-  uint8_t h[20], buf[1024]; span is, sub, ser; char *p = o + strlen(o); size_t i;
+  uint8_t h[20], buf[1024]; span is, sub, ser; char *p = o + strlen(o); size_t i, n;
   sha1(cert.p, cert.n, h);
   der_cert_fields(cert, &is, &sub, &ser);
   p += sprintf(p, "<key>");
   for (i = 0; i < 20; i++) p += sprintf(p, lower ? "%02x" : "%02X", h[i]);
   p += sprintf(p, "</key>\n<dict>\n<key>issuerName</key>\n<data>\n");
-  memcpy(buf, is.p, is.n); if (bad_issuer) buf[is.n - 1] ^= 1;
-  p += b64(buf, is.n, p, "\n\t\t");
+  memcpy(buf, is.p, is.n); n = is.n;
+  if (bad_issuer == 1) buf[n - 1] ^= 1;
+  if (bad_issuer == 2) n--;
+  p += b64(buf, n, p, "\n\t\t");
   p += sprintf(p, "</data>\n<key>modDate</key>\n<date>2026-10-12T16:54:28Z</date>\n<key>serialNumber</key>\n<data>");
-  memcpy(buf, ser.p, ser.n); if (bad_serial) buf[ser.n - 1] ^= 1;
-  p += b64(buf, ser.n, p, "");
+  n = ser.n;
+  if (bad_serial == 2) { buf[0] = 0; memcpy(buf + 1, ser.p, ser.n); n++; }
+  else { memcpy(buf, ser.p, ser.n); if (bad_serial) buf[n - 1] ^= 1; }
+  p += b64(buf, n, p, "");
   sprintf(p, "</data>\n%s</dict>\n", tail);
 }
 
@@ -673,12 +679,34 @@ static int ts_one(const char *tail, entries *es) {
   char body[8192], err[256];
   snprintf(body, sizeof body,
            "<key>00112233445566778899AABBCCDDEEFF00112233</key>\n<dict>\n<key>issuerName</key><data>MAA=</data>"
-           "<key>serialNumber</key><data>AQ==</data>%s</dict>\n", tail);
+           "<key>serialNumber</key><data>AQ==</data><key>modDate</key><date>2026-10-12T16:54:28Z</date>%s</dict>\n", tail);
   memset(es, 0, sizeof *es);
   if (tsplist_entries(pl_doc(body), D_ADMIN, NULL, 0, es, err, sizeof err) != 0 || es->n != 1) {
     fprintf(stderr, "ts_one: %s\n", err); entries_free(es); return -1;
   }
   return 0;
+}
+
+/* body voids the domain: tsplist_entries gives 1, with err set and out as it was. */
+static int voids_body(const char *body) {
+  entries es; char err[256]; int rc, ok;
+  memset(&es, 0, sizeof es);
+  if (!entries_add_der(&es, D_SYSTEM, F_root.p, F_root.n)) return 0;
+  err[0] = '\0';
+  rc = tsplist_entries(pl_doc(body), D_ADMIN, NULL, 0, &es, err, sizeof err);
+  ok = rc == 1 && err[0] && es.n == 1 && es.e[0].dom == D_SYSTEM;
+  if (!ok) fprintf(stderr, "not void (rc %d, n %d): %s\n", rc, es.n, body);
+  entries_free(&es);
+  return ok;
+}
+
+/* ts_one's entry with tail voids the domain. */
+static int ts_voids(const char *tail) {
+  char body[8192];
+  snprintf(body, sizeof body,
+           "<key>00112233445566778899AABBCCDDEEFF00112233</key>\n<dict>\n<key>issuerName</key><data>MAA=</data>"
+           "<key>serialNumber</key><data>AQ==</data><key>modDate</key><date>2026-10-12T16:54:28Z</date>%s</dict>\n", tail);
+  return voids_body(body);
 }
 
 /* The settings' SSL result, or -1 when they don't parse. */
@@ -774,9 +802,9 @@ static int t_plist_policy_oid_ssl(void) {
   /* 1.2.840.113635.100.1.2 (kSecPolicyAppleX509Basic): another policy, skipped */
   CHECK(ts_result("<key>trustSettings</key><array><dict><key>kSecTrustSettingsPolicy</key><data>KoZIhvdjZAEC</data>"
                   "<key>kSecTrustSettingsResult</key><integer>3</integer></dict></array>") == R_UNSPECIFIED);
-  /* a policy that is not data is not SSL */
-  CHECK(ts_result("<key>trustSettings</key><array><dict><key>kSecTrustSettingsPolicy</key><string>KoZIhvdjZAED</string>"
-                  "<key>kSecTrustSettingsResult</key><integer>3</integer></dict></array>") == R_UNSPECIFIED);
+  /* a policy that is not data voids the domain (ruling A) */
+  CHECK(ts_voids("<key>trustSettings</key><array><dict><key>kSecTrustSettingsPolicy</key><string>KoZIhvdjZAED</string>"
+                 "<key>kSecTrustSettingsResult</key><integer>3</integer></dict></array>"));
   /* the SSL OID with a trailing byte is not SSL */
   CHECK(ts_result("<key>trustSettings</key><array><dict><key>kSecTrustSettingsPolicy</key><data>KoZIhvdjZAEDAA==</data>"
                   "<key>kSecTrustSettingsResult</key><integer>3</integer></dict></array>") == R_UNSPECIFIED);
@@ -799,17 +827,21 @@ static int t_plist_policystring_skips(void) {
   return 1;
 }
 
-static int t_plist_result_nonnumber_invalid(void) {
-  entries es;
-  CHECK(ts_one("<key>trustSettings</key><array><dict><key>kSecTrustSettingsResult</key><string>3</string></dict></array>", &es) == 0);
-  CHECK(es.e[0].dicts[0].result_present && !es.e[0].dicts[0].result_numeric);
-  CHECK(tsdicts_ssl_result(&es.e[0]) == R_INVALID);
-  entries_free(&es);
-  CHECK(ts_result("<key>trustSettings</key><array><dict><key>kSecTrustSettingsResult</key><true/></dict></array>") == R_INVALID);
-  /* an integer too big for an int */
-  CHECK(ts_result("<key>trustSettings</key><array><dict><key>kSecTrustSettingsResult</key><integer>4294967299</integer></dict></array>") == R_INVALID);
-  /* a missing Result is TrustRoot */
-  CHECK(ts_result("<key>trustSettings</key><array><dict><key>kSecTrustSettingsKeyUsage</key><integer>1</integer></dict></array>") == R_TRUST_ROOT);
+/* A Result that is not a number voids the domain (ruling A; it was Invalid before). So do
+ * PolicyString, Application, AllowedError and KeyUsage of the wrong type. */
+static int t_plist_result_nonnumber_voids(void) {
+  CHECK(ts_voids("<key>trustSettings</key><array><dict><key>kSecTrustSettingsResult</key><string>3</string></dict></array>"));
+  CHECK(ts_voids("<key>trustSettings</key><array><dict><key>kSecTrustSettingsResult</key><true/></dict></array>"));
+  /* an integer too big for an SInt32 */
+  CHECK(ts_voids("<key>trustSettings</key><array><dict><key>kSecTrustSettingsResult</key><integer>4294967299</integer></dict></array>"));
+  CHECK(ts_voids("<key>trustSettings</key><array><dict><key>kSecTrustSettingsPolicyString</key><data>AA==</data></dict></array>"));
+  CHECK(ts_voids("<key>trustSettings</key><array><dict><key>kSecTrustSettingsApplication</key><string>x</string></dict></array>"));
+  CHECK(ts_voids("<key>trustSettings</key><array><dict><key>kSecTrustSettingsAllowedError</key><string>1</string></dict></array>"));
+  CHECK(ts_voids("<key>trustSettings</key><array><dict><key>kSecTrustSettingsKeyUsage</key><real>1.5</real></dict></array>"));
+  /* ...while the edges of SInt32 are fine */
+  CHECK(ts_result("<key>trustSettings</key><array><dict><key>kSecTrustSettingsAllowedError</key><integer>-2147483648</integer>"
+                  "<key>kSecTrustSettingsKeyUsage</key><integer>2147483647</integer>"
+                  "<key>kSecTrustSettingsResult</key><integer>3</integer></dict></array>") == R_DENY);
   return 1;
 }
 
@@ -828,19 +860,15 @@ static int t_plist_result_real_whole_is_numeric(void) {
   return 1;
 }
 
-static int t_plist_result_real_fraction_invalid(void) {
+/* A real Result that doesn't read as SInt32 without loss voids the domain (ruling A). */
+static int t_plist_lossy_result_voids(void) {
   static const char *const bad[] = {
     RES("<real>3.5</real>"), RES("<real>2.9999</real>"), RES("<real>4294967299.0</real>"),
     RES("<real>-2147483649</real>"), RES("<real>1e999</real>"), RES("<real>nan</real>"),
     RES("<real>NaN</real>"), RES("<real>inf</real>"), RES("<real>+infinity</real>"), RES("<real>-Infinity</real>"),
   };
-  size_t i; entries es;
-  for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
-    CHECK(ts_one(bad[i], &es) == 0);
-    CHECK(es.e[0].dicts[0].result_present && !es.e[0].dicts[0].result_numeric);
-    CHECK(tsdicts_ssl_result(&es.e[0]) == R_INVALID);
-    entries_free(&es);
-  }
+  size_t i;
+  for (i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(ts_voids(bad[i]));
   return 1;
 }
 #undef RES
@@ -856,20 +884,122 @@ static int t_plist_empty_and_missing_settings_trustroot(void) {
   CHECK(ts_one("", &es) == 0);
   CHECK(es.e[0].empty_array && es.e[0].ndicts == 0 && tsdicts_ssl_result(&es.e[0]) == R_TRUST_ROOT);
   entries_free(&es);
+  /* a missing Result is TrustRoot */
+  CHECK(ts_result("<key>trustSettings</key><array><dict><key>kSecTrustSettingsKeyUsage</key><integer>1</integer></dict></array>") == R_TRUST_ROOT);
   return 1;
 }
 
-/* A settings element that isn't a dict fails closed: Invalid, never an all-absent (TrustRoot) dict. */
-static int t_plist_nondict_element_invalid(void) {
-  entries es;
-  CHECK(ts_one("<key>trustSettings</key><array><string>x</string></array>", &es) == 0);
-  CHECK(es.e[0].ndicts == 1 && !es.e[0].empty_array);
-  CHECK(es.e[0].dicts[0].result_present == 1 && es.e[0].dicts[0].result_numeric == 0);
-  CHECK(!es.e[0].dicts[0].policy_present && !es.e[0].dicts[0].has_policystring);
-  CHECK(tsdicts_ssl_result(&es.e[0]) == R_INVALID);
+/* A settings element that isn't a dict voids the whole domain (shipyard ruling A, from Apple's
+ * validateTrustSettingsArray): a user [<string>, Deny] contributes nothing, so the admin
+ * TrustRoot of a self-signed root decides. */
+static int t_plist_nondict_element_voids_domain(void) {
+  entries es; resolved r; char body[16384] = "", t[512], err[256]; span cand[1];
+  CHECK(ts_voids("<key>trustSettings</key><array><string>x</string></array>"));
+  CHECK(ts_voids("<key>trustSettings</key><array><dict/><array/></array>"));
+  snprintf(t, sizeof t, "<key>trustSettings</key><array><string>x</string><dict>%s<key>kSecTrustSettingsResult</key>"
+           "<integer>3</integer></dict></array>\n", SSL_POL);
+  ts_entry(body, F_root, 0, 0, 0, t);
+  cand[0] = F_root;
+  memset(&es, 0, sizeof es);
+  CHECK(tsplist_entries(pl_doc(body), D_USER, cand, 1, &es, err, sizeof err) == 1 && es.n == 0);
+  body[0] = '\0';
+  ts_entry(body, F_root, 0, 0, 0, "<key>trustSettings</key><array/>\n");
+  CHECK(tsplist_entries(pl_doc(body), D_ADMIN, cand, 1, &es, err, sizeof err) == 0);
+  CHECK(es.n == 1 && es.e[0].dom == D_ADMIN);
+  CHECK(resolve(&es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_root));
+  resolved_free(&r); entries_free(&es);
+  return 1;
+}
+
+/* One malformed record voids every other record of its domain: a valid Deny for root2 is lost
+ * with a bad record for root. */
+static int t_plist_void_drops_other_denies(void) {
+  entries es; resolved r; char body[16384] = "", t[512], err[256]; span cand[2];
+  snprintf(t, sizeof t, "<key>trustSettings</key><array><dict>%s<key>kSecTrustSettingsResult</key>"
+           "<integer>3</integer></dict></array>\n", SSL_POL);
+  ts_entry(body, F_root2, 0, 0, 0, t);
+  ts_entry(body, F_root, 0, 0, 0, "<key>trustSettings</key><dict/>\n");
+  cand[0] = F_root; cand[1] = F_root2;
+  memset(&es, 0, sizeof es);
+  CHECK(tsplist_entries(pl_doc(body), D_USER, cand, 2, &es, err, sizeof err) == 1 && es.n == 0);
+  CHECK(strstr(err, "trustList record 1") && strstr(err, "trustSettings"));
+  CHECK(resolve(&es, bundle_of(F_root2, NONE, NONE), 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 0 && !has_deny(&r, "sha1", F_root2) && r.nb == 1);
+  resolved_free(&r); entries_free(&es);
+  /* the same plist without the bad record denies root2 */
+  body[0] = '\0';
+  ts_entry(body, F_root2, 0, 0, 0, t);
+  CHECK(tsplist_entries(pl_doc(body), D_USER, cand, 2, &es, err, sizeof err) == 0);
+  CHECK(resolve(&es, bundle_of(F_root2, NONE, NONE), 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root2) && r.nb == 0);
+  resolved_free(&r); entries_free(&es);
+  return 1;
+}
+
+static int t_plist_missing_moddate_voids(void) {
+  CHECK(voids_body("<key>00112233445566778899AABBCCDDEEFF00112233</key>\n<dict><key>issuerName</key><data>MAA=</data>"
+                   "<key>serialNumber</key><data>AQ==</data></dict>\n"));
+  CHECK(voids_body("<key>00112233445566778899AABBCCDDEEFF00112233</key>\n<dict><key>issuerName</key><data>MAA=</data>"
+                   "<key>serialNumber</key><data>AQ==</data><key>modDate</key><string>2026-10-12T16:54:28Z</string></dict>\n"));
+  /* issuerName and serialNumber are required too */
+  CHECK(voids_body("<key>00112233445566778899AABBCCDDEEFF00112233</key>\n<dict><key>serialNumber</key><data>AQ==</data>"
+                   "<key>modDate</key><date>2026-10-12T16:54:28Z</date></dict>\n"));
+  CHECK(voids_body("<key>00112233445566778899AABBCCDDEEFF00112233</key>\n<dict><key>issuerName</key><data>MAA=</data>"
+                   "<key>modDate</key><date>2026-10-12T16:54:28Z</date></dict>\n"));
+  return 1;
+}
+
+/* A whole document with trustVersion v (NULL: none); 1 when it voids, 0 when it loads. */
+static int version_voids(const char *v) {
+  static char doc[1024]; entries es; char err[256]; span s; int rc;
+  snprintf(doc, sizeof doc, "<plist><dict><key>trustList</key><dict/>%s%s</dict></plist>",
+           v ? "<key>trustVersion</key>" : "", v ? v : "");
+  s.p = (const uint8_t *)doc; s.n = strlen(doc);
+  memset(&es, 0, sizeof es);
+  rc = tsplist_entries(s, D_ADMIN, NULL, 0, &es, err, sizeof err);
   entries_free(&es);
-  CHECK(ts_result("<key>trustSettings</key><array><array/><dict/></array>") == R_INVALID);
-  CHECK(ts_result("<key>trustSettings</key><array><integer>3</integer></array>") == R_INVALID);
+  return rc == 1 ? 1 : rc == 0 ? 0 : -1;
+}
+
+static int t_plist_version_0_voids(void) {
+  CHECK(version_voids("<integer>0</integer>") == 1);
+  CHECK(version_voids("<real>0.0</real>") == 1);
+  CHECK(version_voids(NULL) == 1);                         /* absent */
+  CHECK(version_voids("<string>1</string>") == 1);
+  CHECK(version_voids("<real>1.5</real>") == 1);
+  CHECK(version_voids("<integer>1</integer>") == 0);
+  CHECK(version_voids("<real>1</real>") == 0);
+  CHECK(version_voids("<integer>-1</integer>") == 0);      /* Apple's test is == 0 || > 1 only */
+  return 1;
+}
+
+static int t_plist_version_2_voids(void) {
+  CHECK(version_voids("<integer>2</integer>") == 1);
+  CHECK(version_voids("<integer>4294967297</integer>") == 1);   /* 1 only after a lossy cast */
+  return 1;
+}
+
+/* Apple doesn't check a trustList key's form: one that isn't 40 hex digits voids nothing, adds no
+ * entry, and the rest of the domain still applies. */
+static int t_plist_nonhex_key_ignored(void) {
+  entries es; resolved r; char body[16384] = "", t[512], err[256]; span cand[1];
+  snprintf(t, sizeof t, "<key>trustSettings</key><array><dict>%s<key>kSecTrustSettingsResult</key>"
+           "<integer>3</integer></dict></array>\n", SSL_POL);
+  strcat(body, "<key>0011</key><dict><key>issuerName</key><data>MAA=</data><key>serialNumber</key><data>AQ==</data>"
+               "<key>modDate</key><date>2026-10-12T16:54:28Z</date></dict>\n");
+  strcat(body, "<key>00112233445566778899AABBCCDDEEFF0011223G</key><dict><key>issuerName</key><data>MAA=</data>"
+               "<key>serialNumber</key><data>AQ==</data><key>modDate</key><date>2026-10-12T16:54:28Z</date></dict>\n");
+  ts_entry(body, F_root, 0, 0, 0, t);
+  cand[0] = F_root;
+  memset(&es, 0, sizeof es);
+  CHECK(tsplist_entries(pl_doc(body), D_ADMIN, cand, 1, &es, err, sizeof err) == 0);
+  CHECK(es.n == 1 && es.e[0].der.n == F_root.n);
+  CHECK(resolve(&es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root));
+  resolved_free(&r); entries_free(&es);
+  /* ...but its value is still validated */
+  CHECK(voids_body("<key>0011</key><string>x</string>\n"));
   return 1;
 }
 
@@ -896,6 +1026,32 @@ static int t_candidate_sha1_match_wrong_issuer_ignored(void) {
 static int t_candidate_sha1_match_wrong_serial_ignored(void) {
   char body[8192] = ""; entries es; span cand[1];
   ts_entry(body, F_root, 0, 0, 1, "");
+  cand[0] = F_root;
+  CHECK(ts_parse(body, D_ADMIN, cand, 1, &es) == 0);
+  CHECK(es.n == 1 && es.e[0].der.n == 0 && es.e[0].have_sha1);
+  entries_free(&es); return 1;
+}
+
+/* The matcher compares lengths too: a prefix of the issuer, or the serial with an extra leading
+ * 00 (the same number, a different encoding), is no match. */
+static int t_candidate_issuer_prefix_rejected(void) {
+  char body[8192] = ""; entries es; span cand[1];
+  ts_entry(body, F_root, 0, 2, 0, "");
+  cand[0] = F_root;
+  CHECK(ts_parse(body, D_ADMIN, cand, 1, &es) == 0);
+  CHECK(es.n == 1 && es.e[0].der.n == 0 && es.e[0].have_sha1);
+  entries_free(&es);
+  /* the unaltered entry does match, so the length is what rejected it */
+  body[0] = '\0';
+  ts_entry(body, F_root, 0, 0, 0, "");
+  CHECK(ts_parse(body, D_ADMIN, cand, 1, &es) == 0);
+  CHECK(es.n == 1 && es.e[0].der.n == F_root.n);
+  entries_free(&es); return 1;
+}
+
+static int t_candidate_serial_leading_zero_rejected(void) {
+  char body[8192] = ""; entries es; span cand[1];
+  ts_entry(body, F_root, 0, 0, 2, "");
   cand[0] = F_root;
   CHECK(ts_parse(body, D_ADMIN, cand, 1, &es) == 0);
   CHECK(es.n == 1 && es.e[0].der.n == 0 && es.e[0].have_sha1);
@@ -954,7 +1110,7 @@ static int t_no_candidate_deny_is_sha1(void) {
   return 1;
 }
 
-/* Each must fail with err set, leaving out as it was. */
+/* Each voids the domain (1) with err set, leaving out as it was. */
 static int rejects(const char *doc) {
   entries es; char err[256]; span s; int rc, ok;
   memset(&es, 0, sizeof es);
@@ -962,7 +1118,7 @@ static int rejects(const char *doc) {
   s.p = (const uint8_t *)doc; s.n = strlen(doc);
   err[0] = '\0';
   rc = tsplist_entries(s, D_ADMIN, NULL, 0, &es, err, sizeof err);
-  ok = rc == -1 && err[0] && es.n == 1 && es.e[0].dom == D_SYSTEM;
+  ok = rc == 1 && err[0] && es.n == 1 && es.e[0].dom == D_SYSTEM;
   if (!ok) fprintf(stderr, "not rejected (rc %d, n %d): %s\n", rc, es.n, doc);
   entries_free(&es);
   return ok;
@@ -1013,8 +1169,6 @@ static int t_plist_rejects_garbage(void) {
   CHECK(rejects("<plist><array/></plist>"));                                             /* root not a dict */
   CHECK(rejects("<plist><dict><key>trustVersion</key><integer>1</integer></dict></plist>")); /* no trustList */
   CHECK(rejects("<plist><dict><key>trustList</key><array/></dict></plist>"));
-  CHECK(rejects((const char *)pl_doc("<key>0011</key><dict/>").p));                      /* not 40 hex */
-  CHECK(rejects((const char *)pl_doc("<key>00112233445566778899AABBCCDDEEFF0011223G</key><dict/>").p));
   snprintf(doc, sizeof doc, "%s<string>x</string>", K);
   CHECK(rejects((const char *)pl_doc(doc).p));                                           /* entry not a dict */
   snprintf(doc, sizeof doc, "%s<dict><key>trustSettings</key><dict/></dict>", K);
@@ -1042,6 +1196,59 @@ static int t_plist_rejects_garbage(void) {
     CHECK(plist_parse(s, &root, err, sizeof err) == 0);
     plist_free(root);
   }
+  return 1;
+}
+
+/* "<plist><array>" + n "<true/>" + "</array></plist>": n + 1 nodes, generated here. */
+static uint8_t *trues_doc(size_t n, size_t *len) {
+  static const char h[] = "<plist><array>", e[] = "</array></plist>";
+  size_t i, k = 0; uint8_t *b = malloc(sizeof h + 7 * n + sizeof e);
+  if (!b) return NULL;
+  memcpy(b, h, sizeof h - 1); k = sizeof h - 1;
+  for (i = 0; i < n; i++) { memcpy(b + k, "<true/>", 7); k += 7; }
+  memcpy(b + k, e, sizeof e - 1); k += sizeof e - 1;
+  *len = k; return b;
+}
+
+static int t_plist_node_cap(void) {
+  size_t n; uint8_t *b; span s; pl_node *root; char err[256];
+  /* PLIST_MAX_NODES nodes in all parses... */
+  CHECK((b = trues_doc(PLIST_MAX_NODES - 1, &n)) != NULL);
+  s.p = b; s.n = n;
+  CHECK(plist_parse(s, &root, err, sizeof err) == 0 && root->n == PLIST_MAX_NODES - 1);
+  plist_free(root); free(b);
+  /* ...one more is an error */
+  CHECK((b = trues_doc(PLIST_MAX_NODES, &n)) != NULL);
+  s.p = b; s.n = n; err[0] = '\0';
+  CHECK(plist_parse(s, &root, err, sizeof err) == -1 && root == NULL && strstr(err, "nodes"));
+  free(b);
+  return 1;
+}
+
+/* The duplicate-key check is not quadratic: 200,000 distinct keys parse in well under a second
+ * (CPU time), and a duplicate among them is still found. */
+static int t_plist_many_keys_fast(void) {
+  const size_t nk = 200000; size_t i, k; uint8_t *b; span s; pl_node *root; char err[256];
+  clock_t t0; double secs;
+  CHECK((b = malloc(64 + nk * 40)) != NULL);
+  k = (size_t)sprintf((char *)b, "<plist><dict>");
+  for (i = 0; i < nk; i++) k += (size_t)sprintf((char *)b + k, "<key>k%lu</key><true/>", (unsigned long)i);
+  k += (size_t)sprintf((char *)b + k, "</dict></plist>");
+  s.p = b; s.n = k;
+  t0 = clock();
+  CHECK(plist_parse(s, &root, err, sizeof err) == 0);
+  secs = (double)(clock() - t0) / CLOCKS_PER_SEC;
+  CHECK(root->n == nk && plist_dict_get(root, "k199999") && plist_dict_get(root, "k0"));
+  CHECK(strcmp(root->keys[0], "k0") == 0 && strcmp(root->keys[nk - 1], "k199999") == 0);   /* order kept */
+  plist_free(root);
+  if (secs >= 0.5) fprintf(stderr, "plist_many_keys_fast: %.2f s\n", secs);
+  CHECK(secs < 0.5);
+  /* a duplicate, far from its twin */
+  k -= strlen("</dict></plist>");
+  k += (size_t)sprintf((char *)b + k, "<key>k7</key><true/></dict></plist>");
+  s.n = k;
+  CHECK(plist_parse(s, &root, err, sizeof err) == -1 && strstr(err, "duplicate"));
+  free(b);
   return 1;
 }
 
@@ -1110,16 +1317,25 @@ int main(int argc, char **argv) {
   RUN(plist_parse_export_fixture);
   RUN(plist_policy_oid_ssl);
   RUN(plist_policystring_skips);
-  RUN(plist_result_nonnumber_invalid);
+  RUN(plist_result_nonnumber_voids);
   RUN(plist_result_real_whole_is_numeric);
-  RUN(plist_result_real_fraction_invalid);
+  RUN(plist_lossy_result_voids);
   RUN(plist_empty_and_missing_settings_trustroot);
-  RUN(plist_nondict_element_invalid);
+  RUN(plist_nondict_element_voids_domain);
+  RUN(plist_void_drops_other_denies);
+  RUN(plist_missing_moddate_voids);
+  RUN(plist_version_0_voids);
+  RUN(plist_version_2_voids);
+  RUN(plist_nonhex_key_ignored);
   RUN(candidate_sha1_match_wrong_issuer_ignored);
   RUN(candidate_sha1_match_wrong_serial_ignored);
+  RUN(candidate_issuer_prefix_rejected);
+  RUN(candidate_serial_leading_zero_rejected);
   RUN(candidate_match_gives_bytes);
   RUN(no_candidate_deny_is_sha1);
   RUN(plist_rejects_garbage);
+  RUN(plist_node_cap);
+  RUN(plist_many_keys_fast);
   RUN(remove_uid_removes_dir);
   return failures ? 1 : 0;
 }

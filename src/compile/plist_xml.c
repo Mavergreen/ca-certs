@@ -1,6 +1,7 @@
 /* A strict, hand-written parser for the XML plist subset of Apple's trust-settings exports. The
  * input is untrusted: every read is bounds-checked, nesting is capped at PLIST_MAX_DEPTH, the
- * document at PLIST_MAX_BYTES, and anything outside the subset is an error. */
+ * document at PLIST_MAX_BYTES, its nodes at PLIST_MAX_NODES, and anything outside the subset is
+ * an error. No step is worse than O(n log n) in the document's size. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +13,8 @@ typedef struct {
   char *err;
   size_t errlen;
   int failed;
+  int oom;          /* the failure was an allocation */
+  size_t nodes;     /* values made so far */
 } px;
 
 static int bad(px *x, const char *msg) {
@@ -19,6 +22,11 @@ static int bad(px *x, const char *msg) {
     snprintf(x->err, x->errlen, "plist byte %lu: %s", (unsigned long)x->i, msg);
   x->failed = 1;
   return -1;
+}
+
+static int oom(px *x) {
+  if (!x->failed) x->oom = 1;
+  return bad(x, "out of memory");
 }
 
 static int at(const px *x, const char *s) {
@@ -159,7 +167,7 @@ static int decoded_text(px *x, uint8_t **out, size_t *outn) {
   const size_t nents = sizeof ents / sizeof ents[0];
   const uint8_t *t; size_t tn, i, k = 0, start = x->i; uint8_t *b;
   if (raw_text(x, &t, &tn)) return -1;
-  if (!(b = malloc(tn + 1))) return bad(x, "out of memory");
+  if (!(b = malloc(tn + 1))) return oom(x);
   for (i = 0; i < tn;) {
     if (t[i] == '\0') { free(b); x->i = start + i; return bad(x, "a NUL byte in text"); }
     if (t[i] == '&') {
@@ -193,7 +201,7 @@ static int data_text(px *x, uint8_t **out, size_t *outn) {
   const uint8_t *t; size_t tn, i, k = 0, q = 0, pad = 0, start = x->i; uint8_t *b; uint32_t acc = 0;
   int done = 0;   /* a padded quad ended the data */
   if (raw_text(x, &t, &tn)) return -1;
-  if (!(b = malloc(tn / 4 * 3 + 3))) return bad(x, "out of memory");
+  if (!(b = malloc(tn / 4 * 3 + 3))) return oom(x);
   for (i = 0; i < tn; i++) {
     int v;
     if (is_ws(t[i])) continue;
@@ -276,7 +284,7 @@ static int real_text(px *x, uint8_t **out, size_t *outn, double *v) {
     }
     if (i != tn) return bad(x, "a bad real");
   }
-  if (!(b = malloc(tn + 1))) return bad(x, "out of memory");
+  if (!(b = malloc(tn + 1))) return oom(x);
   memcpy(b, t, tn); b[tn] = '\0';
   *v = strtod((const char *)b, NULL);
   *out = b; *outn = tn;
@@ -291,7 +299,7 @@ static int date_text(px *x, uint8_t **out, size_t *outn) {
   if (tn != sizeof shape - 1) return bad(x, "a bad date");
   for (i = 0; i < tn; i++)
     if (shape[i] == 'd' ? !(t[i] >= '0' && t[i] <= '9') : t[i] != (uint8_t)shape[i]) return bad(x, "a bad date");
-  if (!(b = malloc(tn + 1))) return bad(x, "out of memory");
+  if (!(b = malloc(tn + 1))) return oom(x);
   memcpy(b, t, tn); b[tn] = '\0';
   *out = b; *outn = tn;
   return 0;
@@ -314,12 +322,12 @@ static int grow(px *x, pl_node *nd, size_t *cap) {
   if (nd->n < *cap) return 0;
   nc = *cap ? *cap * 2 : 8;
   if (nc > ((size_t)-1) / 2 / sizeof(void *)) return bad(x, "too many elements");
-  if (!(nk = realloc(nd->kids, nc * sizeof *nk))) return bad(x, "out of memory");
+  if (!(nk = realloc(nd->kids, nc * sizeof *nk))) return oom(x);
   nd->kids = nk;
   if (nd->type == PL_DICT) {
-    if (!(nkeys = realloc(nd->keys, nc * sizeof *nkeys))) return bad(x, "out of memory");
+    if (!(nkeys = realloc(nd->keys, nc * sizeof *nkeys))) return oom(x);
     nd->keys = nkeys;
-    if (!(nl = realloc(nd->keylens, nc * sizeof *nl))) return bad(x, "out of memory");
+    if (!(nl = realloc(nd->keylens, nc * sizeof *nl))) return oom(x);
     nd->keylens = nl;
   }
   *cap = nc;
@@ -328,27 +336,51 @@ static int grow(px *x, pl_node *nd, size_t *cap) {
 
 static pl_node *value(px *x, int depth);
 
+/* Orders key indexes by length, then bytes. */
+static char **sort_keys;
+static size_t *sort_lens;
+static int cmp_key(const void *a, const void *b) {
+  size_t i = *(const size_t *)a, j = *(const size_t *)b;
+  if (sort_lens[i] != sort_lens[j]) return sort_lens[i] < sort_lens[j] ? -1 : 1;
+  return memcmp(sort_keys[i], sort_keys[j], sort_lens[i]);
+}
+
+/* No two of a closed dict's keys are equal: sorted (an index, so the keys keep their order) and
+ * scanned, O(n log n). The parser is single-threaded, as is this program. */
+static int unique_keys(px *x, const pl_node *nd) {
+  size_t *ix, i; int dup = 0;
+  if (nd->n < 2) return 0;
+  if (!(ix = malloc(nd->n * sizeof *ix))) return oom(x);
+  for (i = 0; i < nd->n; i++) ix[i] = i;
+  sort_keys = nd->keys; sort_lens = nd->keylens;
+  qsort(ix, nd->n, sizeof *ix, cmp_key);
+  for (i = 1; i < nd->n && !dup; i++) dup = cmp_key(&ix[i - 1], &ix[i]) == 0;
+  free(ix);
+  return dup ? bad(x, "a duplicate key") : 0;
+}
+
 /* After <dict> or <array>: the members, through the closing tag. */
 static int members(px *x, pl_node *nd, int depth) {
   size_t cap = 0;
   for (;;) {
     pl_node *kid; uint8_t *key = NULL; size_t keyn = 0;
     if (skip_misc(x)) return -1;
-    if (at(x, "</")) return expect_close(x, nd->type == PL_DICT ? "dict" : "array");
+    if (at(x, "</")) {
+      if (expect_close(x, nd->type == PL_DICT ? "dict" : "array")) return -1;
+      return nd->type == PL_DICT ? unique_keys(x, nd) : 0;
+    }
     if (x->i >= x->n) return bad(x, "unterminated container");
     if (x->p[x->i] != '<') return bad(x, "text inside a container");
     if (nd->type == PL_DICT) {
-      char name[16]; int closing, empty; size_t i;
+      char name[16]; int closing, empty;
       if (read_tag(x, name, &closing, &empty, 0)) return -1;
       if (strcmp(name, "key") != 0) return bad(x, "expected <key> in a dict");
       if (empty) {
-        if (!(key = malloc(1))) return bad(x, "out of memory");
+        if (!(key = malloc(1))) return oom(x);
         key[0] = '\0';
       } else if (decoded_text(x, &key, &keyn) || expect_close(x, "key")) {
         free(key); return -1;
       }
-      for (i = 0; i < nd->n; i++)
-        if (nd->keylens[i] == keyn && memcmp(nd->keys[i], key, keyn) == 0) { free(key); return bad(x, "a duplicate key"); }
       if (skip_misc(x)) { free(key); return -1; }
       if (at(x, "</")) { free(key); return bad(x, "a key without a value"); }
     }
@@ -366,7 +398,8 @@ static pl_node *value(px *x, int depth) {
   if (x->i >= x->n || x->p[x->i] != '<') { bad(x, "expected a value"); return NULL; }
   if (read_tag(x, name, &closing, &empty, 0)) return NULL;
   if (closing) { bad(x, "expected a value, not a closing tag"); return NULL; }
-  if (!(nd = calloc(1, sizeof *nd))) { bad(x, "out of memory"); return NULL; }
+  if (++x->nodes > PLIST_MAX_NODES) { bad(x, "more than PLIST_MAX_NODES nodes"); return NULL; }
+  if (!(nd = calloc(1, sizeof *nd))) { oom(x); return NULL; }
   if (!strcmp(name, "dict") || !strcmp(name, "array")) {
     nd->type = name[0] == 'd' ? PL_DICT : PL_ARRAY;
     if (depth > PLIST_MAX_DEPTH) rc = bad(x, "nested too deeply");
@@ -406,14 +439,16 @@ int plist_parse(span xml, pl_node **root, char *err, size_t errlen) {
   *root = NULL;
   if (err && errlen) err[0] = '\0';
   if (xml.n > PLIST_MAX_BYTES) { bad(&x, "document too large"); return -1; }
-  if (prolog(&x)) return -1;
-  if (read_tag(&x, name, &closing, &empty, 1)) return -1;
-  if (closing || empty || strcmp(name, "plist") != 0) { bad(&x, "expected <plist>"); return -1; }
-  if (!(nd = value(&x, 1))) return -1;
-  if (skip_misc(&x) || expect_close(&x, "plist") || skip_misc(&x)) { plist_free(nd); return -1; }
-  if (x.i != x.n) { bad(&x, "text after </plist>"); plist_free(nd); return -1; }
+  if (prolog(&x)) goto fail;
+  if (read_tag(&x, name, &closing, &empty, 1)) goto fail;
+  if (closing || empty || strcmp(name, "plist") != 0) { bad(&x, "expected <plist>"); goto fail; }
+  if (!(nd = value(&x, 1))) goto fail;
+  if (skip_misc(&x) || expect_close(&x, "plist") || skip_misc(&x)) { plist_free(nd); goto fail; }
+  if (x.i != x.n) { bad(&x, "text after </plist>"); plist_free(nd); goto fail; }
   *root = nd;
   return 0;
+fail:
+  return x.oom ? -2 : -1;
 }
 
 const pl_node *plist_dict_get(const pl_node *dict, const char *key) {

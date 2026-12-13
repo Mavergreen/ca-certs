@@ -1,14 +1,27 @@
 #ifndef COMPILE_MACOS_SEC_H
 #define COMPILE_MACOS_SEC_H
+#include <stddef.h>
+#include <stdint.h>
+#include "span.h"
 #include "entries.h"
 
-/* Darwin only. Appends one entry per certificate with trust settings in domain d (D_SYSTEM,
- * D_ADMIN or D_USER, as Security.framework sees them for the calling user), each holding a copy
- * of its DER. Admin and user settings become tsdicts (an empty or absent array sets
- * empty_array); system entries carry none, as resolution treats them as TrustRoot.
- * errSecNoTrustSettings adds nothing; any other enumeration error sets out->domain_fails[d]. A
- * certificate whose settings fail to read gets no dicts and empty_array 0, so Unspecified.
- * CA_CERTS_COMPILE_DEBUG=1 reports those failures on stderr. 0 on success, -1 on allocation
- * failure (out stays freeable with entries_free). */
-int sec_read_domain(enum domain d, entries *out);
+/* Darwin only. */
+
+/* Appends one D_SYSTEM entry, holding a copy of its DER and no settings (resolution treats a
+ * system entry as TrustRoot), per certificate of SecTrustSettingsCopyCertificates(system).
+ * errSecNoTrustSettings adds nothing; any other error sets out->domain_fails[D_SYSTEM]. 0, or -1
+ * on allocation failure (out stays freeable with entries_free). */
+int sec_read_system(entries *out);
+
+/* The admin domain's trust settings, from SecTrustSettingsCreateExternalRepresentation(admin),
+ * which needs no root: 1 with the bytes in a fresh *xml (*n long; free it), 0 when there are none
+ * (errSecNoTrustSettings), -1 when the call fails (err says how), -2 on allocation failure. */
+int sec_admin_export(uint8_t **xml, size_t *n, char *err, size_t errlen);
+
+/* The admin domain's candidate certificates from Security.framework, in order, to cb (which
+ * copies what it keeps; nonzero stops): the certificates of SecTrustSettingsCopyCertificates(admin),
+ * then every certificate in /Library/Keychains/System.keychain. A source that can't be read is
+ * skipped (only CA_CERTS_COMPILE_DEBUG=1 says so): a missing candidate can only turn a Deny into
+ * sha1-only, which fails closed. 0, or -1 when cb failed. */
+int sec_admin_candidates(int (*cb)(span der, void *ctx), void *ctx);
 #endif

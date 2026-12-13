@@ -19,10 +19,10 @@ for name in sha_vectors der_fields_selfsigned der_fields_intermediate der_garbag
     deny_removes_from_both ca_deny_adds same_subject_only_denied_dropped domain_fails_keeps_others system_output_ignores_user deny_has_both_hashes bad_bundle_empty \
     dup_entries_first_definitive missing_user_trustroot_over_admin_deny missing_user_deny_over_admin_trustroot system_deny_dict_still_trustroot \
     entries_add_in_memory unread_settings_unspecified \
-    plist_xml_subset plist_parse_export_fixture plist_policy_oid_ssl plist_policystring_skips plist_result_nonnumber_invalid \
-    plist_result_real_whole_is_numeric plist_result_real_fraction_invalid \
-    plist_empty_and_missing_settings_trustroot plist_nondict_element_invalid candidate_sha1_match_wrong_issuer_ignored \
-    candidate_sha1_match_wrong_serial_ignored candidate_match_gives_bytes no_candidate_deny_is_sha1 plist_rejects_garbage \
+    plist_xml_subset plist_parse_export_fixture plist_policy_oid_ssl plist_policystring_skips plist_result_nonnumber_voids \
+    plist_result_real_whole_is_numeric plist_lossy_result_voids \
+    plist_empty_and_missing_settings_trustroot plist_nondict_element_voids_domain plist_void_drops_other_denies plist_missing_moddate_voids plist_version_0_voids plist_version_2_voids plist_nonhex_key_ignored candidate_sha1_match_wrong_issuer_ignored \
+    candidate_sha1_match_wrong_serial_ignored candidate_issuer_prefix_rejected candidate_serial_leading_zero_rejected candidate_match_gives_bytes no_candidate_deny_is_sha1 plist_rejects_garbage plist_node_cap plist_many_keys_fast \
     remove_uid_removes_dir; do
   grep -qx "ok $name" "$T/out" || fail "missing: ok $name"
 done

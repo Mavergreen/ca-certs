@@ -28,11 +28,14 @@ struct pl_node {
 
 /* Deepest nesting of dict and array accepted (the plist root is depth 1). */
 #define PLIST_MAX_DEPTH 32
+/* Most nodes (values of any type, the root included) accepted in one document. */
+#define PLIST_MAX_NODES 1000000
 /* Largest document accepted, in bytes. */
 #define PLIST_MAX_BYTES ((size_t)64 << 20)
 
-/* Parses xml into *root (free with plist_free). 0, or -1 with *root NULL and a message naming
- * the byte offset in err. */
+/* Parses xml into *root (free with plist_free). 0; or, with *root NULL and a message naming the
+ * byte offset in err, -1 when xml is not a plist of the subset (or exceeds a cap), -2 when memory
+ * ran out. */
 int plist_parse(span xml, pl_node **root, char *err, size_t errlen);
 void plist_free(pl_node *n);
 

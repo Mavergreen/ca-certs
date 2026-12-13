@@ -347,18 +347,47 @@ for args in "--user-plist $T/p5.plist --user-certs $T/ucerts" \
   [ "$rc" = 2 ] || fail "plist_flag_errors: '$args' exit $rc"
   [ -s "$T/err" ] || fail "plist_flag_errors: '$args' gave no message"
 done
-printf '<plist><dict><key>trustList</key><dict>\n' > "$T/bad.plist"
+# an unreadable plist or certs dir is an error (exit 1); a malformed plist is not (plist_void_one_stderr_line)
 for args in "--admin-plist $T/p1.plist --admin-certs $T/no-such-dir" \
             "--admin-plist $T/no-such.plist --admin-certs $T/nocerts" \
-            "--admin-plist $T/bad.plist --admin-certs $T/nocerts" \
-            "--uid 501 --user-plist $T/bad.plist --user-certs $T/nocerts"; do
+            "--uid 501 --user-plist $T/no-such.plist --user-certs $T/nocerts"; do
   # shellcheck disable=SC2086
   rc=0; pcompile "$O" "$T/bundle.pem" "$T/noblocked" $args || rc=$?
   [ "$rc" = 1 ] || fail "plist_flag_errors: '$args' exit $rc"
   case "$args" in
-    *no-such-dir*) want="$T/no-such-dir" ;; *no-such.plist*) want="$T/no-such.plist" ;; *) want="$T/bad.plist" ;;
+    *no-such-dir*) want="$T/no-such-dir" ;; *) want="$T/no-such.plist" ;;
   esac
   grep -qF "$want" "$T/err" || fail "plist_flag_errors: '$args' message: $(cat "$T/err")"
 done
 [ ! -e "$O/system/current" ] && [ ! -e "$O/uid" ] || fail "plist_flag_errors: published"
 echo "ok plist_flag_errors"
+
+# --- plist_void_one_stderr_line: a plist Apple would refuse to load voids its domain (spec,
+# "Amendment (2026-12-13, shipyard ruling A)"): the build is still published, without that
+# domain, with exactly one stderr line naming the file and the first failing check; exit 0
+printf '<plist><dict><key>trustList</key><dict>\n' > "$T/bad.plist"
+tsplist "$T/void.plist" "$(tsentry "$FX/root2.der" "$DENY")" "$(tsentry "$FX/root.der" '<dict/>')"
+n=0
+for args in "--admin-plist $T/bad.plist --admin-certs $T/nocerts" \
+            "--admin-plist $T/void.plist --admin-certs $T/nocerts" \
+            "--uid 501 --user-plist $T/void.plist --user-certs $T/nocerts"; do
+  n=$((n + 1)); O="$T/v$n"
+  # shellcheck disable=SC2086
+  rc=0; pcompile "$O" "$T/bundle.pem" "$T/noblocked" $args || rc=$?
+  [ "$rc" = 0 ] || fail "plist_void_one_stderr_line: '$args' exit $rc: $(cat "$T/err")"
+  [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] || fail "plist_void_one_stderr_line: '$args' stderr: $(cat "$T/err")"
+  case "$args" in
+    *bad.plist*) want="$T/bad.plist" ;;
+    *) want="$T/void.plist"; grep -q 'trustList record 1: trustSettings is not an array' "$T/err" \
+         || fail "plist_void_one_stderr_line: '$args' names no check: $(cat "$T/err")" ;;
+  esac
+  grep -qF "$want" "$T/err" || fail "plist_void_one_stderr_line: '$args' message: $(cat "$T/err")"
+  case "$args" in --uid*) sub=uid/501 ;; *) sub=system ;; esac
+  [ -f "$O/$sub/current/format" ] || fail "plist_void_one_stderr_line: '$args' not published"
+  # root2's Deny went with its domain: only ca-certs' own denies remain, and root2 stays a bundle anchor
+  deny_lines "$INTER_DENY"
+  cmp -s "$O/$sub/current/deny" "$T/want-deny" || fail "plist_void_one_stderr_line: '$args' deny: $(cat "$O/$sub/current/deny")"
+  cmp -s "$O/$sub/current/bundle-anchors.pem" "$T/bundle.pem" || fail "plist_void_one_stderr_line: '$args' bundle anchors"
+  grep -q "^$want " "$O/$sub/current/inputs" || fail "plist_void_one_stderr_line: '$args' inputs lack $want"
+done
+echo "ok plist_void_one_stderr_line"
