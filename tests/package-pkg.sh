@@ -17,17 +17,30 @@ sh "$SHIPYARD/pkg_read.sh" expand "$PKG" "$T/x" || fail "pkg_read could not expa
 sh "$SHIPYARD/pkg_read.sh" payload "$T/x" "$id" "$T/root" || fail "could not unpack the $id payload"
 sh "$SHIPYARD/pkg_read.sh" list "$T/x" "$id" > "$T/list" || fail "could not list the $id payload"
 tree="$T/root/usr/local/mavergreen/ca-certs"
-post="$(find "$T/x" -type f -path '*/Scripts/postinstall' | head -n 1)"
+# platform: the product pkg holds several components (mavergreen-base has a postinstall of its own) and find's order is
+#   unstable, so take the $id component's scripts by its PackageInfo identifier, as pkg_read.sh picks a component
+comp=""
+for pi in "$T"/x/*/PackageInfo; do
+  [ -f "$pi" ] && grep -qF "identifier=\"$id\"" "$pi" || continue
+  [ -z "$comp" ] || fail "more than one component is $id"
+  comp="${pi%/PackageInfo}"
+done
+[ -n "$comp" ] || fail "no $id component in the pkg"
+sh "$SHIPYARD/pkg_read.sh" facts "$T/x" > "$T/facts" || fail "pkg_read could not read the facts of $PKG"
+for s in postinstall preinstall; do
+  grep -qx "component $id script $s" "$T/facts" || fail "pkg_read reports no $s script for the $id component"
+done
+post="$comp/Scripts/postinstall"
 [ -d "$tree" ] || fail "no usr/local/mavergreen/ca-certs in the payload"
-[ -n "$post" ] || fail "no postinstall in the pkg"
+[ -f "$post" ] || fail "no postinstall in the $id component"
 [ -s "$tree/etc/openssl/certs/ca-certificates.crt" ] || fail "the reserved bundle path is empty or missing"
 h="$tree/libexec/mavergreen/pre-uninstall"
 [ -f "$h" ] && [ ! -h "$h" ] && [ -x "$h" ] || fail "the uninstall hook must be an executable regular file (shipyard refuses a symlink)"
 [ -x "$tree/libexec/ca-certs-apply" ] || fail "the applier is missing or not executable"
 [ -f "$tree/mavergreen.plist" ] || fail "no manifest"
 grep -q 'ca-certs-apply' "$post" || fail "the postinstall does not run the applier"
-pre="$(find "$T/x" -type f -path '*/Scripts/preinstall' | head -n 1)"
-[ -n "$pre" ] || fail "no preinstall in the pkg"
+pre="$comp/Scripts/preinstall"
+[ -f "$pre" ] || fail "no preinstall in the $id component"
 grep -qF 'bootout "system/$_ca_job"' "$pre" \
   || fail "the preinstall must run build/preinstall-hook.sh: a loaded compile daemon fires while the payload replaces its program"
 n="$(grep -c 'BEGIN CERTIFICATE' "$tree/etc/openssl/certs/ca-certificates.crt")"
