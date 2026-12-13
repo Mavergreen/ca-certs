@@ -1,21 +1,25 @@
 # ca-certs-compile
 
-The compiler's command line, test-only flags and environment hooks. Consumers need none of this, except
-`--uid` for the freshness check (rule 7 of `tests/trust-cases/CONSUMER.md`).
+The compiler's command line, test-only flags and environment hooks. Consumers need none of this: they
+never run the compiler (rule 7 of `tests/trust-cases/CONSUMER.md`).
 
     ca-certs-compile [--uid N] [--out DIR]
 
 This is production mode: it reads Security.framework and the per-user trust plists, and writes
 `DIR/system/current/` or, with `--uid`, `DIR/uid/N/current/`. `--out` defaults to
-`/usr/local/mavergreen/ca-certs/var/trust`. Run with `--out`, it publishes nowhere else.
+`/usr/local/mavergreen/ca-certs/var/trust`. Run with `--out`, it publishes nowhere else. It runs as root,
+under a 120-second watchdog: a run that outlives it writes one stderr line and exits 1, publishing
+nothing more. A user plist that can't be read for any reason but `ENOENT` (or, not as root, `EACCES`)
+fails the run the same way, and that user's previous build stays current.
 
-Portable mode runs on any host, for tests. It starts when any of `--entries`, `--admin-plist` or
-`--user-plist` is given, and then needs `--bundle`, `--distrust`, `--blocked` and `--out`:
+Portable mode runs on any host, for tests. It starts when any of `--entries`, `--admin-plist`,
+`--system-plist` or `--user-plist` is given, and then needs `--bundle`, `--distrust`, `--blocked` and `--out`:
 
 | Flag | Meaning |
 |---|---|
 | `--entries FILE` | Trust settings in the table's `entry=` syntax, instead of the keychain. |
 | `--admin-plist FILE`, `--admin-certs DIR` | An admin trust-settings plist, and a directory of candidate DER files. They go together. |
+| `--system-plist FILE`, `--system-certs DIR` | The system domain's own trust-settings plist (as `SystemTrustSettings.plist`), and its candidates. They go together. `--entries`' `system` entries stay the root store. |
 | `--user-plist FILE`, `--user-certs DIR` | A user's plist and candidates, for `--uid`. They go together. |
 | `--uid N` | Write `uid/N/` instead of `system/`. |
 | `--bundle PATH`, `--distrust DIR`, `--blocked DIR` | The inputs production reads from the installed tree. |
@@ -27,8 +31,9 @@ Production mode takes only `--uid` and `--out`. It rejects `--bundle`, `--distru
 
 Environment:
 - `CA_CERTS_COMPILE_DEBUG=1`: print what is normally silent, such as a domain that failed to enumerate
-  and one line per admin trust-settings entry. Stderr is otherwise empty, except for a present but
-  malformed shipped bundle or a voided domain, which each give one line.
+  one line per admin trust-settings entry, and a contract bundle kept because the build has no bundle
+  anchors. Stderr is otherwise empty, except for a present but malformed shipped bundle, a voided
+  domain, or an old build that couldn't be removed after a publish, which each give one line.
 - `CA_CERTS_TRUST_SETTINGS_DIR`: a test hook. Production mode reads the per-user plists from this
   directory instead of `/Library/Security/Trust Settings`.
 - `CA_CERTS_COMPILE`: a test seam of `ca-certs-apply`, not of the compiler. It names a compiler that this host

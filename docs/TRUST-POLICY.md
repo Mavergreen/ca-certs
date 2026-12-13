@@ -467,20 +467,27 @@ makes TLS connections reads those files and computes nothing of its own.
   they have some. Every file is owned by root.
 - A build holds `format` (`mavergreen-trust 1`), `keychain-anchors.pem`, `bundle-anchors.pem`,
   `deny` and `inputs`. A consumer trusts the two anchor files together, and never anything in `deny`.
-- For each certificate the compiler takes a result for secure websites. A system-domain entry is
-  TrustRoot. Otherwise it is the user domain's result when that is definitive (TrustRoot, TrustAsRoot
-  or Deny), else the admin domain's. In a domain the first setting that decides TLS wins. So a user
-  TrustRoot overrides an admin Deny, for that user's output.
+- For each certificate the compiler takes a result for secure websites, searching the domains in
+  Apple's order: the user's (in that user's output), then admin, then the system domain's own
+  records (`SystemTrustSettings.plist`, whose Denies Apple ships). The first domain whose result is
+  anything but Invalid or Unspecified decides. A domain's result is its record for the certificate
+  or, for a self-signed certificate with no record there, its default-root record (`security
+  add-trusted-cert -D`). In a record the first setting that applies to TLS sets the result; a later
+  one counts only while that is Invalid or Unspecified. When no domain decides, a root in Apple's
+  root store is TrustRoot. So a user TrustRoot overrides an admin Deny, for that user's output, and
+  an admin TrustRoot overrides a system Deny.
 - A winning Deny puts the certificate in `deny`, and a certificate in `deny` is never an anchor, from
-  any source: a Deny beats a system-domain TrustRoot, and anything in the bundle. ca-certs' own
-  `distrust/` and `blocked/` certificates are in `deny` on every OS.
+  any source: a Deny beats the root store's TrustRoot, and anything in the bundle. ca-certs' own
+  `distrust/` and `blocked/` certificates are in `deny` on every OS, and a file there that is not a
+  certificate stops the compile.
 - A `deny` line is `sha1 <hex>` or `sha256 <hex>`. Every Deny gives a `sha1` line, because trust
   settings are keyed by SHA-1, and a `sha256` line too when some entry carries the certificate's
   bytes. `distrust/` and `blocked/` certificates give both. A consumer denies a chain certificate
   that matches either line, so a SHA-1 over-match can only over-deny.
 - A TrustRoot result anchors only a self-signed certificate, and TrustAsRoot only one that isn't.
-  Unspecified and Invalid anchor nothing. A malformed trust-settings record voids its whole domain,
-  as 10.9 does, with one stderr line.
+  Any other result anchors nothing and denies nothing. A malformed trust-settings record voids its
+  whole domain, as 10.9 does, with one stderr line. A record is found by its uppercase SHA-1 key, as
+  Apple looks it up.
 - `deny` takes the winning Deny of every certificate, whoever set it, and ca-certs' own withdrawn
   roots and blocked intermediates on every OS. Apple's own roots are never added to it by ca-certs
   (#7).
@@ -516,8 +523,10 @@ current without each product running a launchd job of its own.
   per-user plist hasn't been confirmed on a real Mac, so they get the system output until it is.
 - **Other bundles** (Homebrew, MacPorts, pkgsrc, certifi) and `SSL_CERT_FILE` and `SSL_CERT_DIR`.
   They aren't inputs, and family products don't honour the variables.
-- **Users' login keychains.** The daemon doesn't watch them. A user-trust change rewrites that
-  user's plist, which it does watch.
+- **Users' login keychains.** The daemon doesn't watch them, and they aren't listed in `inputs`. A
+  user-trust change rewrites that user's plist, which it does watch. The compiler reads them, as
+  root, only for certificate bytes, only when each is a regular file the user owns, and under a
+  two-minute watchdog.
 
 **Reconsider when:** a product needs trust constraints beyond TLS server use, or the per-user
 plist is confirmed to work on current macOS.

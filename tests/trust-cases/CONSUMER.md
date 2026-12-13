@@ -4,7 +4,8 @@ This is what every Mavergreen product that makes TLS connections does with the t
 compiles. It ships as `share/ca-certs/trust-cases/CONSUMER.md`, with the consumer table that pins it.
 
 1. **Which directory.** `var/trust/uid/<getuid()>/current/` if it exists, else `var/trust/system/current/`. Root,
-   daemons and processes with no home directory get the system output.
+   daemons and processes with no home directory get the system output. Resolve `current` once and read every
+   file from that build, so a build published mid-read can't mix with the last.
 2. **Read `format` first.** Refuse any first line other than `mavergreen-trust 1`.
 3. **Read `deny` before the anchors.** Missing, unreadable or malformed means: trust nothing, write one stderr line
    naming the path, and fail verification.
@@ -14,8 +15,8 @@ compiles. It ships as `share/ca-certs/trust-cases/CONSUMER.md`, with the consume
    leaf, intermediates, the anchor, DANE-EE matches and pinned keys.
 6. **Without ca-certs** (no `var/trust/`): the product's upstream behaviour, with one stderr line saying that
    ca-certs is missing.
-7. **Optional freshness check.** Compare `inputs` with the file status of the inputs. If they differ, run
-   `/usr/local/mavergreen/ca-certs/libexec/ca-certs-compile --uid <uid>` once, wait for it, and re-read.
+7. **Optional freshness check.** A consumer may compare `inputs` with the file status of the inputs and
+   report that the build is stale. It never runs the compiler: that needs root, and the LaunchDaemon does it.
 
 The contract is versioned by `format`. Any change to the rules above bumps it.
 
@@ -31,7 +32,8 @@ All paths above are under `/usr/local/mavergreen/ca-certs`.
   fails. There is no fallback bundle and no skipped `deny`. Consumer row `055-outputs-unreadable` pins this.
 - **No environment overrides.** `SSL_CERT_FILE` and `SSL_CERT_DIR` are not honoured by family products.
 - **The freshness check is optional** (rule 7). A consumer that skips it reads the last build, which the
-  LaunchDaemon keeps current to within about a second of a trust change.
+  LaunchDaemon keeps current to within about a second of a trust change. `inputs` lists only files the
+  daemon watches, so a user's keychains are not in it.
 - **To remove a root, mark it Never Trust** in Keychain Access. The compiler infers nothing from a
   certificate's absence.
 
