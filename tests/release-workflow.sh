@@ -125,6 +125,34 @@ for j in on-mavericks on-macos modern-smoke; do
   [ -s "$ONB/previous-$j.sh" ] || fail "$j needs a step named 'The latest published release, to upgrade from' that fetches the pkg it upgrades from"
 done
 
+# spec: tests/compile-onbox.sh -- it needs root and CA_CERTS_ONBOX=1, so the repo-test loop (not root) keeps skipping it, and each
+#       on-box job runs it on its own, after acceptance-onbox.sh's uninstall has restored the system
+scenario "compile-onbox.sh: the macOS repo-test loop still skips it; on-macos and modern-smoke run it in one step, last, on their own slice"
+step_run on-macos 'name: macOS repo tests and Apple package oracle' | grep -qE '^ *case "\$test" in .*tests/compile-onbox\.sh.*\) continue ;; esac$' \
+  || fail "on-macos's repo-test loop runs as the runner user, not root: it must keep skipping tests/compile-onbox.sh"
+step_run on-macos "name: The shipped compiler on this runner's trust settings" > "$ONB/onbox-macos.sh"
+[ -s "$ONB/onbox-macos.sh" ] || fail "on-macos needs a step named \"The shipped compiler on this runner's trust settings\" that runs tests/compile-onbox.sh"
+step_run modern-smoke "name: The shipped compiler on this runner's trust settings" > "$ONB/onbox-smoke.sh"
+cmp -s "$ONB/onbox-macos.sh" "$ONB/onbox-smoke.sh" || fail "on-macos and modern-smoke must run one compile-onbox step, differing only in SLICE"
+for j in on-macos:x86_64 modern-smoke:arm64; do
+  J="$(job "${j%:*}")"
+  printf '%s\n' "$J" | awk '/name: The shipped compiler on this runner.s trust settings/ { f = 1; next } f && /^ +SLICE:/ { print; exit } f && /^      - / { exit }' \
+    | grep -qE "SLICE: ${j#*:}$" || fail "${j%:*}'s compile-onbox step must set SLICE: ${j#*:}, the slice its hardware runs"
+  last="$(printf '%s\n' "$J" | grep -E '^      - (name|uses):' | tail -n 1)"
+  [ "$last" = "      - name: The shipped compiler on this runner's trust settings" ] \
+    || fail "${j%:*} must run compile-onbox.sh last, after every step that installs the pkg has uninstalled it; its last step is: $last"
+  printf '%s\n' "$J" | grep -qE '^      - name: Install shipyard' || fail "${j%:*} must install shipyard: the compile-onbox step reads the pkg with pkg_read.sh"
+done
+
+scenario "compile-onbox.sh: on-mavericks extracts the shipped compiler and cross-builds onbox_user_dump before booting the guest"
+ONM_STEPS="$(job on-mavericks | grep -E '^      - (name|uses):')"
+printf '%s\n' "$ONM_STEPS" | awk '/name: The shipped compiler, and onbox_user_dump built for 10.9/ { p = NR } /uses: Mavergreen\/mavericks-vm@v1/ { v = NR } END { exit !(p && v && p < v) }' \
+  || fail "on-mavericks needs a step 'The shipped compiler, and onbox_user_dump built for 10.9' before the guest boots: the guest is promised no cc"
+PREP="$(step_run on-mavericks 'name: The shipped compiler, and onbox_user_dump built for 10.9')"
+printf '%s\n' "$PREP" | grep -q 'pkg_read.sh" payload "$pkg"' || fail "on-mavericks must take the compiler from the pkg's payload, so the release binary is what the guest runs"
+printf '%s\n' "$PREP" | grep -q 'cc-env.sh" --sh --arch x86_64' || fail "on-mavericks must cross-build onbox_user_dump with shipyard's pinned x86_64 toolchain"
+printf '%s\n' "$PREP" | grep -q 'tests/compile/onbox_user_dump.c' || fail "on-mavericks must build tests/compile/onbox_user_dump.c"
+
 mkdir -p "$ONB/bin"
 cat > "$ONB/bin/sysctl" <<'FAKESYSCTL'
 #!/bin/sh
@@ -133,11 +161,23 @@ cat > "$ONB/bin/sysctl" <<'FAKESYSCTL'
 echo "$FAKE_ARM64"
 FAKESYSCTL
 chmod +x "$ONB/bin/sysctl"
-acceptance() {  # $1=step script; $2=stub exit status; $3=1 to stage a previous pkg; $4=hw.optional.arm64 ('' = no such oid); $5=WANT_ARM64
+# platform: never the host's sudo -- this stands in for it ahead of it on PATH and only marks what it runs as root
+cat > "$ONB/bin/sudo" <<'FAKESUDO'
+#!/bin/sh
+FAKE_SUDO=1 exec "$@"
+FAKESUDO
+chmod +x "$ONB/bin/sudo"
+[ "$(PATH="$ONB/bin:$PATH" command -v sudo)" = "$ONB/bin/sudo" ] || fail "the fake sudo must come first on PATH"
+compile_stub() {  # $1=dir; $2=exit status: a tests/compile-onbox.sh that records its environment in $1/compile-args and its turn in $1/order
+  printf '#!/bin/sh\necho compile >> "%s/order"\nprintf "%%s|%%s|%%s|%%s|%%s|%%s\\n" "${FAKE_SUDO:-}" "${CA_CERTS_ONBOX:-}" "${CA_CERTS_COMPILE:-}" "${CA_CERTS_ONBOX_USER_DUMP:-}" "${CA_CERTS_ONBOX_USER:-}" "$*" > "%s/compile-args"\nexit %s\n' \
+    "$1" "$1" "$2" > "$1/tests/compile-onbox.sh"
+}
+acceptance() {  # $1=step script; $2=stub exit status; $3=1 to stage a previous pkg; $4=hw.optional.arm64 ('' = no such oid); $5=WANT_ARM64; $6=compile-onbox stub exit status (default 0)
   rm -rf "$ONB/g"; mkdir -p "$ONB/g/dist" "$ONB/g/tests" "$ONB/g/previous"
   : > "$ONB/g/dist/ca-certs-9.9.9-mavericks.2.pkg"; : > "$ONB/g/dist/roots.txt"; : > "$ONB/g/dist/ca-certs.xml"
   [ "$3" != 1 ] || : > "$ONB/g/previous/ca-certs-9.9.9-mavericks.1.pkg"
-  printf '#!/bin/sh\nprintf "%%s|%%s\\n" "${CA_CERTS_ONBOX:-}" "$*" > "%s/g/args"\nexit %s\n' "$ONB" "$2" > "$ONB/g/tests/acceptance-onbox.sh"
+  printf '#!/bin/sh\necho acceptance >> "%s/g/order"\nprintf "%%s|%%s\\n" "${CA_CERTS_ONBOX:-}" "$*" > "%s/g/args"\nexit %s\n' "$ONB" "$ONB" "$2" > "$ONB/g/tests/acceptance-onbox.sh"
+  compile_stub "$ONB/g" "${6:-0}"
   ( cd "$ONB/g" && PATH="$ONB/bin:$PATH" FAKE_ARM64="$4" WANT_ARM64="$5" sh -e "$1" ) > "$ONB/g/log" 2>&1
 }
 for step in guest macos; do
@@ -155,6 +195,64 @@ for step in guest macos; do
   rc=0; acceptance "$ONB/$step.sh" 1 1 1 1 || rc=$?
   [ "$rc" -ne 0 ] || fail "$step: acceptance-onbox.sh failing must fail the step"
 done
+
+scenario "the guest step runs compile-onbox.sh after acceptance-onbox.sh, as root, on the shipped compiler, with the ssh user as test user"
+rc=0; acceptance "$ONB/guest.sh" 0 0 1 1 || rc=$?
+[ "$rc" -eq 0 ] || fail "guest: with both tests passing, the step must pass, exited $rc: $(cat "$ONB/g/log")"
+[ "$(cat "$ONB/g/order")" = "$(printf 'acceptance\ncompile')" ] || fail "guest: compile-onbox.sh must run once, after acceptance-onbox.sh, got: $(cat "$ONB/g/order")"
+g="$(cd "$ONB/g" && pwd)"
+want="1|1|$g/onbox/ca-certs-compile|$g/onbox/onbox_user_dump|$(id -un)|"
+[ "$(cat "$ONB/g/compile-args")" = "$want" ] \
+  || fail "guest: want compile-onbox.sh under sudo with CA_CERTS_ONBOX=1, the shipped compiler, the cross-built helper and the ssh user: want $want, got $(cat "$ONB/g/compile-args")"
+rc=0; acceptance "$ONB/guest.sh" 0 0 1 1 77 || rc=$?
+[ "$rc" -ne 0 ] || fail "guest: compile-onbox.sh exiting 77 (a skip) must fail the step"
+rc=0; acceptance "$ONB/guest.sh" 0 0 1 1 1 || rc=$?
+[ "$rc" -ne 0 ] || fail "guest: compile-onbox.sh failing must fail the step"
+rc=0; acceptance "$ONB/guest.sh" 1 0 1 1 || rc=$?
+[ "$rc" -ne 0 ] || fail "guest: acceptance-onbox.sh failing must fail the step"
+[ ! -e "$ONB/g/compile-args" ] || fail "guest: compile-onbox.sh must not run after acceptance-onbox.sh failed: its uninstall may not have restored the system"
+
+scenario "the macOS compile-onbox step thins the pkg's compiler to SLICE and runs compile-onbox.sh on it as root; a skip fails it"
+mkdir -p "$ONB/shipyard"
+cat > "$ONB/shipyard/product-name.sh" <<'FAKEPN'
+#!/bin/sh
+[ "$*" = "identifier ca-certs" ] || { echo "fake-product-name: unsupported: $*" >&2; exit 1; }
+echo dev.mavergreen.ca-certs
+FAKEPN
+cat > "$ONB/shipyard/pkg_read.sh" <<'FAKEPR'
+#!/bin/sh
+set -eu
+[ "$1 $3" = "payload dev.mavergreen.ca-certs" ] && [ -f "$2" ] || { echo "fake-pkg_read: unsupported: $*" >&2; exit 1; }
+mkdir -p "$4/usr/local/mavergreen/ca-certs/libexec"
+echo universal > "$4/usr/local/mavergreen/ca-certs/libexec/ca-certs-compile"
+FAKEPR
+cat > "$ONB/bin/lipo" <<'FAKELIPO'
+#!/bin/sh
+set -eu
+[ "$2 $4" = "-thin -output" ] || { echo "fake-lipo: unsupported: $*" >&2; exit 1; }
+echo "thin $3 of $(cat "$1")" > "$5"
+FAKELIPO
+chmod +x "$ONB/shipyard/product-name.sh" "$ONB/shipyard/pkg_read.sh" "$ONB/bin/lipo"
+onbox_macos() {  # $1=SLICE; $2=compile-onbox stub exit status
+  rm -rf "$ONB/m"; mkdir -p "$ONB/m/dist" "$ONB/m/tests" "$ONB/m/rt"
+  : > "$ONB/m/dist/ca-certs-9.9.9-mavericks.2.pkg"
+  compile_stub "$ONB/m" "$2"
+  ( cd "$ONB/m" && PATH="$ONB/bin:$PATH" SHIPYARD_SCRIPTS="$ONB/shipyard" RUNNER_TEMP="$ONB/m/rt" SLICE="$1" \
+      sh -e "$ONB/onbox-macos.sh" ) > "$ONB/m/log" 2>&1
+}
+for slice in x86_64 arm64; do
+  rc=0; onbox_macos "$slice" 0 || rc=$?
+  [ "$rc" -eq 0 ] || fail "macOS $slice: with compile-onbox.sh passing, the step must pass, exited $rc: $(cat "$ONB/m/log")"
+  want="1|1|$ONB/m/rt/ca-certs-compile-$slice||$(id -un)|"
+  [ "$(cat "$ONB/m/compile-args")" = "$want" ] \
+    || fail "macOS $slice: want compile-onbox.sh under sudo with CA_CERTS_ONBOX=1 on the thinned shipped compiler: want $want, got $(cat "$ONB/m/compile-args")"
+  [ "$(cat "$ONB/m/rt/ca-certs-compile-$slice")" = "thin $slice of universal" ] \
+    || fail "macOS $slice: CA_CERTS_COMPILE must be the pkg's compiler thinned to $slice, got: $(cat "$ONB/m/rt/ca-certs-compile-$slice")"
+done
+rc=0; onbox_macos arm64 77 || rc=$?
+[ "$rc" -ne 0 ] || fail "macOS: compile-onbox.sh exiting 77 (a skip) must fail the step"
+rc=0; onbox_macos arm64 1 || rc=$?
+[ "$rc" -ne 0 ] || fail "macOS: compile-onbox.sh failing must fail the step"
 
 scenario "the macos step refuses a runner whose hardware is not what its WANT_ARM64 says"
 rc=0; acceptance "$ONB/macos.sh" 0 0 '' 0 || rc=$?

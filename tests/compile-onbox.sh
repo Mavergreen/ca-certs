@@ -6,6 +6,8 @@
 #          mode against this Mac's trust settings, with a temporary tree standing in for the installed
 #          one (CA_CERTS_TREE). On 10.9 it adds, then removes, an admin Deny of a throwaway root, and
 #          a Deny and a TrustRoot in the test user's (CA_CERTS_ONBOX_USER, else SUDO_USER) user domain.
+#          Before 11 it also builds tests/compile/onbox_user_dump.c with the host cc, or copies
+#          $CA_CERTS_ONBOX_USER_DUMP, one built elsewhere for a Mac with no cc (the 10.9 VM).
 set -eu
 [ "${CA_CERTS_ONBOX:-}" = 1 ] || { echo "SKIP compile-onbox: set CA_CERTS_ONBOX=1 on a Mac whose trust settings it may change"; exit 77; }
 R="$(cd "$(dirname "$0")/.." && pwd)"
@@ -115,8 +117,13 @@ else
   TU="${CA_CERTS_ONBOX_USER:-${SUDO_USER:-}}"
   [ -n "$TU" ] && [ "$TU" != root ] || fail "user_matches_security: set CA_CERTS_ONBOX_USER (or run under sudo) to name a test user"
   tuid="$(id -u "$TU")" || fail "user_matches_security: no user $TU"
-  ${CC:-cc} -std=c99 -Wall -Werror -o "$T/onbox_user_dump" "$R/tests/compile/onbox_user_dump.c" \
-    -framework Security -framework CoreFoundation || fail "onbox_user_dump did not build"
+  # spec: .github/workflows/release.yml on-mavericks -- the 10.9 guest is promised no cc (mavericks-vm lists no Command Line Tools), so CI cross-builds the helper on Linux and passes it in
+  if [ -n "${CA_CERTS_ONBOX_USER_DUMP:-}" ]; then
+    cp "$CA_CERTS_ONBOX_USER_DUMP" "$T/onbox_user_dump" || fail "could not copy $CA_CERTS_ONBOX_USER_DUMP"
+  else
+    ${CC:-cc} -std=c99 -Wall -Werror -o "$T/onbox_user_dump" "$R/tests/compile/onbox_user_dump.c" \
+      -framework Security -framework CoreFoundation || fail "onbox_user_dump did not build"
+  fi
   chmod 755 "$T" "$T/onbox_user_dump"   # mktemp -d made $T 0700; the test user runs the helper from it
   want=""
   case "$(sw_vers -productVersion)" in

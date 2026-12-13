@@ -272,6 +272,9 @@ jobs:
   #       the trust store exactly. A skip (77) fails here: this job exists so that it runs. publish
   #       waits for it. A fork's pull request gets no secrets, so cannot boot the guest, and never
   #       publishes: it skips this.
+  # spec: tests/compile-onbox.sh -- then, on the system acceptance-onbox.sh's uninstall restored, the
+  #       pkg's own compiler as root against the guest's trust settings: an admin Deny, and the
+  #       ssh user's (vagrant's) user domain held against Security.framework. A skip (77) fails here too.
   on-mavericks:
     needs: [build]
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -299,6 +302,21 @@ jobs:
           if [ -n "$tag" ]; then
             gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'ca-certs-*.pkg' --dir previous
           fi
+      - name: Install shipyard
+        uses: Mavergreen/shipyard/.github/actions/install@v1
+      # spec: tests/compile-onbox.sh -- the compiler the pkg ships, as the guest's installs run it, and
+      #       the user-domain helper cross-built here for 10.9: the guest is promised no cc
+      - name: The shipped compiler, and onbox_user_dump built for 10.9
+        run: |
+          set -eu
+          pkg="$(ls dist/ca-certs-*.pkg)"
+          id="$(sh "$SHIPYARD_SCRIPTS/product-name.sh" identifier ca-certs)"
+          sh "$SHIPYARD_SCRIPTS/pkg_read.sh" payload "$pkg" "$id" "$RUNNER_TEMP/payload"
+          mkdir -p onbox
+          cp "$RUNNER_TEMP/payload/usr/local/mavergreen/ca-certs/libexec/ca-certs-compile" onbox/ca-certs-compile
+          eval "$(sh "$SHIPYARD_SCRIPTS/cc-env.sh" --sh --arch x86_64)"
+          "$CC" $CFLAGS -std=c99 -Wall -Werror -o onbox/onbox_user_dump tests/compile/onbox_user_dump.c \
+            $LDFLAGS -framework Security -framework CoreFoundation
       - uses: Mavergreen/mavericks-vm@v1
         with:
           image-key: ${{ secrets.MAVERICKS_VM_KEY }}
@@ -315,6 +333,11 @@ jobs:
               CA_CERTS_ONBOX=1 sh tests/acceptance-onbox.sh "$pkg" || status=$?
             fi
             [ "$status" -eq 0 ] || { echo "acceptance-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
+            status=0
+            sudo env CA_CERTS_ONBOX=1 CA_CERTS_COMPILE="$PWD/onbox/ca-certs-compile" \
+              CA_CERTS_ONBOX_USER_DUMP="$PWD/onbox/onbox_user_dump" CA_CERTS_ONBOX_USER="$(id -un)" \
+              sh tests/compile-onbox.sh || status=$?
+            [ "$status" -eq 0 ] || { echo "compile-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
 
   # spec: tests/acceptance-onbox.sh, docs/TRUST-POLICY.md #10 -- the same acceptance on the newest
   #       macOS on Intel, where the product installs the bundle and changes no trust settings: the
@@ -385,10 +408,29 @@ jobs:
           fi
           [ "$status" -eq 0 ] || { echo "acceptance-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
 
+      # spec: tests/compile-onbox.sh -- last, on the system acceptance-onbox.sh's uninstall restored: the
+      #       pkg's compiler, thinned to this runner's slice so nothing else can stand in for it, as
+      #       root against this Mac's trust settings. A skip (77) fails here. On 11 and later its
+      #       user-domain cases report SKIP and pass: outcome (b) of the Task 0 spike.
+      - name: The shipped compiler on this runner's trust settings
+        env:
+          SLICE: x86_64
+        run: |
+          set -eu
+          pkg="$(ls dist/ca-certs-*.pkg)"
+          id="$(sh "$SHIPYARD_SCRIPTS/product-name.sh" identifier ca-certs)"
+          sh "$SHIPYARD_SCRIPTS/pkg_read.sh" payload "$pkg" "$id" "$RUNNER_TEMP/payload"
+          exe="$RUNNER_TEMP/ca-certs-compile-$SLICE"
+          lipo "$RUNNER_TEMP/payload/usr/local/mavergreen/ca-certs/libexec/ca-certs-compile" -thin "$SLICE" -output "$exe"
+          status=0
+          sudo env CA_CERTS_ONBOX=1 CA_CERTS_COMPILE="$exe" CA_CERTS_ONBOX_USER="$(id -un)" \
+            sh tests/compile-onbox.sh || status=$?
+          [ "$status" -eq 0 ] || { echo "compile-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
+
   # spec: tests/acceptance-onbox.sh, docs/TRUST-POLICY.md #10 -- the arm64 proof: the same acceptance
   #       on the newest macOS on Apple Silicon, then the pkg's arm64 compiler run once on the
-  #       installed product, in production mode, and its outputs read back. Only a publishing run
-  #       spends the runner; publish waits for it.
+  #       installed product, in production mode, and its outputs read back, then tests/compile-onbox.sh
+  #       with that slice. Only a publishing run spends the runner; publish waits for it.
   modern-smoke:
     needs: [ver, build]
     if: needs.ver.outputs.publish == 'yes'
@@ -476,6 +518,28 @@ jobs:
           ) || status=$?
           sudo /usr/local/bin/mavergreen uninstall ca-certs
           [ "$status" -eq 0 ]
+
+      - name: Install shipyard
+        uses: Mavergreen/shipyard/.github/actions/install@v1
+
+      # spec: tests/compile-onbox.sh -- last, on the system acceptance-onbox.sh's uninstall restored: the
+      #       pkg's compiler, thinned to this runner's slice so nothing else can stand in for it, as
+      #       root against this Mac's trust settings. A skip (77) fails here. On 11 and later its
+      #       user-domain cases report SKIP and pass: outcome (b) of the Task 0 spike.
+      - name: The shipped compiler on this runner's trust settings
+        env:
+          SLICE: arm64
+        run: |
+          set -eu
+          pkg="$(ls dist/ca-certs-*.pkg)"
+          id="$(sh "$SHIPYARD_SCRIPTS/product-name.sh" identifier ca-certs)"
+          sh "$SHIPYARD_SCRIPTS/pkg_read.sh" payload "$pkg" "$id" "$RUNNER_TEMP/payload"
+          exe="$RUNNER_TEMP/ca-certs-compile-$SLICE"
+          lipo "$RUNNER_TEMP/payload/usr/local/mavergreen/ca-certs/libexec/ca-certs-compile" -thin "$SLICE" -output "$exe"
+          status=0
+          sudo env CA_CERTS_ONBOX=1 CA_CERTS_COMPILE="$exe" CA_CERTS_ONBOX_USER="$(id -un)" \
+            sh tests/compile-onbox.sh || status=$?
+          [ "$status" -eq 0 ] || { echo "compile-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
 
   scan:
     needs: [ver, build]
