@@ -1,6 +1,6 @@
 #!/bin/sh
 # platform: macOS-only -- reads this Mac's trust settings; run as root on the 10.9 VM and the booked macOS runners
-# spec: .superpowers/specs/2026-12-13-trust-compiler-design.md "Inputs", "Resolution", "Outputs", "Tests" (on-box)
+# spec: .superpowers/specs/2026-12-13-trust-compiler-design.md "Inputs", "Resolution", "User domain", "Outputs", "Tests" (on-box)
 #   usage: CA_CERTS_ONBOX=1 compile-onbox.sh
 #          Builds ca-certs-compile with the host cc (or uses $CA_CERTS_COMPILE) and runs its production
 #          mode against this Mac's trust settings, with a temporary tree standing in for the installed
@@ -97,4 +97,39 @@ case "$(sw_vers -productVersion)" in
   ;;
 *) echo "    never_trust_reaches_deny: 10.9 only -- skipped on $(sw_vers -productVersion)" ;;
 esac
+# The user domain is read from the user's plist as root, not through Security.framework (the
+# spec's "User domain"); here it is held against SecTrustSettingsCopyTrustSettings run as that
+# user. The test user is CA_CERTS_ONBOX_USER, else the user sudo ran this for.
+scenario "user_matches_security: root's plist path agrees with Security.framework run as the user"
+if [ "$(uname -r | cut -d. -f1)" -ge 20 ]; then
+  echo "SKIP user_matches_security: macOS 11 and later get no per-user outputs (outcome (b) of the Task 0 spike)"
+else
+  TU="${CA_CERTS_ONBOX_USER:-${SUDO_USER:-}}"
+  [ -n "$TU" ] && [ "$TU" != root ] || fail "user_matches_security: set CA_CERTS_ONBOX_USER (or run under sudo) to name a test user"
+  tuid="$(id -u "$TU")" || fail "user_matches_security: no user $TU"
+  ${CC:-cc} -std=c99 -Wall -Werror -o "$T/onbox_user_dump" "$R/tests/compile/onbox_user_dump.c" \
+    -framework Security -framework CoreFoundation || fail "onbox_user_dump did not build"
+  chmod 755 "$T" "$T/onbox_user_dump"   # mktemp -d made $T 0700; the test user runs the helper from it
+  sudo -u "$TU" "$T/onbox_user_dump" > "$T/user-dump" 2> "$T/user-dump.err" \
+    || { cat "$T/user-dump.err" >&2; fail "user_matches_security: onbox_user_dump failed as $TU"; }
+  CA_CERTS_TREE="$TREE" "$B" --out "$OUT" --uid "$tuid" 2> "$T/err" || { cat "$T/err" >&2; fail "production --uid $tuid failed"; }
+  [ ! -s "$T/err" ] || { cat "$T/err" >&2; fail "user_matches_security: production --uid wrote stderr (above)"; }
+  D="$OUT/uid/$tuid/current/deny"
+  if [ ! -s "$T/user-dump" ]; then
+    echo "    $TU has no user-domain trust settings in a keychain: nothing to compare"
+  else
+    [ -f "$D" ] || fail "user_matches_security: $TU has user trust settings but uid/$tuid was not written"
+    nd=0 nt=0
+    while read -r h res; do
+      case "$res" in
+        3) grep -qx "sha1 $h" "$D" || fail "user_matches_security: Security denies $h for $TU; uid/$tuid/deny lacks it"
+           nd=$((nd + 1)) ;;
+        1|2) if grep -qx "sha1 $h" "$D"; then fail "user_matches_security: Security trusts $h ($res) for $TU; uid/$tuid/deny has it"; fi
+           nt=$((nt + 1)) ;;
+        *) ;;  # Unspecified or Invalid: the admin domain decides, which admin_matches_security covers
+      esac
+    done < "$T/user-dump"
+    echo "    $TU: $nd user denies and $nt user trusts agree"
+  fi
+fi
 echo "compile-onbox: ok"

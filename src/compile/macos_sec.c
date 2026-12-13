@@ -1,5 +1,5 @@
 /* The Security.framework reader: the system domain's certificates, the admin domain's external
- * representation, and the admin domain's candidate certificates. Darwin only: the portable builds
+ * representation, and the candidate certificates of the admin domain and of a keychain file. Darwin only: the portable builds
  * leave macos_*.c out. Uses only APIs present on 10.9. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,16 +79,16 @@ int sec_admin_export(uint8_t **xml, size_t *n, char *err, size_t errlen) {
   return 1;
 }
 
-/* Every certificate in the System keychain, opened by path and searched alone. */
-static int system_keychain_certs(int (*cb)(span der, void *ctx), void *ctx) {
+int sec_keychain_certs(const char *path, int (*cb)(span der, void *ctx), void *ctx) {
   SecKeychainRef kc = NULL; CFArrayRef list = NULL; CFMutableDictionaryRef q = NULL;
   CFTypeRef found = NULL; OSStatus st; int rc = 0;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-  st = SecKeychainOpen(system_keychain, &kc);
+  st = SecKeychainOpen(path, &kc);
 #pragma clang diagnostic pop
   if (st != errSecSuccess || !kc) {
-    if (debugging()) fprintf(stderr, "ca-certs-compile: debug: %s unopenable (OSStatus %d); no candidates from it\n", system_keychain, (int)st);
+    if (debugging()) fprintf(stderr, "ca-certs-compile: debug: %s unopenable (OSStatus %d); no candidates from it\n", path, (int)st);
+    if (kc) CFRelease(kc);   /* a failure may still have set it */
     return 0;
   }
   list = CFArrayCreate(NULL, (const void **)&kc, 1, &kCFTypeArrayCallBacks);
@@ -99,9 +99,9 @@ static int system_keychain_certs(int (*cb)(span der, void *ctx), void *ctx) {
   CFDictionarySetValue(q, kSecReturnRef, kCFBooleanTrue);
   CFDictionarySetValue(q, kSecMatchSearchList, list);
   st = SecItemCopyMatching(q, &found);
-  if (st == errSecSuccess) rc = each_cert(found, system_keychain, cb, ctx);
+  if (st == errSecSuccess) rc = each_cert(found, path, cb, ctx);
   else if (st != errSecItemNotFound && debugging())
-    fprintf(stderr, "ca-certs-compile: debug: %s unsearchable (OSStatus %d); no candidates from it\n", system_keychain, (int)st);
+    fprintf(stderr, "ca-certs-compile: debug: %s unsearchable (OSStatus %d); no candidates from it\n", path, (int)st);
 out:
   if (found) CFRelease(found);
   if (q) CFRelease(q);
@@ -117,5 +117,5 @@ int sec_admin_candidates(int (*cb)(span der, void *ctx), void *ctx) {
   rc = each_cert(certs, "admin", cb, ctx);
   if (certs) CFRelease(certs);
   if (rc) return -1;
-  return system_keychain_certs(cb, ctx);
+  return sec_keychain_certs(system_keychain, cb, ctx);
 }

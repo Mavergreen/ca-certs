@@ -2,7 +2,8 @@
 #define COMPILE_WRITE_H
 #include "resolve.h"
 
-/* The spec's "Outputs". Under an exclusive flock on OUTROOT/.lock (created 0644): removes any
+/* The spec's "Outputs". Under an exclusive flock on OUTROOT/.lock (created 0644): creates
+ * OUTROOT/SUB's directories (under the lock, so remove_uid can't take them away mid-build), removes any
  * *.tmp left in OUTROOT/SUB by a crash, writes SUB/build-<n>.tmp/ (n = 1 + the largest existing
  * build-<n>, so at least 1) with format, keychain-anchors.pem, bundle-anchors.pem, deny and
  * inputs (INPUTS_TEXT verbatim), fsyncs each file and the directory, renames it to build-<n>,

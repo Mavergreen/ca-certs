@@ -7,7 +7,8 @@
  * plist, dict, array, key, string, data (base64), integer, real, date, true and false. It
  * accepts an <?xml ...?> declaration, a <!DOCTYPE ...> without an internal subset, and
  * comments between elements. key and string text may hold &amp; &lt; &gt; &quot; &apos;;
- * data may hold whitespace. Anything else is an error, never a guess. */
+ * data may hold whitespace. Anything else is an error, never a guess. A dict's duplicate keys
+ * are last-wins, as in CF's XML parser: only the last pair is kept. */
 
 enum pl_type { PL_DICT, PL_ARRAY, PL_STRING, PL_DATA, PL_INTEGER, PL_REAL, PL_DATE, PL_TRUE, PL_FALSE };
 
@@ -21,7 +22,7 @@ struct pl_node {
   long long ival;        /* PL_INTEGER */
   double rval;           /* PL_REAL: the value (NaN or infinite for nan, inf and infinity) */
   size_t n;              /* PL_ARRAY: elements; PL_DICT: key/value pairs */
-  char **keys;           /* PL_DICT: decoded, NUL-terminated, no two equal */
+  char **keys;           /* PL_DICT: decoded, NUL-terminated, no two equal (last-wins) */
   size_t *keylens;       /* PL_DICT: each key's length (a key may hold no NUL, so strlen agrees) */
   pl_node **kids;        /* PL_ARRAY elements, or PL_DICT values (kids[i] belongs to keys[i]) */
 };

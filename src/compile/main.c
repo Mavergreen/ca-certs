@@ -21,7 +21,9 @@
 #include "write.h"
 #ifdef __APPLE__
 #include "macos_sec.h"
+#include "macos_user.h"
 #include "sha.h"
+#include "userplist.h"
 #endif
 
 static const char usage_text[] =
@@ -115,6 +117,26 @@ static int add_input(strs *inputs, const char *path, const struct stat *st) {
   size_t n = strlen(path) + 64; char *s = malloc(n);
   if (s) snprintf(s, n, "%s %lld %lld", path, (long long)st->st_size, (long long)st->st_mtime);
   return strs_add(inputs, s);
+}
+
+/* The inputs file: a's and b's lines, sorted and without duplicates, each ending in a newline.
+ * A fresh string, or NULL when memory ran out. */
+static char *inputs_text(char *const *a, int na, char *const *b, int nb) {
+  char **v = NULL, *t; size_t len = 0; int i, n = 0;
+  if (na + nb > 0 && !(v = malloc((size_t)(na + nb) * sizeof *v))) return NULL;
+  for (i = 0; i < na; i++) v[n++] = a[i];
+  for (i = 0; i < nb; i++) v[n++] = b[i];
+  if (n) qsort(v, (size_t)n, sizeof *v, cmp_str);
+  for (i = 0; i < n; i++) len += strlen(v[i]) + 1;
+  if (!(t = malloc(len + 1))) { free(v); return NULL; }
+  for (i = 0, len = 0; i < n; i++) {
+    size_t l = strlen(v[i]);
+    if (i > 0 && strcmp(v[i], v[i - 1]) == 0) continue;
+    memcpy(t + len, v[i], l); t[len + l] = '\n'; len += l + 1;
+  }
+  t[len] = '\0';
+  free(v);
+  return t;
 }
 
 static int ends_with(const char *name, const char *ext) {
@@ -220,6 +242,18 @@ static int read_bundle(const char *path, uint8_t **text, size_t *len, int *ok, s
   return 0;
 }
 
+static int parse_uid(const char *s, long *uid) {
+  long v = 0;
+  if (!*s) return -1;
+  for (; *s; s++) {
+    if (*s < '0' || *s > '9') return -1;
+    v = v * 10 + (*s - '0');
+    if (v > 2147483647L) return -1;
+  }
+  *uid = v;
+  return 0;
+}
+
 #ifdef __APPLE__
 static const char default_tree[] = "/usr/local/mavergreen/ca-certs";
 
@@ -250,9 +284,9 @@ static int ends_plist(const char *name) {
 }
 
 /* The system's trust files, so an OS update or a trust change changes the stamp. */
-static int add_system_inputs(strs *inputs) {
+static int add_system_inputs(strs *inputs, const char *tsdir) {
   struct stat st;
-  if (add_dir_inputs(inputs, "/Library/Security/Trust Settings", ends_plist)) return -1;
+  if (add_dir_inputs(inputs, tsdir, ends_plist)) return -1;
   if (stat("/Library/Keychains/System.keychain", &st) == 0
       && add_input(inputs, "/Library/Keychains/System.keychain", &st)) return -1;
   return add_dir_inputs(inputs, "/System/Library/Keychains", NULL);
@@ -272,28 +306,42 @@ static void debug_admin(const entries *es) {
   }
 }
 
+/* All of a plist's candidates, in order: first (the user's keychains, or none), the admin
+ * candidates from Security.framework (sc), the system roots in es, then cands (the bundle,
+ * distrust and blocked). A fresh array (*n long; free it) borrowing their DERs, which stay put
+ * while es grows, each being its own allocation; NULL with *n 0 when there are none or memory
+ * ran out (*oom says which). */
+static span *all_candidates(const spans *first, const spans *sc, const entries *es, span *cands,
+                            int ncands, int *n, int *oom) {
+  span *all = NULL; int i, k = 0, sys = 0, nf = first ? first->n : 0;
+  *n = 0; *oom = 0;
+  for (i = 0; i < es->n; i++) sys += es->e[i].dom == D_SYSTEM && es->e[i].der.n > 0;
+  if (nf + sc->n + sys + ncands == 0) return NULL;
+  if (!(all = malloc((size_t)(nf + sc->n + sys + ncands) * sizeof *all))) { *oom = 1; return NULL; }
+  for (i = 0; i < nf; i++) all[k++] = first->v[i];
+  for (i = 0; i < sc->n; i++) all[k++] = sc->v[i];
+  for (i = 0; i < es->n; i++) if (es->e[i].dom == D_SYSTEM && es->e[i].der.n > 0) all[k++] = es->e[i].der;
+  for (i = 0; i < ncands; i++) all[k++] = cands[i];
+  *n = k;
+  return all;
+}
+
 /* The admin domain (the spec's "Amendment (2026-12-13)"): its external representation, through
- * the plist path, with candidates from Security.framework (the admin certificates, then the
+ * the plist path, with candidates from Security.framework (sc: the admin certificates, then the
  * System keychain), the system roots already in es, and then cands (the bundle, distrust and
  * blocked). An export that fails, or that Apple would refuse to load, contributes nothing and
  * gets one stderr line. 0, or -1 when memory ran out. */
-static int read_admin(entries *es, span *cands, int ncands) {
-  spans sc = { NULL, 0, 0 }; span *all = NULL, x; uint8_t *xml = NULL; size_t xn;
-  char err[512]; int n = 0, i, rc = -1, sys = 0;
+static int read_admin(entries *es, const spans *sc, span *cands, int ncands) {
+  span *all = NULL, x; uint8_t *xml = NULL; size_t xn; char err[512]; int n, oom, rc = -1;
   switch (sec_admin_export(&xml, &xn, err, sizeof err)) {
   case 0: return 0;
   case 1: break;
   case -1: fprintf(stderr, "ca-certs-compile: admin export: %s; admin trust skipped\n", err); return 0;
   default: return -1;
   }
-  if (sec_admin_candidates(spans_cb, &sc)) goto out;
-  for (i = 0; i < es->n; i++) sys += es->e[i].dom == D_SYSTEM && es->e[i].der.n > 0;
-  if (sc.n + sys + ncands > 0 && !(all = malloc((size_t)(sc.n + sys + ncands) * sizeof *all))) goto out;
-  for (i = 0; i < sc.n; i++) all[n++] = sc.v[i];
-  for (i = 0; i < es->n; i++) if (es->e[i].dom == D_SYSTEM && es->e[i].der.n > 0) all[n++] = es->e[i].der;
-  for (i = 0; i < ncands; i++) all[n++] = cands[i];
+  all = all_candidates(NULL, sc, es, cands, ncands, &n, &oom);
+  if (oom) goto out;
   x.p = xml; x.n = xn;
-  /* the DERs in all stay put while es grows: each is its own allocation */
   switch (tsplist_entries(x, D_ADMIN, all, n, es, err, sizeof err)) {
   case 0: break;
   case 1: fprintf(stderr, "ca-certs-compile: admin export: domain void: %s\n", err); break;
@@ -302,22 +350,129 @@ static int read_admin(entries *es, span *cands, int ncands) {
   rc = 0;
 out:
   free(all); free(xml);
-  spans_free(&sc);
+  return rc;
+}
+
+static int debug_on(void) {
+  const char *v = getenv("CA_CERTS_COMPILE_DEBUG");
+  return v && strcmp(v, "1") == 0;
+}
+
+static int seen_cb(const char *path, const struct stat *st, void *ctx) {
+  return add_input((strs *)ctx, path, st);
+}
+
+/* What every user's output shares: system and admin entries in es, and the rest of resolve's
+ * and the writer's inputs. */
+typedef struct {
+  const char *out; entries *es; const strs *sysin; const spans *sc; span *cands; int ncands;
+  span bt; int bok; const spans *ca;
+} users_ctx;
+
+/* One user's output, uid/<uid>, from the file at path (Task 6b rule 5: written whenever the file
+ * exists and maps to a uid, voided or not). es gets the user's entries, and loses them again.
+ * 0 (published, or skipped because the file can't be read, as when not root), 1 when the write
+ * failed, -1 when memory ran out. */
+static int one_user(const users_ctx *c, long uid, const char *path) {
+  strs uin = { NULL, 0, 0 }; spans kc = { NULL, 0, 0 }; span *all = NULL, x; uint8_t *xml = NULL;
+  size_t xn; struct stat st; char err[512], sub[64], *text = NULL; resolved r;
+  int base = c->es->n, n, oom, rc = -1, got;
+  memset(&r, 0, sizeof r);
+  got = user_plist_xml(path, &xml, &xn, &st, err, sizeof err);
+  if (got == -2) goto out;
+  if (got == 0) {
+    if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: %s: %s; uid %ld skipped\n", path, err, uid);
+    rc = 0; goto out;
+  }
+  if (add_input(&uin, path, &st)) goto out;
+  if (got == -1) {
+    fprintf(stderr, "ca-certs-compile: %s: domain void: %s\n", path, err);
+  } else {
+    /* candidates: the user's keychains first, then the admin domain's */
+    if (user_keychain_candidates(uid, spans_cb, &kc, seen_cb, &uin)) goto out;
+    all = all_candidates(&kc, c->sc, c->es, c->cands, c->ncands, &n, &oom);
+    if (oom) goto out;
+    x.p = xml; x.n = xn;
+    switch (tsplist_entries(x, D_USER, all, n, c->es, err, sizeof err)) {
+    case 0: break;
+    case 1: fprintf(stderr, "ca-certs-compile: %s: domain void: %s\n", path, err); break;
+    default: goto out;
+    }
+  }
+  if (!(text = inputs_text(c->sysin->v, c->sysin->n, uin.v, uin.n))) goto out;
+  if (resolve(c->es, c->bt, c->bok, c->ca->v, c->ca->n, 1, &r) != 0) goto out;
+  snprintf(sub, sizeof sub, "uid/%ld", uid);
+  rc = write_build(c->out, sub, &r, text) == 0 ? 0 : 1;
+out:
+  resolved_free(&r);
+  entries_truncate(c->es, base);
+  free(all); free(xml); free(text);
+  spans_free(&kc);
+  strs_free(&uin);
+  return rc;
+}
+
+/* The uids that have an output under out/uid, into *v (*n long; free it). 0, or -1 (no memory). */
+static int output_uids(const char *out, long **v, int *n) {
+  char *dir = joinpath(out, "uid"); DIR *d; struct dirent *de; long *l = NULL, *nl, u; int cnt = 0, cap = 0;
+  *v = NULL; *n = 0;
+  if (!dir) return -1;
+  d = opendir(dir);
+  free(dir);
+  if (!d) return 0;
+  while ((de = readdir(d))) {
+    if (parse_uid(de->d_name, &u)) continue;   /* ".", "..", "<n>.tmp" */
+    if (cnt == cap) {
+      int nc = cap ? cap * 2 : 8;
+      if (!(nl = realloc(l, (size_t)nc * sizeof *nl))) { free(l); closedir(d); return -1; }
+      l = nl; cap = nc;
+    }
+    l[cnt++] = u;
+  }
+  closedir(d);
+  *v = l; *n = cnt;
+  return 0;
+}
+
+/* Production's per-user outputs (Task 6b): for every user file in tsdir that maps to a uid (only
+ * uid only, when that is not -1), uid/<uid>/; and every uid/<n>/ with no such file goes. 0, 1
+ * when a write or a removal failed, -1 when memory ran out. */
+static int production_users(const users_ctx *c, const char *tsdir, long only) {
+  user_plist *l = NULL; long *have = NULL; int n = 0, nh = 0, i, j, rc = 0, one;
+  if (output_uids(c->out, &have, &nh)) return -1;
+  if (!user_outputs_supported()) {
+    /* Outcome (b) of the Task 0 spike (the spec's "Spike first: user trust on current macOS", run
+     * https://github.com/Mavergreen/ca-certs/actions/runs/49113517588): on macOS 11 and later the
+     * user-domain layout is unconfirmed, so those Macs get no per-user outputs, and their users
+     * get the system output. Any uid/ left from an earlier OS goes. */
+    for (i = 0; i < nh; i++)
+      if ((only < 0 || have[i] == only) && remove_uid(c->out, (int)have[i])) rc = 1;
+    free(have);
+    return rc;
+  }
+  if (user_plists_list(tsdir, user_uuid_to_uid, &l, &n)) {
+    int e = errno;
+    free(have);
+    if (e == ENOMEM) return -1;
+    /* can't tell who has settings: neither write nor remove */
+    if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: %s: %s; no per-user outputs\n", tsdir, strerror(e));
+    return 0;
+  }
+  for (i = 0; i < n && rc >= 0; i++) {
+    if (only >= 0 && l[i].uid != only) continue;
+    if ((one = one_user(c, l[i].uid, l[i].path)) < 0) rc = -1;
+    else if (one) rc = 1;
+  }
+  for (i = 0; i < nh && rc >= 0; i++) {
+    if (only >= 0 && have[i] != only) continue;
+    for (j = 0; j < n && l[j].uid != have[i]; j++) {}
+    if (j == n && remove_uid(c->out, (int)have[i])) rc = 1;
+  }
+  user_plists_free(l, n);
+  free(have);
   return rc;
 }
 #endif
-
-static int parse_uid(const char *s, long *uid) {
-  long v = 0;
-  if (!*s) return -1;
-  for (; *s; s++) {
-    if (*s < '0' || *s > '9') return -1;
-    v = v * 10 + (*s - '0');
-    if (v > 2147483647L) return -1;
-  }
-  *uid = v;
-  return 0;
-}
 
 int main(int argc, char **argv) {
   /* Options, each taking one value. Add a flag by adding a row. */
@@ -333,11 +488,12 @@ int main(int argc, char **argv) {
   const int nopts = (int)(sizeof opts / sizeof opts[0]);
   entries ents; resolved r; spans ca = { NULL, 0, 0 }, bcerts = { NULL, 0, 0 }; strs inputs = { NULL, 0, 0 };
   span *cands = NULL;
-  uint8_t *btext = NULL; size_t blen = 0; int bok = 0, i, k, rc = 1;
-  char err[512], *casedir = NULL, *slash, sub[64], *itext = NULL; size_t ilen = 0;
+  uint8_t *btext = NULL; size_t blen = 0; int bok = 0, i, k, rc = 1, wrc = 0;
+  char err[512], *casedir = NULL, *slash, sub[64], *itext = NULL;
   long uid = -1; span bt; int production = 0;
 #ifdef __APPLE__
   char *p_bundle = NULL, *p_distrust = NULL, *p_blocked = NULL, *p_out = NULL;
+  const char *tsdir = NULL; spans sc = { NULL, 0, 0 };
 #endif
 
   for (i = 1; i < argc; i++) {
@@ -356,7 +512,6 @@ int main(int argc, char **argv) {
     if (o_bundle) return usage("production mode takes no ", "--bundle");
     if (o_distrust) return usage("production mode takes no ", "--distrust");
     if (o_blocked) return usage("production mode takes no ", "--blocked");
-    if (o_uid) return usage("production mode with --uid is not available in this build", NULL);
     production = 1;
 #else
     return usage("production mode (no --entries, --admin-plist or --user-plist) is not available in this build", NULL);
@@ -381,8 +536,11 @@ int main(int argc, char **argv) {
         || !(p_out = joinpath(tree, "var/trust"))) goto oom;
     o_bundle = p_bundle; o_distrust = p_distrust; o_blocked = p_blocked;
     if (!o_out) o_out = p_out;
+    /* CA_CERTS_TRUST_SETTINGS_DIR (a test hook) stands in for the Trust Settings directory. */
+    tsdir = getenv("CA_CERTS_TRUST_SETTINGS_DIR");
+    if (!tsdir || !*tsdir) tsdir = "/Library/Security/Trust Settings";
     if (sec_read_system(&ents)) goto oom;
-    if (add_system_inputs(&inputs)) goto oom;
+    if (add_system_inputs(&inputs, tsdir)) goto oom;
   }
 #endif
   if (!production && o_entries) {
@@ -419,27 +577,36 @@ int main(int argc, char **argv) {
                                cands, bcerts.n + ca.n, &ents, &inputs)) goto out;
 #ifdef __APPLE__
     if (production) {
-      if (read_admin(&ents, cands, bcerts.n + ca.n)) goto oom;
+      if (sec_admin_candidates(spans_cb, &sc)) goto oom;
+      if (read_admin(&ents, &sc, cands, bcerts.n + ca.n)) goto oom;
       debug_admin(&ents);
     }
 #endif
   }
 
-  if (inputs.n) qsort(inputs.v, (size_t)inputs.n, sizeof *inputs.v, cmp_str);
-  for (i = 0; i < inputs.n; i++) ilen += strlen(inputs.v[i]) + 1;
-  if (!(itext = malloc(ilen + 1))) goto oom;
-  itext[0] = '\0';
-  for (i = 0, ilen = 0; i < inputs.n; i++) {
-    size_t l = strlen(inputs.v[i]);
-    memcpy(itext + ilen, inputs.v[i], l); itext[ilen + l] = '\n'; ilen += l + 1;
-  }
-  itext[ilen] = '\0';
-
   bt.p = btext; bt.n = blen;
-  if (resolve(&ents, bt, bok, ca.v, ca.n, uid >= 0, &r) != 0) goto oom;
-  if (uid >= 0) snprintf(sub, sizeof sub, "uid/%ld", uid);
-  else strcpy(sub, "system");
-  if (write_build(o_out, sub, &r, itext) == 0) rc = 0;
+  /* Production with --uid writes just that user (below); otherwise system/, or portable's uid/N. */
+  if (!production || uid < 0) {
+    if (!(itext = inputs_text(inputs.v, inputs.n, NULL, 0))) goto oom;
+    if (resolve(&ents, bt, bok, ca.v, ca.n, !production && uid >= 0, &r) != 0) goto oom;
+    if (uid >= 0) snprintf(sub, sizeof sub, "uid/%ld", uid);
+    else strcpy(sub, "system");
+    wrc = write_build(o_out, sub, &r, itext);
+  }
+#ifdef __APPLE__
+  if (production) {
+    /* Then the users: system/ is published first, so a user failure never holds it back. */
+    users_ctx uc;
+    uc.out = o_out; uc.es = &ents; uc.sysin = &inputs; uc.sc = &sc; uc.cands = cands;
+    uc.ncands = bcerts.n + ca.n; uc.bt = bt; uc.bok = bok; uc.ca = &ca;
+    switch (production_users(&uc, tsdir, uid)) {
+    case 0: break;
+    case 1: wrc = -1; break;
+    default: goto oom;
+    }
+  }
+#endif
+  if (wrc == 0) rc = 0;
   goto out;
 
 oom:
@@ -454,6 +621,7 @@ out:
   free(btext); free(casedir); free(itext);
 #ifdef __APPLE__
   free(p_bundle); free(p_distrust); free(p_blocked); free(p_out);
+  spans_free(&sc);
 #endif
   return rc;
 }

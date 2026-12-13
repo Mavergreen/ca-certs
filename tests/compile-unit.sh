@@ -23,6 +23,7 @@ for name in sha_vectors der_fields_selfsigned der_fields_intermediate der_garbag
     plist_result_real_whole_is_numeric plist_lossy_result_voids \
     plist_empty_and_missing_settings_trustroot plist_nondict_element_voids_domain plist_void_drops_other_denies plist_missing_moddate_voids plist_version_0_voids plist_version_2_voids plist_nonhex_key_ignored candidate_sha1_match_wrong_issuer_ignored \
     candidate_sha1_match_wrong_serial_ignored candidate_issuer_prefix_rejected candidate_serial_leading_zero_rejected candidate_match_gives_bytes no_candidate_deny_is_sha1 plist_rejects_garbage plist_node_cap plist_many_keys_fast \
+    duplicate_key_last_wins entries_truncate_keeps_head user_plist_filename_filter orphan_user_plist_ignored \
     remove_uid_removes_dir; do
   grep -qx "ok $name" "$T/out" || fail "missing: ok $name"
 done

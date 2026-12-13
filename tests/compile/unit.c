@@ -15,6 +15,7 @@
 #include "../../src/compile/write.h"
 #include "../../src/compile/plist_xml.h"
 #include "../../src/compile/tsplist.h"
+#include "../../src/compile/userplist.h"
 #include <unistd.h>
 #include <sys/stat.h>
 
@@ -1142,7 +1143,6 @@ static int t_plist_rejects_garbage(void) {
   CHECK(rejects("<plist><dict><key>trustList</key>text<dict/></dict></plist>"));         /* text in a dict */
   CHECK(rejects("<plist><dict><key>trustList</key></dict></plist>"));                    /* key without value */
   CHECK(rejects("<plist><dict><dict/></dict></plist>"));                                  /* value without key */
-  CHECK(rejects("<plist><dict><key>trustList</key><dict/><key>trustList</key><dict/></dict></plist>")); /* duplicate key */
   CHECK(rejects("<plist><dict><key>a&amp</key><dict/><key>trustList</key><dict/></dict></plist>"));   /* unterminated entity */
   CHECK(rejects("<plist><dict><key>a&#65;</key><dict/><key>trustList</key><dict/></dict></plist>"));  /* numeric entity */
   CHECK(rejects("<plist><dict><key>a&nbsp;</key><dict/><key>trustList</key><dict/></dict></plist>")); /* unknown entity */
@@ -1221,12 +1221,13 @@ static int t_plist_node_cap(void) {
   CHECK((b = trues_doc(PLIST_MAX_NODES, &n)) != NULL);
   s.p = b; s.n = n; err[0] = '\0';
   CHECK(plist_parse(s, &root, err, sizeof err) == -1 && root == NULL && strstr(err, "nodes"));
+  CHECK(strstr(err, "1000000") != NULL);   /* the number, not the macro's name */
   free(b);
   return 1;
 }
 
-/* The duplicate-key check is not quadratic: 200,000 distinct keys parse in well under a second
- * (CPU time), and a duplicate among them is still found. */
+/* The duplicate-key handling is not quadratic: 200,000 distinct keys parse in well under a second
+ * (CPU time), and a duplicate among them still wins over its twin (duplicate_key_last_wins). */
 static int t_plist_many_keys_fast(void) {
   const size_t nk = 200000; size_t i, k; uint8_t *b; span s; pl_node *root; char err[256];
   clock_t t0; double secs;
@@ -1245,11 +1246,115 @@ static int t_plist_many_keys_fast(void) {
   CHECK(secs < 0.5);
   /* a duplicate, far from its twin */
   k -= strlen("</dict></plist>");
-  k += (size_t)sprintf((char *)b + k, "<key>k7</key><true/></dict></plist>");
+  k += (size_t)sprintf((char *)b + k, "<key>k7</key><false/></dict></plist>");
   s.n = k;
-  CHECK(plist_parse(s, &root, err, sizeof err) == -1 && strstr(err, "duplicate"));
+  CHECK(plist_parse(s, &root, err, sizeof err) == 0);
+  CHECK(root->n == nk && plist_dict_get(root, "k7")->type == PL_FALSE);
+  plist_free(root);
   free(b);
   return 1;
+}
+
+/* A dict's duplicate keys are last-wins, as CF's XML parser has them (CFDictionarySetValue): no
+ * error, and nothing of the earlier value survives, so validation sees only the last one. */
+static int t_duplicate_key_last_wins(void) {
+  static const char d[] = "<plist><dict><key>a</key><integer>1</integer><key>b</key><true/>"
+                          "<key>a</key><integer>2</integer><key>a</key><integer>3</integer></dict></plist>";
+  char body[8192], err[256]; pl_node *root; span s; entries es;
+  s.p = (const uint8_t *)d; s.n = strlen(d);
+  CHECK(plist_parse(s, &root, err, sizeof err) == 0);
+  CHECK(root->n == 2 && plist_dict_get(root, "a")->ival == 3 && plist_dict_get(root, "b")->type == PL_TRUE);
+  plist_free(root);
+  /* an earlier trustList that Apple would refuse is replaced by a good one: nothing voids */
+  snprintf(body, sizeof body, "<plist><dict><key>trustList</key><string>x</string>"
+           "<key>trustVersion</key><integer>1</integer><key>trustList</key><dict/></dict></plist>");
+  s.p = (const uint8_t *)body; s.n = strlen(body);
+  memset(&es, 0, sizeof es);
+  CHECK(tsplist_entries(s, D_ADMIN, NULL, 0, &es, err, sizeof err) == 0 && es.n == 0);
+  /* ...and a good one replaced by a bad one voids */
+  snprintf(body, sizeof body, "<plist><dict><key>trustList</key><dict/>"
+           "<key>trustVersion</key><integer>1</integer><key>trustList</key><string>x</string></dict></plist>");
+  s.p = (const uint8_t *)body; s.n = strlen(body);
+  CHECK(tsplist_entries(s, D_ADMIN, NULL, 0, &es, err, sizeof err) == 1);
+  /* within one settings dict, the last Result decides */
+  snprintf(body, sizeof body, "<key>trustSettings</key><array><dict>%s<key>kSecTrustSettingsResult</key>"
+           "<integer>1</integer><key>kSecTrustSettingsResult</key><integer>3</integer></dict></array>", SSL_POL);
+  CHECK(ts_result(body) == R_DENY);
+  return 1;
+}
+
+/* Dropping one user's entries leaves the system and admin ones as they were. */
+static int t_entries_truncate_keeps_head(void) {
+  entries es;
+  memset(&es, 0, sizeof es);
+  CHECK(entries_add_der(&es, D_SYSTEM, F_root.p, F_root.n) && entries_add_der(&es, D_ADMIN, F_root2.p, F_root2.n));
+  CHECK(entries_add_der(&es, D_USER, F_inter.p, F_inter.n) && entry_add_dict(&es.e[2]));
+  entries_truncate(&es, 2);
+  CHECK(es.n == 2 && es.e[0].dom == D_SYSTEM && es.e[1].dom == D_ADMIN);
+  CHECK(es.e[1].der.n == F_root2.n && memcmp(es.e[1].der.p, F_root2.p, F_root2.n) == 0);
+  CHECK(entries_add_der(&es, D_USER, F_root.p, F_root.n) && es.n == 3);
+  entries_truncate(&es, 5);   /* past the end: nothing */
+  CHECK(es.n == 3);
+  entries_free(&es);
+  return 1;
+}
+
+/* --- the user domain's files --- */
+static int t_user_plist_filename_filter(void) {
+  uint8_t u[16];
+  static const char *no[] = {
+    "Admin.plist", "not-a-uuid.plist", "D0C032EA-BC7A-4A12-AECE-81DDBBF3FF3B",
+    "D0C032EABC7A4A12AECE81DDBBF3FF3B.plist", "D0C032EA-BC7A-4A12-AECE-81DDBBF3FF3G.plist",
+    "D0C032E-ABC7A-4A12-AECE-81DDBBF3FF3B.plist", "D0C032EA-BC7A-4A12-AECE-81DDBBF3FF3.plist",
+    "D0C032EA-BC7A-4A12-AECE-81DDBBF3FF3BB.plist", "{D0C032EA-BC7A-4A12-AECE-81DDBBF3FF3B}.plist",
+    "D0C032EA-BC7A-4A12-AECE-81DDBBF3FF3B.plist.bak", "D0C032EA-BC7A-4A12-AECE-81DDBBF3FF3B.plist~",
+    " D0C032EA-BC7A-4A12-AECE-81DDBBF3FF3B.plist", "D0C032EA_BC7A_4A12_AECE_81DDBBF3FF3B.plist",
+    ".plist", "", NULL };
+  int i;
+  for (i = 0; no[i]; i++) {
+    if (user_plist_name(no[i], u) != 0) { fprintf(stderr, "taken: '%s'\n", no[i]); return 0; }
+  }
+  memset(u, 0, sizeof u);
+  CHECK(user_plist_name("D0C032EA-BC7A-4A12-AECE-81DDBBF3FF3B.plist", u) == 1);
+  CHECK(u[0] == 0xd0 && u[4] == 0xbc && u[15] == 0x3b);
+  /* uuid_parse takes either case, and HFS+ opens the uppercase name Apple asks for as this one */
+  memset(u, 0, sizeof u);
+  CHECK(user_plist_name("d0c032ea-bc7a-4a12-aece-81ddbbf3ff3b.plist", u) == 1);
+  CHECK(u[0] == 0xd0 && u[4] == 0xbc && u[15] == 0x3b);
+  return 1;
+}
+
+static int stub_map(const uint8_t uuid[16], long *uid) {
+  if (uuid[0] == 0x11) { *uid = 501; return 0; }
+  if (uuid[0] == 0x33) { *uid = 0; return 0; }
+  return -1;   /* 0x22...: a GeneratedUID with no local account */
+}
+
+static int t_orphan_user_plist_ignored(void) {
+  const char *t = getenv("TMPDIR"); char dir[1024], p[1200], cmd[1300]; user_plist *l = NULL;
+  static const char *names[] = { "11111111-2222-3333-4444-555555555555.plist",
+    "22222222-2222-3333-4444-555555555555.plist", "33333333-2222-3333-4444-555555555555.plist",
+    "Admin.plist", "readme.txt", NULL };
+  int n = -1, i, ok = 1; FILE *f;
+  snprintf(dir, sizeof dir, "%s/up.XXXXXX", t && *t ? t : "/tmp");
+  CHECK(mkdtemp(dir) != NULL);
+  for (i = 0; names[i]; i++) {
+    snprintf(p, sizeof p, "%s/%s", dir, names[i]);
+    if (!(f = fopen(p, "w"))) ok = 0; else fclose(f);
+  }
+  ok = ok && user_plists_list(dir, stub_map, &l, &n) == 0 && n == 2;
+  /* sorted by uid; the orphan, Admin.plist and readme.txt are not there */
+  ok = ok && l[0].uid == 0 && strstr(l[0].path, "/33333333-") && l[1].uid == 501
+       && strcmp(l[1].path + strlen(dir), "/11111111-2222-3333-4444-555555555555.plist") == 0;
+  if (l) user_plists_free(l, n);
+  /* a missing directory: no users */
+  l = NULL; n = -1;
+  snprintf(p, sizeof p, "%s/no-such-dir", dir);
+  ok = ok && user_plists_list(p, stub_map, &l, &n) == 0 && n == 0;
+  if (l) user_plists_free(l, n);
+  snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
+  if (system(cmd)) {}
+  return ok;
 }
 
 /* --- write --- */
@@ -1336,6 +1441,10 @@ int main(int argc, char **argv) {
   RUN(plist_rejects_garbage);
   RUN(plist_node_cap);
   RUN(plist_many_keys_fast);
+  RUN(duplicate_key_last_wins);
+  RUN(entries_truncate_keeps_head);
+  RUN(user_plist_filename_filter);
+  RUN(orphan_user_plist_ignored);
   RUN(remove_uid_removes_dir);
   return failures ? 1 : 0;
 }

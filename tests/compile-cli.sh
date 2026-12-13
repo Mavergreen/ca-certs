@@ -391,3 +391,137 @@ for args in "--admin-plist $T/bad.plist --admin-certs $T/nocerts" \
   grep -q "^$want " "$O/$sub/current/inputs" || fail "plist_void_one_stderr_line: '$args' inputs lack $want"
 done
 echo "ok plist_void_one_stderr_line"
+
+# --- uid_dir_written_when_voided (portable): a malformed user plist voids the user domain, and
+# uid/N is still published, with one stderr line; exit 0 (Task 6b rule 5)
+O="$T/u1"
+rc=0; pcompile "$O" "$T/bundle.pem" "$T/noblocked" --uid 501 --user-plist "$T/bad.plist" --user-certs "$T/nocerts" || rc=$?
+[ "$rc" = 0 ] || fail "uid_dir_written_when_voided: exit $rc: $(cat "$T/err")"
+[ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "$T/bad.plist" "$T/err" \
+  || fail "uid_dir_written_when_voided: stderr: $(cat "$T/err")"
+complete "$O/uid/501/current"
+echo "ok uid_dir_written_when_voided"
+
+# --- compile_and_remove_uid_race: uid/N removed while a compile of N waits for the lock (Task 4
+# review). A stand-in remover takes .lock as remove_uid does, waits until the compile has started
+# (and, before the fix, made uid/N's directories outside the lock), then renames uid/N away and
+# deletes it, as remove_uid does, and lets go. The compile must still publish uid/N.
+O="$T/r1"
+compile "$O" "$T/bundle.pem" --uid 501 || fail "compile_and_remove_uid_race: first run: $(cat "$T/err")"
+rm -f "$T/held" "$T/started"
+perl -e '
+  use Fcntl qw(:flock);
+  my ($o, $held, $started) = @ARGV;
+  open(my $l, ">>", "$o/.lock") or die "open: $!"; flock($l, LOCK_EX) or die "flock: $!";
+  open(my $h, ">", $held) or die; close $h;
+  for (1 .. 200) { last if -e $started; select(undef, undef, undef, 0.1) }
+  select(undef, undef, undef, 1);
+  rename("$o/uid/501", "$o/uid/501.tmp") or die "rename: $!";
+  system("rm", "-rf", "$o/uid/501.tmp") == 0 or die "rm";
+' "$O" "$T/held" "$T/started" 2>"$T/remover.err" &
+rp=$!
+( watchdog "$rp" >/dev/null 2>&1 </dev/null & )
+i=0; while [ ! -e "$T/held" ]; do i=$((i + 1)); [ "$i" -le 300 ] || fail "compile_and_remove_uid_race: remover never took the lock"; sleep 0.1; done
+"$B" --entries "$T/case/entries" --bundle "$T/bundle.pem" --distrust "$T/distrust" --blocked "$T/blocked" \
+  --out "$O" --uid 501 >"$T/stdout" 2>"$T/err" &
+cp=$!
+( watchdog "$cp" >/dev/null 2>&1 </dev/null & )
+: > "$T/started"
+wait "$rp" || fail "compile_and_remove_uid_race: remover failed: $(cat "$T/remover.err")"
+rc=0; wait "$cp" || rc=$?
+[ "$rc" = 0 ] || fail "compile_and_remove_uid_race: compile exit $rc: $(cat "$T/err")"
+complete "$O/uid/501/current"
+[ "$(target "$O/uid/501/current")" = build-1 ] || fail "compile_and_remove_uid_race: current -> $(target "$O/uid/501/current")"
+echo "ok compile_and_remove_uid_race"
+
+# --- production mode's user domain (Darwin): the Trust Settings directory is a test hook,
+# CA_CERTS_TRUST_SETTINGS_DIR, beside CA_CERTS_TREE; this user's own GeneratedUID names the plist
+# platform: macOS-only -- reads this Mac's trust settings (system, admin) and this user's keychains
+if [ "$darwin" = yes ]; then
+  me="$(id -u)"
+  guid="$(dscl . -read "/Users/$(id -un)" GeneratedUID | sed 's/^GeneratedUID: *//')"
+  case "$guid" in ????????-????-????-????-????????????) ;; *) fail "production: no GeneratedUID for $(id -un): $guid" ;; esac
+  # outcome (b) of the Task 0 spike: from macOS 11 (Darwin 20) on, no per-user outputs
+  if [ "$(uname -r | cut -d. -f1)" -ge 20 ]; then users=no; else users=yes; fi
+  TS="$T/ts"; PT="$T/ptree"
+  mkdir -p "$TS" "$PT/share/ca-certs/distrust" "$PT/share/ca-certs/blocked"
+  cp "$T/bundle.pem" "$PT/share/ca-certs/ca-certificates.crt"
+  cp "$T/distrust/inter.pem" "$PT/share/ca-certs/distrust/"
+  # prod OUT [ARGS...] -- a production run against the stand-in tree and Trust Settings directory
+  prod() {
+    out="$1"; shift
+    ( CA_CERTS_TREE="$PT" CA_CERTS_TRUST_SETTINGS_DIR="$TS"; export CA_CERTS_TREE CA_CERTS_TRUST_SETTINGS_DIR
+      bounded "$T/stdout" "$T/err" --out "$out" "$@" )
+  }
+  uids() { for u in "$1"/uid/*; do [ -e "$u" ] && printf '%s ' "${u##*/}"; done | sed 's/ $//'; }
+  UP="$TS/$guid.plist"
+
+  # --- production_uid_dir_written_when_voided: a user file CF can't read voids the user domain,
+  # as Apple's initFromData does; uid/N is still published, with one stderr line naming the file
+  O="$T/w1"
+  printf 'not a property list\n' > "$UP"
+  rc=0; prod "$O" --uid "$me" || rc=$?
+  if [ "$users" = yes ]; then
+    [ "$rc" = 0 ] || fail "production_uid_dir_written_when_voided: exit $rc: $(cat "$T/err")"
+    [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "$UP" "$T/err" \
+      || fail "production_uid_dir_written_when_voided: stderr: $(cat "$T/err")"
+    complete "$O/uid/$me/current"
+    [ ! -e "$O/system" ] || fail "production_uid_dir_written_when_voided: --uid wrote system/"
+    # ...and a well-formed plist Apple would refuse voids it too, naming the check
+    cp "$T/void.plist" "$UP"
+    rc=0; prod "$O" --uid "$me" || rc=$?
+    [ "$rc" = 0 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -q 'trustSettings is not an array' "$T/err" \
+      || fail "production_uid_dir_written_when_voided: void.plist: exit $rc: $(cat "$T/err")"
+  else
+    [ "$rc" = 0 ] && [ ! -s "$T/err" ] && [ ! -e "$O/uid/$me" ] \
+      || fail "production_uid_dir_written_when_voided: macOS 11+: exit $rc, $(uids "$O"): $(cat "$T/err")"
+  fi
+  echo "ok production_uid_dir_written_when_voided"
+
+  # --- production_user_outputs: system/ and then every user with a plist; an orphan plist (no
+  # local account) is ignored; a uid/ without a plist is removed; XML and binary plists alike
+  O="$T/w2"
+  tsplist "$UP" "$(tsentry "$FX/root2.der" "$DENY")"
+  : > "$TS/12345678-9ABC-4DEF-8123-456789ABCDEF.plist"
+  : > "$TS/Admin.plist.not-a-user"
+  compile "$O" "$T/bundle.pem" --uid 99999 || fail "production_user_outputs: seeding uid/99999: $(cat "$T/err")"
+  for form in xml binary; do
+    [ "$form" = xml ] || plutil -convert binary1 "$UP" || fail "production_user_outputs: plutil"
+    rc=0; prod "$O" || rc=$?
+    [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "production_user_outputs: $form: exit $rc: $(cat "$T/err")"
+    complete "$O/system/current"
+    if grep -q "$(fp sha256 "$FX/root2.der")" "$O/system/current/deny"; then
+      fail "production_user_outputs: the user's Deny reached system/"
+    fi
+    if [ "$users" = yes ]; then
+      [ "$(uids "$O")" = "$me" ] || fail "production_user_outputs: $form: uid/ holds $(uids "$O")"
+      complete "$O/uid/$me/current"
+      for h in "sha1 $(fp sha1 "$FX/root2.der")" "sha256 $(fp sha256 "$FX/root2.der")"; do
+        grep -qx "$h" "$O/uid/$me/current/deny" || fail "production_user_outputs: $form: uid deny lacks $h"
+      done
+      [ ! -s "$O/uid/$me/current/bundle-anchors.pem" ] || fail "production_user_outputs: $form: root2 still a bundle anchor"
+      I="$O/uid/$me/current/inputs"
+      grep -q "^$UP $(wc -c < "$UP" | tr -d ' ') " "$I" || fail "production_user_outputs: $form: inputs lack the plist: $(cat "$I")"
+      LC_ALL=C sort -u "$I" | cmp -s - "$I" || fail "production_user_outputs: $form: inputs not sorted and unique"
+      for kc in "$HOME"/Library/Keychains/*.keychain; do
+        [ -f "$kc" ] || continue
+        grep -q "^$kc " "$I" || fail "production_user_outputs: $form: inputs lack $kc"
+      done
+    else
+      [ -z "$(uids "$O")" ] || fail "production_user_outputs: macOS 11+: uid/ holds $(uids "$O")"
+    fi
+  done
+  # the plist goes: so does uid/N
+  rm "$UP"
+  rc=0; prod "$O" || rc=$?
+  [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "production_user_outputs: after removal: exit $rc: $(cat "$T/err")"
+  [ -z "$(uids "$O")" ] || fail "production_user_outputs: after removal: uid/ holds $(uids "$O")"
+  # --uid of a user without a plist removes just that user
+  compile "$O" "$T/bundle.pem" --uid "$me" || fail "production_user_outputs: reseeding"
+  compile "$O" "$T/bundle.pem" --uid 99999 || fail "production_user_outputs: reseeding"
+  rc=0; prod "$O" --uid "$me" || rc=$?
+  [ "$rc" = 0 ] && [ ! -s "$T/err" ] && [ "$(uids "$O")" = 99999 ] \
+    || fail "production_user_outputs: --uid without a plist: exit $rc, $(uids "$O"): $(cat "$T/err")"
+  rm -f "$TS"/*
+  echo "ok production_user_outputs"
+fi

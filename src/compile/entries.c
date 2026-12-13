@@ -136,6 +136,13 @@ static int parse_entry(char *rest, const char *casedir, entry *e, const char **w
   return 0;
 }
 
+void entries_truncate(entries *e, int n) {
+  int i;
+  if (n < 0) n = 0;
+  for (i = n; i < e->n; i++) { free((void *)e->e[i].der.p); free(e->e[i].dicts); }
+  if (n < e->n) e->n = n;
+}
+
 void entries_free(entries *e) {
   int i;
   for (i = 0; i < e->n; i++) { free((void *)e->e[i].der.p); free(e->e[i].dicts); }

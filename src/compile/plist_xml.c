@@ -336,27 +336,43 @@ static int grow(px *x, pl_node *nd, size_t *cap) {
 
 static pl_node *value(px *x, int depth);
 
-/* Orders key indexes by length, then bytes. */
+/* Orders key indexes by length, then bytes, then index (so equal keys sort in document order). */
 static char **sort_keys;
 static size_t *sort_lens;
 static int cmp_key(const void *a, const void *b) {
-  size_t i = *(const size_t *)a, j = *(const size_t *)b;
+  size_t i = *(const size_t *)a, j = *(const size_t *)b; int c;
   if (sort_lens[i] != sort_lens[j]) return sort_lens[i] < sort_lens[j] ? -1 : 1;
-  return memcmp(sort_keys[i], sort_keys[j], sort_lens[i]);
+  if ((c = memcmp(sort_keys[i], sort_keys[j], sort_lens[i])) != 0) return c;
+  return i < j ? -1 : i > j;
 }
 
-/* No two of a closed dict's keys are equal: sorted (an index, so the keys keep their order) and
- * scanned, O(n log n). The parser is single-threaded, as is this program. */
-static int unique_keys(px *x, const pl_node *nd) {
-  size_t *ix, i; int dup = 0;
+/* A closed dict's duplicate keys are last-wins, as CF's XML parser has them (it sets each pair
+ * with CFDictionarySetValue): of equal keys, only the last pair is kept, and the others (key and
+ * value) are freed, so nothing downstream sees them. Sorted (an index, so the keys keep their
+ * order) and scanned, O(n log n). The parser is single-threaded, as is this program. */
+static int last_wins(px *x, pl_node *nd) {
+  size_t *ix, i, k; unsigned char *drop; int any = 0;
   if (nd->n < 2) return 0;
   if (!(ix = malloc(nd->n * sizeof *ix))) return oom(x);
+  if (!(drop = calloc(nd->n, 1))) { free(ix); return oom(x); }
   for (i = 0; i < nd->n; i++) ix[i] = i;
   sort_keys = nd->keys; sort_lens = nd->keylens;
   qsort(ix, nd->n, sizeof *ix, cmp_key);
-  for (i = 1; i < nd->n && !dup; i++) dup = cmp_key(&ix[i - 1], &ix[i]) == 0;
+  for (i = 1; i < nd->n; i++) {
+    size_t a = ix[i - 1], b = ix[i];
+    if (nd->keylens[a] == nd->keylens[b] && memcmp(nd->keys[a], nd->keys[b], nd->keylens[a]) == 0)
+      drop[a] = 1, any = 1;   /* a < b: a is the earlier of the two */
+  }
   free(ix);
-  return dup ? bad(x, "a duplicate key") : 0;
+  if (any) {
+    for (i = 0, k = 0; i < nd->n; i++) {
+      if (drop[i]) { plist_free(nd->kids[i]); free(nd->keys[i]); continue; }
+      nd->kids[k] = nd->kids[i]; nd->keys[k] = nd->keys[i]; nd->keylens[k] = nd->keylens[i]; k++;
+    }
+    nd->n = k;
+  }
+  free(drop);
+  return 0;
 }
 
 /* After <dict> or <array>: the members, through the closing tag. */
@@ -367,7 +383,7 @@ static int members(px *x, pl_node *nd, int depth) {
     if (skip_misc(x)) return -1;
     if (at(x, "</")) {
       if (expect_close(x, nd->type == PL_DICT ? "dict" : "array")) return -1;
-      return nd->type == PL_DICT ? unique_keys(x, nd) : 0;
+      return nd->type == PL_DICT ? last_wins(x, nd) : 0;
     }
     if (x->i >= x->n) return bad(x, "unterminated container");
     if (x->p[x->i] != '<') return bad(x, "text inside a container");
@@ -398,7 +414,11 @@ static pl_node *value(px *x, int depth) {
   if (x->i >= x->n || x->p[x->i] != '<') { bad(x, "expected a value"); return NULL; }
   if (read_tag(x, name, &closing, &empty, 0)) return NULL;
   if (closing) { bad(x, "expected a value, not a closing tag"); return NULL; }
-  if (++x->nodes > PLIST_MAX_NODES) { bad(x, "more than PLIST_MAX_NODES nodes"); return NULL; }
+  if (++x->nodes > PLIST_MAX_NODES) {
+    char m[64];
+    snprintf(m, sizeof m, "more than %lu nodes", (unsigned long)PLIST_MAX_NODES);
+    bad(x, m); return NULL;
+  }
   if (!(nd = calloc(1, sizeof *nd))) { oom(x); return NULL; }
   if (!strcmp(name, "dict") || !strcmp(name, "array")) {
     nd->type = name[0] == 'd' ? PL_DICT : PL_ARRAY;

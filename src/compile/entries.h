@@ -34,6 +34,8 @@ typedef struct { entry *e; int n; int domain_fails[3]; } entries;
  * message (naming the 1-based line) in err. Free with entries_free, also after failure. */
 int entries_parse_file(const char *path, const char *casedir, entries *out, char *err, size_t errlen);
 void entries_free(entries *e);
+/* Frees every entry from index n on, leaving the first n (and the array) as they were. */
+void entries_truncate(entries *e, int n);
 
 /* Building entries in memory (the Security.framework reader). entries_add_der appends an entry
  * of domain d holding a copy of the n bytes at der (owned by the entries), with der_parseable

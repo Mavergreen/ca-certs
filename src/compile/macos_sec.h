@@ -24,4 +24,9 @@ int sec_admin_export(uint8_t **xml, size_t *n, char *err, size_t errlen);
  * skipped (only CA_CERTS_COMPILE_DEBUG=1 says so): a missing candidate can only turn a Deny into
  * sha1-only, which fails closed. 0, or -1 when cb failed. */
 int sec_admin_candidates(int (*cb)(span der, void *ctx), void *ctx);
+
+/* Every certificate in the keychain file at path, opened with SecKeychainOpen and searched alone
+ * with SecItemCopyMatching, to cb as above. A keychain that can't be opened or searched gives
+ * none (only CA_CERTS_COMPILE_DEBUG=1 says so). 0, or -1 when cb failed. */
+int sec_keychain_certs(const char *path, int (*cb)(span der, void *ctx), void *ctx);
 #endif

@@ -156,15 +156,23 @@ static int take_lock(const char *outroot) {
   return fd;
 }
 
-/* mkdir -p OUTROOT/SUB, 0755; OUTROOT is chmodded only when created here */
-static int make_dirs(const char *outroot, const char *sub) {
-  char p[PATHLEN]; size_t base, i; struct stat st;
+/* mkdir OUTROOT, 0755, chmodded only when created here (the lock lives in it) */
+static int make_root(const char *outroot) {
+  struct stat st;
   if (stat(outroot, &st) != 0) {
     if (errno != ENOENT) { complain("cannot stat", outroot); return -1; }
-    if (mkdir755(outroot, 1)) return -1;
-  } else if (!S_ISDIR(st.st_mode)) {
+    return mkdir755(outroot, 1);
+  }
+  if (!S_ISDIR(st.st_mode)) {
     fprintf(stderr, "ca-certs-compile: %s is not a directory\n", outroot); return -1;
   }
+  return 0;
+}
+
+/* mkdir -p OUTROOT/SUB, 0755, under the lock: remove_uid, also under it, can then never rename
+ * a uid/<n> away between its creation here and the build written into it */
+static int make_dirs(const char *outroot, const char *sub) {
+  char p[PATHLEN]; size_t base, i;
   if (pj(p, "%s/%s", outroot, sub)) return -1;
   base = strlen(outroot) + 1;
   for (i = base; ; i++) {
@@ -208,9 +216,9 @@ int write_build(const char *outroot, const char *sub, const resolved *r, const c
   char dir[PATHLEN], p[PATHLEN], tmp[PATHLEN], fin[PATHLEN], cur[PATHLEN], name[64], prev[256];
   DIR *d; struct dirent *de; long n, max = 0; int lock, rc = -1, stopped = 0; ssize_t pl;
 
-  if (make_dirs(outroot, sub)) return -1;
+  if (make_root(outroot)) return -1;
   if ((lock = take_lock(outroot)) < 0) return -1;
-  if (pj(dir, "%s/%s", outroot, sub)) goto out;
+  if (make_dirs(outroot, sub) || pj(dir, "%s/%s", outroot, sub)) goto out;
 
   /* What a crash left (*.tmp) goes; the largest build number is found. */
   if (!(d = opendir(dir))) { complain("cannot open", dir); goto out; }
