@@ -155,6 +155,12 @@ with open(f"{d}/admin-default-root-deny-r1-trustroot.xml", "wb") as f:
         sha1(r1): {"issuerName": r1_iss, "serialNumber": r1_ser, "modDate": WHEN,
                    "trustSettings": [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 1}]}},
         "trustVersion": 1}, f, fmt=plistlib.FMT_XML)
+with open(f"{d}/admin-default-root-deny-r1-skipped.xml", "wb") as f:
+    plistlib.dump({"trustList": {"kSecTrustRecordDefaultRootCert": DEFAULT_DENY,
+        sha1(r1): {"issuerName": r1_iss, "serialNumber": r1_ser, "modDate": WHEN,
+                   "trustSettings": [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsPolicyString": "elsewhere.test",
+                                      "kSecTrustSettingsResult": 3}]}},
+        "trustVersion": 1}, f, fmt=plistlib.FMT_XML)
 write("admin-r1-no-settings.xml", sha1(r1), r1_iss, r1_ser, None)
 i1 = cert("i1"); i1_iss, i1_ser = issuer_serial(i1)
 write("admin-i1-deny.xml", sha1(i1), i1_iss, i1_ser,

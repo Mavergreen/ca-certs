@@ -56,7 +56,7 @@ for x in "$C"/user-*.xml "$C"/admin-*.xml; do
   esac
   [ -n "$keys" ] || [ "$(basename "$x")" = user-empty.xml ] || fail "$x has an empty trustList"
 done
-[ "$found" -eq 21 ] || fail "expected 21 user-*.xml and admin-*.xml plists, found $found"
+[ "$found" -eq 22 ] || fail "expected 22 user-*.xml and admin-*.xml plists, found $found"
 
 scenario "tc_get prints each value of a key, in order"
 mkdir -p "$T/g"; printf 'desc=d\n# expect-deny=commented\nexpect-deny=a b\nexpect-deny=c\n' > "$T/g/case"
