@@ -93,6 +93,10 @@ trust-case.test.
   reason=untrusted|denied|store-broken        with expect=refuse, and only then
   expect-stderr=empty|contains:<path>         contains: exactly one line, naming <path>;
                                               $STORE stands for the outputs/ directory
+  unreadable=outputs                          optional: the harness makes outputs/ unreadable
+                                              (chmod 000 on a copy) while the consumer runs, as
+                                              an App Sandbox does; a root harness, which the
+                                              mode does not stop, reports the case not run
 
 The rule each consumer implements:
   - Read outputs/format first; its first line must be exactly `mavergreen-trust 1`.

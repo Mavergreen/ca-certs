@@ -1,0 +1,5 @@
+desc=Outputs a sandboxed process cannot read (the harness makes the store unreadable while it runs): the process starts, nothing is trusted, and verification fails. Never a fallback bundle, never a skipped deny (shipyard ruling, QUEUE 286 sandbox addendum, 2026-12-13). The same store, readable, is case 001.
+unreadable=outputs
+expect=refuse
+reason=store-broken
+expect-stderr=contains:$STORE/format

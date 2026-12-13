@@ -42,7 +42,7 @@ tc_check_case() {
       _known="desc entry domain-fails bundle distrust blocked uid user-plist user-cert admin-plist admin-cert expect-output expect-keychain-anchors expect-bundle-anchors expect-deny expect-stderr"
       _need="bundle expect-output expect-keychain-anchors expect-bundle-anchors expect-deny expect-stderr" ;;
     consumer)
-      _known="desc expect reason expect-stderr"
+      _known="desc expect reason expect-stderr unreadable"
       _need="expect expect-stderr" ;;
     *) _bad "not in a compiler/ or consumer/ table"; return 1 ;;
   esac
@@ -90,6 +90,7 @@ EOF
     consumer)
       [ -d "$_d/outputs" ] || { _bad "no outputs/"; return 1; }
       [ -f "$_d/chain.pem" ] || { _bad "no chain.pem"; return 1; }
+      case "$(tc_get "$_f" unreadable)" in ""|outputs) ;; *) _bad "unreadable= other than outputs"; return 1 ;; esac
       case "$(tc_get "$_f" expect)" in
         accept) [ -z "$(tc_get "$_f" reason)" ] || { _bad "expect=accept with a reason="; return 1; } ;;
         refuse)
@@ -102,7 +103,7 @@ EOF
       esac ;;
   esac
   case "$(tc_get "$_f" expect-stderr)" in empty|contains:?*) ;; *) _bad "bad expect-stderr"; return 1 ;; esac
-  for _k in desc expect expect-stderr expect-output expect-keychain-anchors expect-bundle-anchors bundle uid user-plist admin-plist; do
+  for _k in desc expect expect-stderr expect-output expect-keychain-anchors expect-bundle-anchors bundle uid user-plist admin-plist unreadable; do
     [ "$(tc_get "$_f" "$_k" | wc -l)" -le 1 ] || { _bad "$_k= given twice"; return 1; }
   done
   return 0
