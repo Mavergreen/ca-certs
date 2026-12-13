@@ -765,7 +765,7 @@ if [ "$darwin" = yes ]; then
   rm -f "$TS"/*
   echo "ok production_alias_uuid_ignored"
 
-  scenario "production_unreadable_plist_skipped: not as root, a user file it may not read (EACCES) is skipped silently: nothing written, and an existing uid/N kept. (As root every read failure voids instead; unit unreadable_user_plist_decision covers that branch.)"
+  scenario "production_unreadable_plist_skipped: not as root, a user file it may not read (EACCES) is skipped silently: nothing written, and an existing uid/N kept. (As root EACCES fails the run instead; unit unreadable_user_plist_decision covers that branch.)"
   if [ "$(id -u)" != 0 ] && [ "$users" = yes ]; then
     O="$T/w4"
     compile "$O" "$T/bundle.pem" --uid "$me" || fail "production_unreadable_plist_skipped: seeding"
@@ -777,6 +777,21 @@ if [ "$darwin" = yes ]; then
     [ "$(target "$O/uid/$me/current")" = build-1 ] || fail "production_unreadable_plist_skipped: uid/$me was rewritten or removed"
     rm -f "$TS"/*
     echo "ok production_unreadable_plist_skipped"
+  fi
+
+  scenario "production_unreadable_plist_fails_run: a user file that can't be read for any reason but ENOENT (here EISDIR), or EACCES not as root, fails the run (final review C2): exit 1, one stderr line naming it, uid/N kept as it was"
+  if [ "$users" = yes ]; then
+    O="$T/w4b"
+    compile "$O" "$T/bundle.pem" --uid "$me" || fail "production_unreadable_plist_fails_run: seeding"
+    mkdir "$UP"
+    rc=0; prod "$O" || rc=$?
+    rmdir "$UP"
+    [ "$rc" = 1 ] || fail "production_unreadable_plist_fails_run: exit $rc: $(cat "$T/err")"
+    [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "$UP" "$T/err" \
+      || fail "production_unreadable_plist_fails_run: stderr: $(cat "$T/err")"
+    [ "$(target "$O/uid/$me/current")" = build-1 ] || fail "production_unreadable_plist_fails_run: uid/$me was rewritten or removed"
+    rm -rf "$TS"/*
+    echo "ok production_unreadable_plist_fails_run"
   fi
 
   scenario "production_publishes_contract: production with its own output (no --out) replaces the tree's contract bundle with system/current's bundle-anchors.pem; with --out, or with --uid, it leaves it alone"

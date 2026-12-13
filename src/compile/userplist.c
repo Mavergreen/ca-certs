@@ -51,8 +51,10 @@ void user_plists_free(user_plist *l, int n) {
   free(l);
 }
 
-int user_unreadable_voids(int is_root, int err) {
-  return is_root || err != EACCES;
+int user_unreadable_fails(int is_root, int err) {
+  if (err == ENOENT) return 0;
+  if (err == EACCES && !is_root) return 0;
+  return 1;
 }
 
 int user_plists_list(const char *dir, const uuid_mapper *map, user_plist **out, int *n) {

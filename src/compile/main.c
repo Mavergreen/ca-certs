@@ -414,10 +414,10 @@ typedef struct {
 } users_ctx;
 
 /* One user's output, uid/<uid>, from the file at path (Task 6b rule 5: written whenever the file
- * exists and maps to a uid, voided or not). A file that can't be opened or read voids the domain
- * as root, and is skipped not as root when the failure is EACCES (user_unreadable_voids). es gets
- * the user's entries, and loses them again. 0 (published or skipped), 1 when the write failed, -1
- * when memory ran out. */
+ * exists and maps to a uid, voided or not). A file that can't be opened or read is skipped or
+ * fails the run (user_unreadable_fails). es gets the user's entries, and loses them again. 0
+ * (published or skipped), 1 when the write failed, 2 when the file's read failed the run (one
+ * stderr line; nothing written), -1 when memory ran out. */
 static int one_user(const users_ctx *c, long uid, const char *path) {
   strs uin = { NULL, 0, 0 }; spans kc = { NULL, 0, 0 }; span *all = NULL, x; uint8_t *xml = NULL;
   size_t xn; struct stat st; char err[512], sub[64], *text = NULL; resolved r;
@@ -425,13 +425,16 @@ static int one_user(const users_ctx *c, long uid, const char *path) {
   memset(&r, 0, sizeof r);
   got = user_plist_xml(path, &xml, &xn, &st, &errnum, err, sizeof err);
   if (got == -2) goto out;
-  if (got == 0 && !user_unreadable_voids(geteuid() == 0, errnum)) {
+  if (got == 0) {
+    if (user_unreadable_fails(geteuid() == 0, errnum)) {
+      fprintf(stderr, "ca-certs-compile: %s: %s; failing, uid/%ld kept as it was\n", path, err, uid);
+      rc = 2; goto out;
+    }
     if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: %s: %s; uid %ld skipped\n", path, err, uid);
     rc = 0; goto out;
   }
-  /* an unreadable file's status, if it still has one */
-  if ((got != 0 || stat(path, &st) == 0) && add_input(&uin, path, &st)) goto out;
-  if (got <= 0) {
+  if (add_input(&uin, path, &st)) goto out;
+  if (got < 0) {
     fprintf(stderr, "ca-certs-compile: %s: domain void: %s\n", path, err);
   } else {
     /* candidates: the user's keychains first, then the admin domain's */
@@ -486,7 +489,7 @@ static int output_uids(const char *out, long **v, int *n) {
  * (user_outputs_prune, which decides each removal under the lock). A failed lookup or listing
  * writes and removes nothing. 0, 1 when a write or a removal failed, -1 when memory ran out. */
 static int production_users(const users_ctx *c, const char *tsdir, long only) {
-  user_plist *l = NULL; long *have = NULL; int n = 0, nh = 0, i, rc = 0, one;
+  user_plist *l = NULL; long *have = NULL; int n = 0, nh = 0, i, rc = 0, one, failed = 0;
   if (!user_outputs_supported()) {
     if (output_uids(c->out, &have, &nh)) return -1;
     /* Outcome (b) of the Task 0 spike (the spec's "Spike first: user trust on current macOS", run
@@ -505,13 +508,16 @@ static int production_users(const users_ctx *c, const char *tsdir, long only) {
     if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: %s: %s; no per-user outputs\n", tsdir, strerror(e));
     return 0;
   }
-  for (i = 0; i < n && rc >= 0; i++) {
+  for (i = 0; i < n && rc >= 0 && !failed; i++) {
     if (only >= 0 && l[i].uid != only) continue;
     if ((one = one_user(c, l[i].uid, l[i].path)) < 0) rc = -1;
+    else if (one == 2) failed = 1;
     else if (one) rc = 1;
   }
   user_plists_free(l, n);
   if (rc < 0) return rc;
+  /* a failed read stops the run: no more users, nothing removed */
+  if (failed) return 1;
   /* every uid/<n> without a file goes, each decided again under the lock */
   switch (user_outputs_prune(c->out, tsdir, &user_mapper, only)) {
   case 0: break;

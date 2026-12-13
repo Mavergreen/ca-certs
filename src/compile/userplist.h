@@ -31,12 +31,12 @@ typedef struct { long uid; char *path; } user_plist;
 int user_plists_list(const char *dir, const uuid_mapper *map, user_plist **out, int *n);
 void user_plists_free(user_plist *l, int n);
 
-/* A user file that can't be opened or read, with errno err: 1 when that voids the user's domain
- * (one stderr line, and uid/<uid> is still written with the user contributing nothing), 0 when
- * the user is skipped silently (nothing written, nothing removed). As root (is_root) every
- * failure voids; otherwise EACCES skips, since another user's file is not ours to read, and any
- * other failure voids. */
-int user_unreadable_voids(int is_root, int err);
+/* A user file that can't be opened or read, with errno err (the final review's C2): 0 when the
+ * user is skipped silently (nothing written, nothing removed): ENOENT, the user has no file (it
+ * went since the listing), or EACCES not as root, another user's file is not ours to read. 1 for
+ * any other failure, EACCES as root included: the run fails (one stderr line, exit 1, nothing
+ * more published, the user's previous build kept), failing closed. */
+int user_unreadable_fails(int is_root, int err);
 
 /* Removes OUTROOT/uid/<n> for every n (only n == only, unless only is -1) with no file in dir.
  * Each removal is decided again under the writer's lock (remove_uid_if) by a fresh listing, so a

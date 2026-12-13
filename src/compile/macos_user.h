@@ -25,7 +25,7 @@ int user_outputs_supported(void);
 /* A user's trust-settings file at path, which may be XML or binary, as XML: read, then
  * CFPropertyListCreateWithData and CFPropertyListCreateData(kCFPropertyListXMLFormat_v1_0).
  *   1: the XML in a fresh *xml (*n long; free it), *st the file's status;
- *   0: the file can't be opened or read: *errnum is the errno (for user_unreadable_voids), err
+ *   0: the file can't be opened or read: *errnum is the errno (for user_unreadable_fails), err
  *      says why, *xml NULL, *st unset;
  *  -1: CF can't read it, so the domain is void, as Apple's initFromData has it: err says why,
  *      *st set, *xml NULL;

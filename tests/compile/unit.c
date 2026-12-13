@@ -1795,13 +1795,17 @@ static int t_prune_keeps_on_error_and_late_plist(void) {
  * still written); not as root, EACCES is skipped silently (it is not this user's to read), and
  * any other failure voids. */
 static int t_unreadable_user_plist_decision(void) {
-  CHECK(user_unreadable_voids(1, EACCES) == 1);
-  CHECK(user_unreadable_voids(1, EIO) == 1);
-  CHECK(user_unreadable_voids(1, ENOENT) == 1);
-  CHECK(user_unreadable_voids(1, EISDIR) == 1);
-  CHECK(user_unreadable_voids(0, EACCES) == 0);
-  CHECK(user_unreadable_voids(0, EIO) == 1);
-  CHECK(user_unreadable_voids(0, ENOENT) == 1);
+  /* final review C2: ENOENT is no plist; EACCES not as root is another user's file; anything
+   * else fails the run (fail closed) */
+  CHECK(user_unreadable_fails(1, EACCES) == 1);
+  CHECK(user_unreadable_fails(1, EIO) == 1);
+  CHECK(user_unreadable_fails(1, EMFILE) == 1);
+  CHECK(user_unreadable_fails(1, EINTR) == 1);
+  CHECK(user_unreadable_fails(1, ENOENT) == 0);
+  CHECK(user_unreadable_fails(1, EISDIR) == 1);
+  CHECK(user_unreadable_fails(0, EACCES) == 0);
+  CHECK(user_unreadable_fails(0, EIO) == 1);
+  CHECK(user_unreadable_fails(0, ENOENT) == 0);
   return 1;
 }
 
