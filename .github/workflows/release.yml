@@ -350,7 +350,7 @@ jobs:
           for test in tests/*.sh; do
             grep -q '^# platform: macOS-only' "$test" || continue
             # spec: tests/acceptance-onbox.sh -- installed-system tests run below and in the Mavericks VM.
-            case "$test" in tests/acceptance-onbox.sh|tests/aquatransport-withdrawn-onbox.sh) continue ;; esac
+            case "$test" in tests/acceptance-onbox.sh|tests/aquatransport-withdrawn-onbox.sh|tests/compile-onbox.sh) continue ;; esac
             sh "$test"
           done
 

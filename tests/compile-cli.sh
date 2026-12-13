@@ -8,11 +8,14 @@ T="$(mktemp -d "${TMPDIR:-/tmp}/cacli.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 S="$R/src/compile"
 FX="$R/tests/fixtures/compile"
+# platform: on Darwin main.c links the Security.framework reader (production mode); elsewhere it is left out
+case "$(uname -s)" in Darwin) darwin=yes ;; *) darwin=no ;; esac
 set --
 for f in "$S"/*.c; do
-  case "$(basename "$f")" in macos_*.c) continue ;; esac
+  case "$(basename "$f")" in macos_*.c) [ "$darwin" = yes ] || continue ;; esac
   set -- "$@" "$f"
 done
+[ "$darwin" = no ] || set -- "$@" -framework Security -framework CoreFoundation
 ${CC:-cc} -std=c99 -Wall -Werror -o "$T/ca-certs-compile" "$@" || fail "ca-certs-compile did not build"
 B="$T/ca-certs-compile"
 
@@ -181,12 +184,18 @@ O="$T/o10"
 for args in "--bundle $T/bundle.pem --distrust $T/distrust --blocked $T/blocked --out $O --entries" \
             "--entries $T/case/entries --bundle $T/bundle.pem --distrust $T/distrust --blocked $T/blocked" \
             "--entries $T/case/entries --bundle $T/bundle.pem --distrust $T/distrust --blocked $T/blocked --out $O --uid x" \
-            "--entries $T/case/entries --bundle $T/bundle.pem --distrust $T/distrust --blocked $T/blocked --out $O --frobnicate"; do
+            "--entries $T/case/entries --bundle $T/bundle.pem --distrust $T/distrust --blocked $T/blocked --out $O --frobnicate" \
+            "--bundle $T/bundle.pem --out $O"; do
   # shellcheck disable=SC2086
   rc=0; bounded "$T/stdout" "$T/err" $args || rc=$?
   [ "$rc" = 2 ] || fail "usage_exits_2: '$args' exit $rc"
   [ -s "$T/err" ] || fail "usage_exits_2: '$args' gave no message"
 done
+# platform: off macOS, production mode (no --entries) is a usage error; on macOS it would read this Mac's trust
+if [ "$darwin" = no ]; then
+  rc=0; bounded "$T/stdout" "$T/err" --out "$O" || rc=$?
+  [ "$rc" = 2 ] || fail "usage_exits_2: production mode off macOS exit $rc"
+fi
 [ ! -e "$O" ] || fail "usage_exits_2: wrote output"
 echo "ok usage_exits_2"
 
