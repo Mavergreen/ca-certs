@@ -34,10 +34,10 @@ int user_plist_xml(const char *path, uint8_t **xml, size_t *n, struct stat *st, 
                    char *err, size_t errlen);
 
 /* The user's keychain files, each ~/Library/Keychains/<name>.keychain (the home from getpwuid), in name
- * order: each regular file to seen (its path and status; nonzero stops), then its certificates,
- * through sec_keychain_certs, to cb (which copies what it keeps; nonzero stops). A home, a
- * directory or a keychain that can't be read is skipped (only CA_CERTS_COMPILE_DEBUG=1 says so).
- * 0, or -1 when cb or seen failed. */
-int user_keychain_candidates(long uid, int (*cb)(span der, void *ctx), void *ctx,
-                             int (*seen)(const char *path, const struct stat *st, void *sctx), void *sctx);
+ * order: each that lstat shows to be a regular file owned by uid (user_keychain_ok), its
+ * certificates, through sec_keychain_certs, to cb (which copies what it keeps; nonzero stops). A
+ * home, a directory or a keychain that can't be read, or fails that check, is skipped (only
+ * CA_CERTS_COMPILE_DEBUG=1 says so). They are not inputs: the daemon doesn't watch them (the final
+ * review's I4). 0, or -1 when cb failed. */
+int user_keychain_candidates(long uid, int (*cb)(span der, void *ctx), void *ctx);
 #endif

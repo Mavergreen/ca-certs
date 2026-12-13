@@ -38,6 +38,11 @@ void user_plists_free(user_plist *l, int n);
  * more published, the user's previous build kept), failing closed. */
 int user_unreadable_fails(int is_root, int err);
 
+/* A user's keychain file, by its lstat status lst, is read (as root) only when it is a regular
+ * file (not a symlink, FIFO, device or directory) that uid owns (the final review's I3): 1, else 0. */
+struct stat;
+int user_keychain_ok(const struct stat *lst, long uid);
+
 /* Removes OUTROOT/uid/<n> for every n (only n == only, unless only is -1) with no file in dir.
  * Each removal is decided again under the writer's lock (remove_uid_if) by a fresh listing, so a
  * file that has appeared since, and a uid/<n> just written for it, are kept. When the listing

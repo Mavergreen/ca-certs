@@ -17,8 +17,11 @@
 #include "../../src/compile/plist_xml.h"
 #include "../../src/compile/tsplist.h"
 #include "../../src/compile/userplist.h"
+#include <fcntl.h>
+#include <signal.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 static const char *fixdir;
 static int failures;
@@ -1831,6 +1834,47 @@ static int t_remove_uid_removes_dir(void) {
   return ok;
 }
 
+/* I3: a user's keychain is read (as root) only when lstat shows a regular file that user owns:
+ * not a symlink, a FIFO or a directory, and not another user's file. */
+static int t_keychain_file_owned_regular(void) {
+  char d[] = "/tmp/cakc.XXXXXX", f[256], l[256], sub[256]; struct stat st; FILE *fp; int ok = 0;
+  if (!mkdtemp(d)) return 0;
+  snprintf(f, sizeof f, "%s/login.keychain", d);
+  snprintf(l, sizeof l, "%s/link.keychain", d);
+  snprintf(sub, sizeof sub, "%s/dir.keychain", d);
+  if (!(fp = fopen(f, "w"))) goto out;
+  fclose(fp);
+  if (symlink(f, l) != 0 || mkdir(sub, 0755) != 0) goto out;
+  if (lstat(f, &st) != 0 || user_keychain_ok(&st, (long)getuid()) != 1) goto out;
+  if (user_keychain_ok(&st, (long)getuid() + 1) != 0) goto out;
+  if (lstat(l, &st) != 0 || user_keychain_ok(&st, (long)getuid()) != 0) goto out;
+  if (lstat(sub, &st) != 0 || user_keychain_ok(&st, (long)getuid()) != 0) goto out;
+  ok = 1;
+out:
+  unlink(l); unlink(f); rmdir(sub); rmdir(d);
+  return ok;
+}
+
+/* I3: production's watchdog: once armed, a run that outlives it exits 1 with one stderr line. */
+static int t_watchdog_exits(void) {
+  pid_t p; int st = 0, i;
+  fflush(NULL);
+  if ((p = fork()) < 0) return 0;
+  if (p == 0) {
+    int fd = open("/dev/null", O_WRONLY);
+    if (fd >= 0) { dup2(fd, 2); close(fd); }
+    watchdog_arm(1);
+    for (;;) pause();
+  }
+  for (i = 0; i < 100; i++) {           /* at most 10 s */
+    if (waitpid(p, &st, WNOHANG) == p) break;
+    usleep(100000);
+  }
+  if (i == 100) { kill(p, SIGKILL); waitpid(p, &st, 0); return 0; }
+  CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 1);
+  return 1;
+}
+
 #define RUN(name) do { if (t_##name()) printf("ok %s\n", #name); else { printf("not ok %s\n", #name); failures++; } } while (0)
 
 int main(int argc, char **argv) {
@@ -1910,5 +1954,7 @@ int main(int argc, char **argv) {
   RUN(prune_keeps_on_error_and_late_plist);
   RUN(unreadable_user_plist_decision);
   RUN(remove_uid_removes_dir);
+  RUN(keychain_file_owned_regular);
+  RUN(watchdog_exits);
   return failures ? 1 : 0;
 }

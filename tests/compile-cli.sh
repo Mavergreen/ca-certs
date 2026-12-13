@@ -734,10 +734,8 @@ if [ "$darwin" = yes ]; then
       I="$O/uid/$me/current/inputs"
       grep -q "^$UP $(wc -c < "$UP" | tr -d ' ') " "$I" || fail "production_user_outputs: $form: inputs lack the plist: $(cat "$I")"
       LC_ALL=C sort -u "$I" | cmp -s - "$I" || fail "production_user_outputs: $form: inputs not sorted and unique"
-      for kc in "$HOME"/Library/Keychains/*.keychain; do
-        [ -f "$kc" ] || continue
-        grep -q "^$kc " "$I" || fail "production_user_outputs: $form: inputs lack $kc"
-      done
+      # spec: final review I4 -- the daemon doesn't watch the user's keychains, so they stay out of inputs
+      ! grep -qF "$HOME/Library/Keychains/" "$I" || fail "production_user_outputs: $form: inputs name a user keychain: $(grep -F "$HOME/Library/Keychains/" "$I")"
     else
       [ -z "$(uids "$O")" ] || fail "production_user_outputs: macOS 11+: uid/ holds $(uids "$O")"
     fi

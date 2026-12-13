@@ -101,8 +101,7 @@ static int cmp_name(const void *a, const void *b) {
   return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
-int user_keychain_candidates(long uid, int (*cb)(span der, void *ctx), void *ctx,
-                             int (*seen)(const char *path, const struct stat *st, void *sctx), void *sctx) {
+int user_keychain_candidates(long uid, int (*cb)(span der, void *ctx), void *ctx) {
   struct passwd *pw; char dir[2048], path[4096]; DIR *d; struct dirent *de;
   char **names = NULL, **nn; int cnt = 0, cap = 0, i, rc = 0;
   errno = 0;
@@ -132,8 +131,12 @@ int user_keychain_candidates(long uid, int (*cb)(span der, void *ctx), void *ctx
   for (i = 0; rc == 0 && i < cnt; i++) {
     struct stat st;
     if (snprintf(path, sizeof path, "%s/%s", dir, names[i]) >= (int)sizeof path) continue;
-    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
-    if (seen(path, &st, sctx) || sec_keychain_certs(path, cb, ctx)) rc = -1;
+    /* lstat, not stat: a symlink, a FIFO or another user's file could hang or mislead root */
+    if (lstat(path, &st) != 0 || !user_keychain_ok(&st, uid)) {
+      if (debugging()) fprintf(stderr, "ca-certs-compile: debug: %s: not a regular file of uid %ld's; skipped\n", path, uid);
+      continue;
+    }
+    if (sec_keychain_certs(path, cb, ctx)) rc = -1;
   }
   for (i = 0; i < cnt; i++) free(names[i]);
   free(names);

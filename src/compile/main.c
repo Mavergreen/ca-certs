@@ -402,10 +402,6 @@ static int debug_on(void) {
   return v && strcmp(v, "1") == 0;
 }
 
-static int seen_cb(const char *path, const struct stat *st, void *ctx) {
-  return add_input((strs *)ctx, path, st);
-}
-
 /* What every user's output shares: system and admin entries in es, and the rest of resolve's
  * and the writer's inputs. */
 typedef struct {
@@ -438,7 +434,7 @@ static int one_user(const users_ctx *c, long uid, const char *path) {
     fprintf(stderr, "ca-certs-compile: %s: domain void: %s\n", path, err);
   } else {
     /* candidates: the user's keychains first, then the admin domain's */
-    if (user_keychain_candidates(uid, spans_cb, &kc, seen_cb, &uin)) goto out;
+    if (user_keychain_candidates(uid, spans_cb, &kc)) goto out;
     all = all_candidates(&kc, c->sc, c->es, c->cands, c->ncands, &n, &oom);
     if (oom) goto out;
     x.p = xml; x.n = xn;
@@ -582,6 +578,9 @@ int main(int argc, char **argv) {
     if (o_iprefix) return usage("production mode takes no ", "--inputs-prefix");
     if (o_ctree) return usage("production mode takes no ", "--contract-tree");
     production = 1;
+    /* The whole run, Security.framework calls and the users' keychains included, is bounded: a
+     * hang dies with nothing more published, and launchd's next run starts clean. */
+    watchdog_arm(120);
 #else
     return usage("production mode (no --entries, --admin-plist, --system-plist or --user-plist) is not available in this build", NULL);
 #endif

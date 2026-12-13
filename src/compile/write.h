@@ -26,4 +26,10 @@ int remove_uid_if(const char *outroot, int uid, int (*still_gone)(long uid, void
 /* The lock write_build and remove_uid take: OUTROOT/.lock, opened and exclusively flocked, for
  * work that must see current stand still (contract.c). The fd, to close when done; -1 with a message. */
 int write_lock(const char *outroot);
+
+/* Production's watchdog (the final review's I3): after secs seconds the process writes one stderr
+ * line and exits 1, whatever it is doing (a keychain open that hangs included). Every publishing
+ * step is a single rename under the lock, and a later run clears a dying run's *.tmp under that
+ * lock, so dying at any point leaves each output's current as it was or as newly published. */
+void watchdog_arm(unsigned secs);
 #endif

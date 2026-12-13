@@ -5,6 +5,7 @@
 #endif
 #include <dirent.h>
 #include <errno.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +50,10 @@ void user_plists_free(user_plist *l, int n) {
   int i;
   for (i = 0; i < n; i++) free(l[i].path);
   free(l);
+}
+
+int user_keychain_ok(const struct stat *lst, long uid) {
+  return S_ISREG(lst->st_mode) && (long)lst->st_uid == uid;
 }
 
 int user_unreadable_fails(int is_root, int err) {

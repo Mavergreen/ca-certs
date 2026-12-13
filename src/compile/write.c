@@ -8,6 +8,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -263,6 +264,24 @@ out:
   if (stopped) rc = -1;
   close(lock);
   return rc;
+}
+
+static void watchdog_fire(int sig) {
+  static const char m[] = "ca-certs-compile: watchdog: the run took too long; exiting, nothing more published\n";
+  ssize_t w;
+  (void)sig;
+  w = write(2, m, sizeof m - 1);
+  (void)w;
+  _exit(1);
+}
+
+void watchdog_arm(unsigned secs) {
+  struct sigaction sa;
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = watchdog_fire;
+  sigemptyset(&sa.sa_mask);
+  sigaction(SIGALRM, &sa, NULL);
+  alarm(secs);
 }
 
 int write_lock(const char *outroot) {
