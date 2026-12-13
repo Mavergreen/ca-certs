@@ -1,0 +1,109 @@
+Shared trust case tables
+========================
+
+Every Mavergreen TLS product trusts exactly what ca-certs' trust compiler writes:
+
+    keychain-anchors.pem  union  bundle-anchors.pem,  minus anything in deny
+
+These two tables pin that rule, so OpenSSL, Go, Zig, Rust and the JVM agree exactly.
+
+  compiler/   given these keychain trust settings and this bundle, the compiler writes exactly
+              these outputs. Run by tests/trust-cases/run-compiler-table.sh COMPILER.
+  consumer/   given these outputs and this chain, every product gives this verdict.
+              The ca-certs release ships this table; products run it from their own tests.
+  certs/      the certificates both tables use; certs/SUMS lists each one's sha256, sha1 and
+              issuer. certs/make-certs.sh regenerates them (and changes every digest).
+
+tests/trust-cases.sh checks that the tables are well-formed, and runs the consumer table
+against reference-consumer.sh.
+
+
+The case file
+-------------
+
+Each case is a directory holding a file named `case`, plus any fixtures of its own.
+`case` is one key=value per line. The first line is desc=<one sentence>. Lines starting
+with # are comments; blank lines are ignored; a carriage return anywhere is an error.
+Keys may repeat where noted. A path starting with certs/ is from the table's root; any
+other path is from the case's own directory.
+
+
+Compiler cases
+--------------
+
+Inputs:
+
+  entry=<user|admin|system> <cert> <settings>         (repeatable)
+      cert:      certs/x.der | unparseable:<file> | missing:<40 lowercase hex sha1>
+      settings:  [] (the empty array), or dicts separated by ;, each a set of
+                 comma-separated key:value pairs:
+                   result:TrustRoot|TrustAsRoot|Deny|Unspecified|bogus  (bogus: not a number)
+                   policy:ssl|other
+                   policystring:<s>   application:<s>   keyusage:<n>   allowederror:<n>
+                 A dict with no result: key has no kSecTrustSettingsResult.
+  domain-fails=<user|admin|system>                     (repeatable) that domain fails to enumerate
+  bundle=<certs/x.pem|file|missing|unreadable|malformed>   required
+  distrust=<cert file>, blocked=<cert file>            (repeatable) ca-certs' withdrawn roots
+                                                       and blocked intermediates
+  uid=<n>                                              absent: the system output
+  user-plist=<file>, user-cert=<cert file>             (with uid=) the user's trust-settings
+                                                       plist and the candidate certificates
+
+The runner calls:
+
+  COMPILER --entries FILE --bundle PATH --distrust DIR --blocked DIR --out DIR
+           [--uid N [--user-plist FILE --user-certs DIR]]
+
+Expectations (every case states all five):
+
+  expect-output=system|uid|none         uid: OUT/uid/<n>/current/; system: OUT/system/current/
+  expect-keychain-anchors=<sha256 ...>|none    the exact set, space-separated
+  expect-bundle-anchors=<sha256 ...>|none      the exact set
+  expect-deny=<line>                    (repeatable) or none: the exact deny file, in order
+  expect-stderr=empty|contains:<text>   contains: exactly one line, holding <text>;
+                                        $BUNDLE stands for the bundle path passed
+
+
+Consumer cases
+--------------
+
+Each case directory holds outputs/ (a ready build: format, keychain-anchors.pem,
+bundle-anchors.pem, deny, or deliberately not all of them) and chain.pem (the chain a server
+sends: leaf first, then any intermediates, never the root). Every leaf names
+trust-case.test.
+
+  expect=accept|refuse
+  reason=untrusted|denied|store-broken        with expect=refuse, and only then
+  expect-stderr=empty|contains:<path>         contains: exactly one line, naming <path>;
+                                              $STORE stands for the outputs/ directory
+
+The rule each consumer implements:
+  - Read outputs/format first; its first line must be exactly `mavergreen-trust 1`.
+  - Then read deny: every line that is not blank and not a # comment must be
+    `sha256 <64 lowercase hex>` or `sha1 <40 lowercase hex>`.
+  - An unknown format, or a missing or malformed deny: trust nothing, write one stderr line
+    naming the file ($STORE/format or $STORE/deny), and fail verification (store-broken).
+  - Anchors are keychain-anchors.pem plus bundle-anchors.pem. An empty file means no
+    anchors. A keychain anchor that is not self-signed (TrustAsRoot) anchors at its depth
+    with default verification flags.
+  - Any certificate in the chain, or the anchor it reaches, whose sha256 or sha1 is in deny
+    vetoes the chain (denied), even when verification would also have failed.
+  - No anchor reached: untrusted. Otherwise accept. Silent unless the store is broken.
+
+
+Running the consumer table from a product
+-----------------------------------------
+
+For each consumer/*/ directory: point the product's TLS stack at outputs/ as its whole
+trust store, verify chain.pem for the name trust-case.test, map the result onto
+accept / untrusted / denied / store-broken, and compare stderr as above.
+
+One part of the rule needs a test of the product's own: the deny veto also covers a leaf
+matched by DANE-EE or by a pinned public key, with no anchor involved. Use
+consumer/041-denied-leaf's outputs/ and leaf (the first certificate in its chain.pem), and
+check that a DANE-EE 3 1 1 match, or a pin, on that leaf is refused.
+
+reference-consumer.sh implements the rule over the OpenSSL 3 CLI to prove the table. Its
+mechanism differs from a real consumer's (it uses -partial_chain for at-depth anchoring,
+which is safe because every bundle anchor in the table is self-signed); only its verdicts
+are the contract.

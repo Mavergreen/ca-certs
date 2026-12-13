@@ -54,4 +54,61 @@ for x in "$C"/user-*.xml; do
 done
 [ "$found" -eq 5 ] || fail "expected 5 user-*.xml plists, found $found"
 
+scenario "tc_get prints each value of a key, in order"
+mkdir -p "$T/g"; printf 'desc=d\n# expect-deny=commented\nexpect-deny=a b\nexpect-deny=c\n' > "$T/g/case"
+[ "$(tc_get "$T/g/case" expect-deny)" = "$(printf 'a b\nc')" ] || fail "tc_get expect-deny gave: $(tc_get "$T/g/case" expect-deny)"
+[ -z "$(tc_get "$T/g/case" uid)" ] || fail "tc_get printed a value for an absent key"
+
+good_compiler() { # dir
+  mkdir -p "$1"
+  printf '%s\n' 'desc=a well-formed compiler case' 'entry=admin certs/r1.der policy:ssl,result:TrustRoot' \
+    'bundle=missing' 'expect-output=system' "expect-keychain-anchors=$(sed -n 's/^r1 sha256 \([0-9a-f]*\) .*/\1/p' "$C/SUMS")" \
+    'expect-bundle-anchors=none' 'expect-deny=none' 'expect-stderr=empty' > "$1/case"
+}
+good_consumer() { # dir
+  mkdir -p "$1/outputs"; : > "$1/chain.pem"
+  printf '%s\n' 'desc=a well-formed consumer case' 'expect=refuse' 'reason=untrusted' 'expect-stderr=empty' > "$1/case"
+}
+rejects() { # dir problem-text
+  if out="$(tc_check_case "$1")"; then fail "tc_check_case accepted $1, which has $2"; fi
+  case "$out" in *"$2"*) ;; *) fail "tc_check_case on $1 said '$out', not naming $2" ;; esac
+}
+X="$T/tables"; mkdir -p "$X"; ln -s "$C" "$X/certs"
+scenario "tc_check_case accepts well-formed cases"
+good_compiler "$X/compiler/ok"; tc_check_case "$X/compiler/ok" || fail "a well-formed compiler case was rejected"
+good_consumer "$X/consumer/ok"; tc_check_case "$X/consumer/ok" || fail "a well-formed consumer case was rejected"
+scenario "tc_check_case rejects a CR"
+good_compiler "$X/compiler/crlf"; sed 's/$/'"$(printf '\r')"'/' "$X/compiler/crlf/case" > "$X/t" && mv "$X/t" "$X/compiler/crlf/case"
+rejects "$X/compiler/crlf" "carriage return"
+scenario "tc_check_case rejects a missing expectation"
+good_compiler "$X/compiler/nodeny"; grep -v '^expect-deny=' "$X/compiler/nodeny/case" > "$X/t" && mv "$X/t" "$X/compiler/nodeny/case"
+rejects "$X/compiler/nodeny" "no expect-deny"
+scenario "tc_check_case rejects an unknown key"
+good_compiler "$X/compiler/unknown"; echo 'expect-verdict=accept' >> "$X/compiler/unknown/case"
+rejects "$X/compiler/unknown" "unknown key expect-verdict"
+scenario "tc_check_case rejects desc= not first"
+good_compiler "$X/compiler/descl"; { grep -v '^desc=' "$X/compiler/descl/case"; echo 'desc=late'; } > "$X/t" && mv "$X/t" "$X/compiler/descl/case"
+rejects "$X/compiler/descl" "first line is not desc="
+scenario "tc_check_case rejects an entry with a bad domain"
+good_compiler "$X/compiler/dom"; sed 's/^entry=admin/entry=global/' "$X/compiler/dom/case" > "$X/t" && mv "$X/t" "$X/compiler/dom/case"
+rejects "$X/compiler/dom" "bad domain global"
+scenario "tc_check_case rejects an entry with a bad setting"
+good_compiler "$X/compiler/set"; sed 's/result:TrustRoot/result:Trusted/' "$X/compiler/set/case" > "$X/t" && mv "$X/t" "$X/compiler/set/case"
+rejects "$X/compiler/set" "bad setting result:Trusted"
+scenario "tc_check_case rejects a fixture that is not there"
+good_compiler "$X/compiler/nofile"; sed 's|certs/r1.der|certs/r9.der|' "$X/compiler/nofile/case" > "$X/t" && mv "$X/t" "$X/compiler/nofile/case"
+rejects "$X/compiler/nofile" "no file certs/r9.der"
+scenario "tc_check_case rejects expect=refuse with no reason"
+good_consumer "$X/consumer/noreason"; grep -v '^reason=' "$X/consumer/noreason/case" > "$X/t" && mv "$X/t" "$X/consumer/noreason/case"
+rejects "$X/consumer/noreason" "expect=refuse with no reason="
+scenario "tc_check_case rejects a consumer case without chain.pem"
+good_consumer "$X/consumer/nochain"; rm "$X/consumer/nochain/chain.pem"
+rejects "$X/consumer/nochain" "no chain.pem"
+
+scenario "every case in both tables is well-formed"
+for d in "$TC"/compiler/*/ "$TC"/consumer/*/; do
+  [ -f "$d/case" ] || continue
+  tc_check_case "${d%/}" || fail "${d%/} is not a well-formed case"
+done
+
 echo "trust-cases: ok"
