@@ -10,15 +10,30 @@
  * of either case, as uuid_parse takes them), else 0 (Admin.plist, anything else). */
 int user_plist_name(const char *name, uint8_t uuid[16]);
 
-/* Maps a GeneratedUID to a uid: 0 with *uid set, or nonzero when it names no local user. */
-typedef int (*uuid_to_uid_fn)(const uint8_t uuid[16], long *uid);
+/* The directory service, both ways. to_uid maps a GeneratedUID to a uid: 0 with *uid set, or
+ * nonzero when it names no local user. to_uuid maps a uid to its own GeneratedUID: 0 with uuid
+ * set, or nonzero. */
+typedef struct {
+  int (*to_uid)(const uint8_t uuid[16], long *uid);
+  int (*to_uuid)(long uid, uint8_t uuid[16]);
+} uuid_mapper;
 
 typedef struct { long uid; char *path; } user_plist;
 
-/* Every user file in dir whose UUID map maps, as (uid, dir/name), sorted by uid, into a fresh
- * *out (*n long; free with user_plists_free). A file whose UUID maps to no user is ignored. Two
- * files mapping to one uid keep the first by name (strcmp). A missing dir gives none. 0, or -1
- * (errno set) when dir can't be listed for another reason or memory ran out. */
-int user_plists_list(const char *dir, uuid_to_uid_fn map, user_plist **out, int *n);
+/* Every user file in dir that is its user's own, as (uid, dir/name), sorted by uid, into a fresh
+ * *out (*n long; free with user_plists_free). A file is a user's when its UUID maps to a uid
+ * whose own GeneratedUID is that UUID, byte for byte: Apple reads only that file, so a UUID that
+ * maps to no user, or an alias that maps to one (a compatibility UUID), is ignored. Two files
+ * that still map to one uid (names differing only in case) keep the first by name (strcmp). A
+ * missing dir gives none. 0, or -1 (errno set) when dir can't be listed for another reason or
+ * memory ran out. */
+int user_plists_list(const char *dir, const uuid_mapper *map, user_plist **out, int *n);
 void user_plists_free(user_plist *l, int n);
+
+/* A user file that can't be opened or read, with errno err: 1 when that voids the user's domain
+ * (one stderr line, and uid/<uid> is still written with the user contributing nothing), 0 when
+ * the user is skipped silently (nothing written, nothing removed). As root (is_root) every
+ * failure voids; otherwise EACCES skips, since another user's file is not ours to read, and any
+ * other failure voids. */
+int user_unreadable_voids(int is_root, int err);
 #endif

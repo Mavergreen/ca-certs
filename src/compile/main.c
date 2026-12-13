@@ -370,22 +370,24 @@ typedef struct {
 } users_ctx;
 
 /* One user's output, uid/<uid>, from the file at path (Task 6b rule 5: written whenever the file
- * exists and maps to a uid, voided or not). es gets the user's entries, and loses them again.
- * 0 (published, or skipped because the file can't be read, as when not root), 1 when the write
- * failed, -1 when memory ran out. */
+ * exists and maps to a uid, voided or not). A file that can't be opened or read voids the domain
+ * as root, and is skipped not as root when the failure is EACCES (user_unreadable_voids). es gets
+ * the user's entries, and loses them again. 0 (published or skipped), 1 when the write failed, -1
+ * when memory ran out. */
 static int one_user(const users_ctx *c, long uid, const char *path) {
   strs uin = { NULL, 0, 0 }; spans kc = { NULL, 0, 0 }; span *all = NULL, x; uint8_t *xml = NULL;
   size_t xn; struct stat st; char err[512], sub[64], *text = NULL; resolved r;
-  int base = c->es->n, n, oom, rc = -1, got;
+  int base = c->es->n, n, oom, rc = -1, got, errnum;
   memset(&r, 0, sizeof r);
-  got = user_plist_xml(path, &xml, &xn, &st, err, sizeof err);
+  got = user_plist_xml(path, &xml, &xn, &st, &errnum, err, sizeof err);
   if (got == -2) goto out;
-  if (got == 0) {
+  if (got == 0 && !user_unreadable_voids(geteuid() == 0, errnum)) {
     if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: %s: %s; uid %ld skipped\n", path, err, uid);
     rc = 0; goto out;
   }
-  if (add_input(&uin, path, &st)) goto out;
-  if (got == -1) {
+  /* an unreadable file's status, if it still has one */
+  if ((got != 0 || stat(path, &st) == 0) && add_input(&uin, path, &st)) goto out;
+  if (got <= 0) {
     fprintf(stderr, "ca-certs-compile: %s: domain void: %s\n", path, err);
   } else {
     /* candidates: the user's keychains first, then the admin domain's */
@@ -450,7 +452,7 @@ static int production_users(const users_ctx *c, const char *tsdir, long only) {
     free(have);
     return rc;
   }
-  if (user_plists_list(tsdir, user_uuid_to_uid, &l, &n)) {
+  if (user_plists_list(tsdir, &user_mapper, &l, &n)) {
     int e = errno;
     free(have);
     if (e == ENOMEM) return -1;

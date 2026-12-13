@@ -50,13 +50,18 @@ void user_plists_free(user_plist *l, int n) {
   free(l);
 }
 
-int user_plists_list(const char *dir, uuid_to_uid_fn map, user_plist **out, int *n) {
+int user_unreadable_voids(int is_root, int err) {
+  return is_root || err != EACCES;
+}
+
+int user_plists_list(const char *dir, const uuid_mapper *map, user_plist **out, int *n) {
   DIR *d; struct dirent *de; user_plist *l = NULL, *nl; int cnt = 0, cap = 0, i, k;
   *out = NULL; *n = 0;
   if (!(d = opendir(dir))) return errno == ENOENT ? 0 : -1;
   while ((de = readdir(d))) {
-    uint8_t u[16]; long uid; size_t pn; char *p;
-    if (!user_plist_name(de->d_name, u) || map(u, &uid) != 0) continue;
+    uint8_t u[16], own[16]; long uid; size_t pn; char *p;
+    if (!user_plist_name(de->d_name, u) || map->to_uid(u, &uid) != 0) continue;
+    if (map->to_uuid(uid, own) != 0 || memcmp(own, u, sizeof u) != 0) continue;   /* an alias */
     if (cnt == cap) {
       int nc = cap ? cap * 2 : 8;
       if (!(nl = realloc(l, (size_t)nc * sizeof *nl))) goto oom;

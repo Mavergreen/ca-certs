@@ -524,4 +524,30 @@ if [ "$darwin" = yes ]; then
     || fail "production_user_outputs: --uid without a plist: exit $rc, $(uids "$O"): $(cat "$T/err")"
   rm -f "$TS"/*
   echo "ok production_user_outputs"
+
+  # --- production_alias_uuid_ignored: a compatibility UUID (FFFFEEEE-DDDD-CCCC-BBBB-AAAA<uid>)
+  # maps to this uid, but Apple reads only the user's own GeneratedUID file, so it is ignored
+  O="$T/w3"
+  tsplist "$TS/FFFFEEEE-DDDD-CCCC-BBBB-AAAA$(printf '%08X' "$me").plist" "$(tsentry "$FX/root2.der" "$DENY")"
+  rc=0; prod "$O" || rc=$?
+  [ "$rc" = 0 ] && [ ! -s "$T/err" ] && [ -z "$(uids "$O")" ] \
+    || fail "production_alias_uuid_ignored: exit $rc, uid/ holds $(uids "$O"): $(cat "$T/err")"
+  rm -f "$TS"/*
+  echo "ok production_alias_uuid_ignored"
+
+  # --- production_unreadable_plist_skipped: not as root, a user file it may not read (EACCES) is
+  # skipped silently: nothing written, and an existing uid/N kept. (As root every read failure
+  # voids instead; unit unreadable_user_plist_decision covers that branch.)
+  if [ "$(id -u)" != 0 ] && [ "$users" = yes ]; then
+    O="$T/w4"
+    compile "$O" "$T/bundle.pem" --uid "$me" || fail "production_unreadable_plist_skipped: seeding"
+    tsplist "$UP" "$(tsentry "$FX/root2.der" "$DENY")"
+    chmod 000 "$UP"
+    rc=0; prod "$O" || rc=$?
+    chmod 644 "$UP"
+    [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "production_unreadable_plist_skipped: exit $rc: $(cat "$T/err")"
+    [ "$(target "$O/uid/$me/current")" = build-1 ] || fail "production_unreadable_plist_skipped: uid/$me was rewritten or removed"
+    rm -f "$TS"/*
+    echo "ok production_unreadable_plist_skipped"
+  fi
 fi

@@ -31,18 +31,29 @@ int user_uuid_to_uid(const uint8_t uuid[16], long *uid) {
   return 0;
 }
 
+int user_uid_to_uuid(long uid, uint8_t uuid[16]) {
+  uuid_t u;
+  if (uid < 0 || uid > 2147483647L || mbr_uid_to_uuid((uid_t)uid, u) != 0) return -1;
+  memcpy(uuid, u, 16);
+  return 0;
+}
+
+const uuid_mapper user_mapper = { user_uuid_to_uid, user_uid_to_uuid };
+
 int user_outputs_supported(void) {
   struct utsname u;
   if (uname(&u) != 0) return 0;   /* unknown: fail toward the system output */
   return atoi(u.release) < 20;
 }
 
-int user_plist_xml(const char *path, uint8_t **xml, size_t *n, struct stat *st, char *err, size_t errlen) {
+int user_plist_xml(const char *path, uint8_t **xml, size_t *n, struct stat *st, int *errnum,
+                   char *err, size_t errlen) {
   int fd; uint8_t *raw = NULL; size_t len = 0; CFDataRef data = NULL, out = NULL;
   CFPropertyListRef pl = NULL; int rc = -2;
-  *xml = NULL; *n = 0;
+  *xml = NULL; *n = 0; *errnum = 0;
   if ((fd = open(path, O_RDONLY)) < 0 || fstat(fd, st) != 0) {
-    snprintf(err, errlen, "%s", strerror(errno));
+    *errnum = errno;
+    snprintf(err, errlen, "%s", strerror(*errnum));
     if (fd >= 0) close(fd);
     return 0;
   }
@@ -55,7 +66,7 @@ int user_plist_xml(const char *path, uint8_t **xml, size_t *n, struct stat *st, 
   while (len < (size_t)st->st_size) {
     ssize_t r = read(fd, raw + len, (size_t)st->st_size - len);
     if (r < 0 && errno == EINTR) continue;
-    if (r < 0) { snprintf(err, errlen, "%s", strerror(errno)); close(fd); free(raw); return 0; }
+    if (r < 0) { *errnum = errno; snprintf(err, errlen, "%s", strerror(*errnum)); close(fd); free(raw); return 0; }
     if (r == 0) break;
     len += (size_t)r;
   }

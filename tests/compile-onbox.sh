@@ -4,7 +4,8 @@
 #   usage: CA_CERTS_ONBOX=1 compile-onbox.sh
 #          Builds ca-certs-compile with the host cc (or uses $CA_CERTS_COMPILE) and runs its production
 #          mode against this Mac's trust settings, with a temporary tree standing in for the installed
-#          one (CA_CERTS_TREE). On 10.9 it adds, then removes, an admin Deny of a throwaway root.
+#          one (CA_CERTS_TREE). On 10.9 it adds, then removes, an admin Deny of a throwaway root, and
+#          a Deny and a TrustRoot in the test user's (CA_CERTS_ONBOX_USER, else SUDO_USER) user domain.
 set -eu
 [ "${CA_CERTS_ONBOX:-}" = 1 ] || { echo "SKIP compile-onbox: set CA_CERTS_ONBOX=1 on a Mac whose trust settings it may change"; exit 77; }
 R="$(cd "$(dirname "$0")/.." && pwd)"
@@ -12,10 +13,22 @@ R="$(cd "$(dirname "$0")/.." && pwd)"
 CA_ROOT="" . "$R/payload/libexec/ca-certs-lib.sh"
 T="$(mktemp -d "${TMPDIR:-/tmp}/caonbox-compile.XXXXXX")"
 added=no
+user_added=""   # the user-domain test certificates added for $TU, as "PEM SHA1" lines
+# bounded SECONDS CMD... -- runs CMD, killed after SECONDS: a user-domain trust change that waits
+# for an authorization nobody can give (the Task 0 spike's hang) fails instead of hanging
+bounded() { s="$1"; shift; perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$s" "$@"; }
 cleanup() {
   if [ "$added" = yes ]; then
     security remove-trusted-cert -d "$T/test.pem" || echo "compile-onbox: could not remove the test root's admin deny" >&2
     security delete-certificate -Z "$TESTSHA1" /Library/Keychains/System.keychain >/dev/null 2>&1 || :
+  fi
+  if [ -n "$user_added" ]; then
+    printf '%s\n' "$user_added" | while read -r pem sha; do
+      [ -n "$pem" ] || continue
+      bounded 60 sudo -u "$TU" security remove-trusted-cert "$pem" \
+        || echo "compile-onbox: could not remove $TU's user-domain setting for $pem" >&2
+      bounded 60 sudo -u "$TU" security delete-certificate -Z "$sha" >/dev/null 2>&1 || :
+    done
   fi
   rm -rf "$T"
 }
@@ -110,12 +123,42 @@ else
   ${CC:-cc} -std=c99 -Wall -Werror -o "$T/onbox_user_dump" "$R/tests/compile/onbox_user_dump.c" \
     -framework Security -framework CoreFoundation || fail "onbox_user_dump did not build"
   chmod 755 "$T" "$T/onbox_user_dump"   # mktemp -d made $T 0700; the test user runs the helper from it
+  want=""
+  case "$(sw_vers -productVersion)" in
+  10.9|10.9.*)
+    # Two known settings, so the comparison can't pass on nothing: a Deny (SSL) on one test
+    # root and a TrustRoot on another, both self-signed, in $TU's user domain. cleanup removes them.
+    for kind in deny trust; do
+      openssl req -x509 -newkey rsa:2048 -nodes -keyout "$T/u-$kind.key" -out "$T/u-$kind.pem" -days 2 \
+        -subj "/CN=ca-certs-compile onbox user $kind $$" >/dev/null 2>&1 || fail "could not make the user $kind root"
+      chmod 644 "$T/u-$kind.pem"
+      h="$(openssl x509 -in "$T/u-$kind.pem" -noout -fingerprint -sha1 | sed 's/.*=//' | tr -d :)"
+      user_added="$user_added
+$T/u-$kind.pem $h"
+      if [ "$kind" = deny ]; then
+        bounded 60 sudo -u "$TU" security add-trusted-cert -r deny -p ssl "$T/u-$kind.pem" \
+          || fail "user_matches_security: could not add $TU's user-domain Deny"
+        want="$want $(echo "$h" | tr 'A-F' 'a-f'):3"
+      else
+        bounded 60 sudo -u "$TU" security add-trusted-cert -r trustRoot "$T/u-$kind.pem" \
+          || fail "user_matches_security: could not add $TU's user-domain TrustRoot"
+        want="$want $(echo "$h" | tr 'A-F' 'a-f'):1"
+      fi
+    done
+    ;;
+  esac
   sudo -u "$TU" "$T/onbox_user_dump" > "$T/user-dump" 2> "$T/user-dump.err" \
     || { cat "$T/user-dump.err" >&2; fail "user_matches_security: onbox_user_dump failed as $TU"; }
   CA_CERTS_TREE="$TREE" "$B" --out "$OUT" --uid "$tuid" 2> "$T/err" || { cat "$T/err" >&2; fail "production --uid $tuid failed"; }
   [ ! -s "$T/err" ] || { cat "$T/err" >&2; fail "user_matches_security: production --uid wrote stderr (above)"; }
   D="$OUT/uid/$tuid/current/deny"
+  # the seeded two must be among what Security reports, with the results they were given
+  for w in $want; do
+    grep -qx "${w%%:*} ${w##*:}" "$T/user-dump" \
+      || fail "user_matches_security: Security does not report ${w%%:*} as ${w##*:} for $TU: $(cat "$T/user-dump")"
+  done
   if [ ! -s "$T/user-dump" ]; then
+    [ -z "$want" ] || fail "user_matches_security: nothing to compare after seeding"
     echo "    $TU has no user-domain trust settings in a keychain: nothing to compare"
   else
     [ -f "$D" ] || fail "user_matches_security: $TU has user trust settings but uid/$tuid was not written"
@@ -129,6 +172,9 @@ else
         *) ;;  # Unspecified or Invalid: the admin domain decides, which admin_matches_security covers
       esac
     done < "$T/user-dump"
+    if [ -n "$want" ] && { [ "$nd" -lt 1 ] || [ "$nt" -lt 1 ]; }; then
+      fail "user_matches_security: compared $nd denies and $nt trusts; the seeded two need at least 1 of each"
+    fi
     echo "    $TU: $nd user denies and $nt user trusts agree"
   fi
 fi

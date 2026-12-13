@@ -3,6 +3,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 /* Unit tests for the portable core of ca-certs-compile. Usage: unit FIXTURE_DIR */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1324,10 +1325,33 @@ static int t_user_plist_filename_filter(void) {
   return 1;
 }
 
-static int stub_map(const uint8_t uuid[16], long *uid) {
-  if (uuid[0] == 0x11) { *uid = 501; return 0; }
+/* The stub directory service: 0x11... is uid 501's GeneratedUID and 0x33... uid 0's; 0x22... is
+ * no local account's; 0x44... is an alias (as a compatibility UUID is) that maps to 501, whose
+ * own GeneratedUID is 0x11... */
+static int stub_to_uid(const uint8_t uuid[16], long *uid) {
+  if (uuid[0] == 0x11 || uuid[0] == 0x44) { *uid = 501; return 0; }
   if (uuid[0] == 0x33) { *uid = 0; return 0; }
-  return -1;   /* 0x22...: a GeneratedUID with no local account */
+  return -1;
+}
+static int stub_to_uuid(long uid, uint8_t uuid[16]) {
+  /* <lead x4>-2222-3333-4444-555555555555 */
+  static const uint8_t tail[12] = { 0x22, 0x22, 0x33, 0x33, 0x44, 0x44, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55 };
+  if (uid != 501 && uid != 0) return -1;
+  memset(uuid, uid == 501 ? 0x11 : 0x33, 4);
+  memcpy(uuid + 4, tail, sizeof tail);
+  return 0;
+}
+static const uuid_mapper stub_map = { stub_to_uid, stub_to_uuid };
+
+/* makes dir/<each name>, empty */
+static int touch_all(const char *dir, const char **names) {
+  char p[1200]; FILE *f; int i;
+  for (i = 0; names[i]; i++) {
+    snprintf(p, sizeof p, "%s/%s", dir, names[i]);
+    if (!(f = fopen(p, "w"))) return 0;
+    fclose(f);
+  }
+  return 1;
 }
 
 static int t_orphan_user_plist_ignored(void) {
@@ -1335,14 +1359,11 @@ static int t_orphan_user_plist_ignored(void) {
   static const char *names[] = { "11111111-2222-3333-4444-555555555555.plist",
     "22222222-2222-3333-4444-555555555555.plist", "33333333-2222-3333-4444-555555555555.plist",
     "Admin.plist", "readme.txt", NULL };
-  int n = -1, i, ok = 1; FILE *f;
+  int n = -1, ok = 1;
   snprintf(dir, sizeof dir, "%s/up.XXXXXX", t && *t ? t : "/tmp");
   CHECK(mkdtemp(dir) != NULL);
-  for (i = 0; names[i]; i++) {
-    snprintf(p, sizeof p, "%s/%s", dir, names[i]);
-    if (!(f = fopen(p, "w"))) ok = 0; else fclose(f);
-  }
-  ok = ok && user_plists_list(dir, stub_map, &l, &n) == 0 && n == 2;
+  ok = touch_all(dir, names);
+  ok = ok && user_plists_list(dir, &stub_map, &l, &n) == 0 && n == 2;
   /* sorted by uid; the orphan, Admin.plist and readme.txt are not there */
   ok = ok && l[0].uid == 0 && strstr(l[0].path, "/33333333-") && l[1].uid == 501
        && strcmp(l[1].path + strlen(dir), "/11111111-2222-3333-4444-555555555555.plist") == 0;
@@ -1350,11 +1371,49 @@ static int t_orphan_user_plist_ignored(void) {
   /* a missing directory: no users */
   l = NULL; n = -1;
   snprintf(p, sizeof p, "%s/no-such-dir", dir);
-  ok = ok && user_plists_list(p, stub_map, &l, &n) == 0 && n == 0;
+  ok = ok && user_plists_list(p, &stub_map, &l, &n) == 0 && n == 0;
   if (l) user_plists_free(l, n);
   snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
   if (system(cmd)) {}
   return ok;
+}
+
+/* A file whose UUID maps to a uid but is not that uid's own GeneratedUID (a compatibility-UUID
+ * alias) is not read by Apple, so it is ignored: the mapping must round-trip. */
+static int t_alias_uuid_ignored(void) {
+  const char *t = getenv("TMPDIR"); char dir[1024], cmd[1300]; user_plist *l = NULL;
+  static const char *alias_only[] = { "44111111-2222-3333-4444-555555555555.plist", NULL };
+  static const char *both[] = { "11111111-2222-3333-4444-555555555555.plist", NULL };
+  int n = -1, ok;
+  snprintf(dir, sizeof dir, "%s/ua.XXXXXX", t && *t ? t : "/tmp");
+  CHECK(mkdtemp(dir) != NULL);
+  ok = touch_all(dir, alias_only);
+  /* the alias alone: no user */
+  ok = ok && user_plists_list(dir, &stub_map, &l, &n) == 0 && n == 0;
+  if (l) user_plists_free(l, n);
+  /* beside the real file: the real one, whatever the names' order */
+  l = NULL; n = -1;
+  ok = ok && touch_all(dir, both);
+  ok = ok && user_plists_list(dir, &stub_map, &l, &n) == 0 && n == 1 && l[0].uid == 501
+       && strstr(l[0].path, "/11111111-") != NULL;
+  if (l) user_plists_free(l, n);
+  snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
+  if (system(cmd)) {}
+  return ok;
+}
+
+/* A user file that can't be opened or read: as root, the domain is void (one stderr line, uid/N
+ * still written); not as root, EACCES is skipped silently (it is not this user's to read), and
+ * any other failure voids. */
+static int t_unreadable_user_plist_decision(void) {
+  CHECK(user_unreadable_voids(1, EACCES) == 1);
+  CHECK(user_unreadable_voids(1, EIO) == 1);
+  CHECK(user_unreadable_voids(1, ENOENT) == 1);
+  CHECK(user_unreadable_voids(1, EISDIR) == 1);
+  CHECK(user_unreadable_voids(0, EACCES) == 0);
+  CHECK(user_unreadable_voids(0, EIO) == 1);
+  CHECK(user_unreadable_voids(0, ENOENT) == 1);
+  return 1;
 }
 
 /* --- write --- */
@@ -1445,6 +1504,8 @@ int main(int argc, char **argv) {
   RUN(entries_truncate_keeps_head);
   RUN(user_plist_filename_filter);
   RUN(orphan_user_plist_ignored);
+  RUN(alias_uuid_ignored);
+  RUN(unreadable_user_plist_decision);
   RUN(remove_uid_removes_dir);
   return failures ? 1 : 0;
 }
