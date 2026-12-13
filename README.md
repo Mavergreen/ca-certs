@@ -11,3 +11,5 @@ ca-certs compiles this Mac's trust into files that every Mavergreen product maki
 reads, so a root you distrust in Keychain Access is distrusted by all of them. To remove a root,
 mark it Never Trust in Keychain Access: nothing is inferred from a root being absent. See
 [docs/TRUST-POLICY.md](docs/TRUST-POLICY.md) #15.
+
+The compiler's command line and test hooks are in [docs/ca-certs-compile.md](docs/ca-certs-compile.md).
