@@ -88,6 +88,31 @@ static int t_der_garbage(void) {
   return 1;
 }
 
+/* The DER walker refuses every malformed shape: each proper prefix of a valid certificate, a
+ * length longer than the input, the indefinite form, and trailing bytes. */
+static int t_der_rejects_malformed(void) {
+  size_t n, k; uint8_t *b = slurp("root.der", &n), *t; span c, i, s, ser;
+  static const uint8_t huge[] = { 0x30, 0x84, 0xff, 0xff, 0xff, 0xff };
+  static const uint8_t indef[] = { 0x30, 0x80, 0x00, 0x00 };
+  CHECK(b);
+  for (k = 0; k < n; k++) {
+    c.p = b; c.n = k;
+    if (der_cert_fields(c, &i, &s, &ser) != -1) { fprintf(stderr, "prefix %lu accepted\n", (unsigned long)k); free(b); return 0; }
+  }
+  c.p = b; c.n = n;
+  CHECK(der_cert_fields(c, &i, &s, &ser) == 0);
+  c.p = huge; c.n = sizeof huge;
+  CHECK(der_cert_fields(c, &i, &s, &ser) == -1);
+  c.p = indef; c.n = sizeof indef;
+  CHECK(der_cert_fields(c, &i, &s, &ser) == -1);
+  CHECK((t = malloc(n + 1)) != NULL);
+  memcpy(t, b, n); t[n] = 0;
+  c.p = t; c.n = n + 1;
+  CHECK(der_cert_fields(c, &i, &s, &ser) == -1);
+  free(t); free(b);
+  return 1;
+}
+
 static size_t b64(const uint8_t *p, size_t n, char *o, const char *eol) {
   static const char A[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   size_t i, k = 0, col = 0, el = strlen(eol);
@@ -1875,6 +1900,43 @@ static int t_watchdog_exits(void) {
   return 1;
 }
 
+/* Runs f with stderr into a file; the number of lines it wrote, with the text in buf. */
+static int stderr_lines(int (*f)(void *), void *ctx, int *ret, char *buf, size_t bn) {
+  char path[] = "/tmp/caerr.XXXXXX"; int fd = mkstemp(path), save, n = 0; ssize_t r; size_t i;
+  if (fd < 0) return -1;
+  fflush(stderr);
+  save = dup(2); dup2(fd, 2);
+  *ret = f(ctx);
+  fflush(stderr);
+  dup2(save, 2); close(save);
+  lseek(fd, 0, SEEK_SET);
+  r = read(fd, buf, bn - 1);
+  buf[r > 0 ? r : 0] = '\0';
+  for (i = 0; buf[i]; i++) n += buf[i] == '\n';
+  close(fd); unlink(path);
+  return n;
+}
+
+static int still_gone_eio(long uid, void *ctx) { (void)uid; (void)ctx; errno = EIO; return -1; }
+static int remove_503_eio(void *ctx) { return remove_uid_if((const char *)ctx, 503, still_gone_eio, NULL); }
+
+/* A removal whose recheck fails keeps the dir and says so in one stderr line naming it. */
+static int t_remove_uid_if_error_one_line(void) {
+  const char *t = getenv("TMPDIR"); char base[1024], out[1100], buf[2048], want[1200], cmd[1200];
+  static const long uids[] = { 503 }; int ret = 0, n;
+  snprintf(base, sizeof base, "%s/re.XXXXXX", t && *t ? t : "/tmp");
+  CHECK(mkdtemp(base) != NULL);
+  snprintf(out, sizeof out, "%s/out", base);
+  CHECK(seed_uids(out, uids, 1));
+  n = stderr_lines(remove_503_eio, out, &ret, buf, sizeof buf);
+  snprintf(want, sizeof want, "%s/uid/503", out);
+  snprintf(cmd, sizeof cmd, "rm -rf '%s'", base);
+  CHECK(ret == -1 && n == 1 && strstr(buf, want) != NULL);
+  CHECK(has_uid(out, 503));
+  if (system(cmd)) {}
+  return 1;
+}
+
 #define RUN(name) do { if (t_##name()) printf("ok %s\n", #name); else { printf("not ok %s\n", #name); failures++; } } while (0)
 
 int main(int argc, char **argv) {
@@ -1884,6 +1946,7 @@ int main(int argc, char **argv) {
   RUN(der_fields_selfsigned);
   RUN(der_fields_intermediate);
   RUN(der_garbage);
+  RUN(der_rejects_malformed);
   RUN(pem_crlf_and_trailer);
   if (!setup_case()) { fprintf(stderr, "cannot set up case dir\n"); teardown_case(); return 2; }
   RUN(parse_minimal);
@@ -1956,5 +2019,6 @@ int main(int argc, char **argv) {
   RUN(remove_uid_removes_dir);
   RUN(keychain_file_owned_regular);
   RUN(watchdog_exits);
+  RUN(remove_uid_if_error_one_line);
   return failures ? 1 : 0;
 }

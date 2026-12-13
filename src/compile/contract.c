@@ -162,7 +162,12 @@ int publish_contract(const char *outroot, const char *tree, span shipped) {
     else fprintf(stderr, "ca-certs-compile: %s: unreadable\n", p);
     goto out;
   }
-  if (got == 0) { rc = 0; goto out; }   /* never empty the contract bundle */
+  if (got == 0) {   /* never empty the contract bundle */
+    const char *dbg = getenv("CA_CERTS_COMPILE_DEBUG");
+    if (dbg && strcmp(dbg, "1") == 0)
+      fprintf(stderr, "ca-certs-compile: debug: system/current has no bundle anchors; contract bundle kept as it was\n");
+    rc = 0; goto out;
+  }
 
   if (pathf(p, tree, "/etc/openssl/certs/ca-certificates.crt") || pathf(tmp, p, ".tmp")
       || replace_file(p, tmp, anchors.p, anchors.n)) goto out;

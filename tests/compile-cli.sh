@@ -668,6 +668,29 @@ cmp -s "$CT/etc/openssl/certs/ca-certificates.crt" "$T/k5-bundle" || fail "contr
 cmp -s "$CR" "$T/k5-receipt" || fail "contract_kept_without_bundle_anchors: the receipt changed: $(cat "$CR")"
 echo "ok contract_kept_without_bundle_anchors"
 
+scenario "contract_kept_debug_line: under CA_CERTS_COMPILE_DEBUG=1 a kept contract bundle says so in one line; without it, nothing"
+[ ! -s "$T/err" ] || fail "contract_kept_debug_line: silent without debug: $(cat "$T/err")"
+rc=0; ( CA_CERTS_COMPILE_DEBUG=1; export CA_CERTS_COMPILE_DEBUG
+  kcompile "$O" "$T/bundle.pem" --contract-tree "$CT" ) || rc=$?
+[ "$rc" = 0 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -q 'contract bundle kept' "$T/err" \
+  || fail "contract_kept_debug_line: exit $rc: $(cat "$T/err")"
+echo "ok contract_kept_debug_line"
+
+scenario "gc_failure_after_publish: a build that can't be collected after a successful publish is one stderr line, and exit 0: the new build is current"
+# spec: src/compile/write.c write_build -- collection follows the publish; its failure leaves debris, not a failed run
+if [ "$(id -u)" != 0 ]; then
+  O="$T/gc"
+  for i in 1 2; do compile "$O" || fail "gc_failure_after_publish: seeding $i: $(cat "$T/err")"; done
+  chmod 555 "$O/system/build-1"
+  rc=0; compile "$O" || rc=$?
+  chmod 755 "$O/system/build-1"
+  [ "$rc" = 0 ] || fail "gc_failure_after_publish: exit $rc: $(cat "$T/err")"
+  [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "$O/system/build-1" "$T/err" \
+    || fail "gc_failure_after_publish: stderr: $(cat "$T/err")"
+  [ "$(target "$O/system/current")" = build-3 ] || fail "gc_failure_after_publish: current -> $(target "$O/system/current")"
+  echo "ok gc_failure_after_publish"
+fi
+
 scenario "production mode's user domain (Darwin): the Trust Settings directory is a test hook, CA_CERTS_TRUST_SETTINGS_DIR, beside CA_CERTS_TREE; this user's own GeneratedUID names the plist"
 # platform: macOS-only -- reads this Mac's trust settings (system, admin) and this user's keychains
 if [ "$darwin" = yes ]; then

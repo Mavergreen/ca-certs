@@ -251,13 +251,15 @@ int write_build(const char *outroot, const char *sub, const resolved *r, const c
   if (rename(p, cur) != 0) { complain("cannot rename", p); goto out; }
   if (fsync_dir(dir)) goto out;
 
-  /* Keep the new build and its predecessor. */
-  if (!(d = opendir(dir))) { complain("cannot open", dir); goto out; }
+  /* Published. Keep the new build and its predecessor; a build that can't be collected is one
+   * stderr line (rm_tree's, or opendir's), stops the collection, and leaves rc 0: the next run
+   * collects it. */
   rc = 0;
+  if (!(d = opendir(dir))) { complain("cannot open", dir); goto out; }
   while ((de = readdir(d))) {
     if (build_number(de->d_name) < 0 || !strcmp(de->d_name, name) || !strcmp(de->d_name, prev))
       continue;
-    if (pj(p, "%s/%s", dir, de->d_name) || rm_tree(p)) { rc = -1; break; }
+    if (pj(p, "%s/%s", dir, de->d_name) || rm_tree(p)) break;
   }
   closedir(d);
 out:
@@ -297,6 +299,12 @@ int remove_uid_if(const char *outroot, int uid, int (*still_gone)(long uid, void
   if (stat(outroot, &st) != 0 && errno == ENOENT) return 0;
   if ((lock = take_lock(outroot)) < 0) return -1;
   if (still_gone && (g = still_gone(uid, ctx)) != 1) {   /* decided under the lock */
+    if (g != 0) {
+      int e = errno;
+      fprintf(stderr, "ca-certs-compile: %s/uid/%d: can't tell whether its user still has trust settings (%s); kept\n",
+              outroot, uid, strerror(e));
+      errno = e;
+    }
     rc = g == 0 ? 0 : -1;
     goto out;
   }

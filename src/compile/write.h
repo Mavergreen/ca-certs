@@ -8,7 +8,8 @@
  * build-<n>, so at least 1) with format, keychain-anchors.pem, bundle-anchors.pem, deny and
  * inputs (INPUTS_TEXT verbatim), fsyncs each file and the directory, renames it to build-<n>,
  * points current at it by renaming a current.tmp symlink over current, and removes every build
- * but the new one and current's predecessor. SUB is "system" or "uid/<n>". Directories are
+ * but the new one and current's predecessor (a build that can't be removed is one stderr line,
+ * and still 0: the publish succeeded). SUB is "system" or "uid/<n>". Directories are
  * chmod 0755 (OUTROOT only when this creates it) and files 0644, whatever the umask.
  * CA_CERTS_COMPILE_FAIL_AFTER=<file> (a test hook) stops after writing that file, without
  * publishing. 0 on success, -1 with a message on stderr. */
