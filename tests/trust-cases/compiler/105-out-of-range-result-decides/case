@@ -1,4 +1,4 @@
-desc=A Result outside 0..4 (here 7) is final for its record, so the record's later Deny is ignored, and it decides across domains, so the root store's TrustRoot is not reached: anchored nowhere, denied nowhere.
+desc=A Result outside 0..4 (here 7) is final for its record, so the record's later Deny is ignored, and it decides across domains, so the root store's TrustRoot is not reached: anchored nowhere, denied nowhere. The bundle holds only r2, so r1 is in no anchors file.
 entry=system certs/r1.der []
 admin-plist=certs/admin-r1-result7-then-deny.xml
 admin-cert=certs/r1.der
