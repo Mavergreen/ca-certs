@@ -16,7 +16,10 @@
 #          read`, sets it to allow so the user-domain settings can be added and removed without a GUI
 #          session, and writes the saved definition back on exit, however the test ends. It fails if
 #          the right then reads back other than it was saved (created, modified and version aside, the
-#          bookkeeping authd itself rewrites). Unset, the right is never touched.
+#          bookkeeping authd itself rewrites). It also seeds the user's settings into a throwaway keychain,
+#          created empty-passworded and unlocked in the test's directory and put first on the test user's
+#          search list, which it saves first; on exit it deletes the keychain, writes the saved list
+#          back, and fails unless the list then reads exactly as saved. Unset, neither is touched.
 set -eu
 [ "${CA_CERTS_ONBOX:-}" = 1 ] || { echo "SKIP compile-onbox: set CA_CERTS_ONBOX=1 on a Mac whose trust settings it may change"; exit 77; }
 R="$(cd "$(dirname "$0")/.." && pwd)"
@@ -27,6 +30,9 @@ added=no
 user_added=""   # the user-domain test certificates added for $TU, as "PEM SHA1" lines
 AUTH_RIGHT=com.apple.trust-settings.user
 authdb_granted=no
+UKC=""          # the throwaway keychain the user-domain test certificates go into, when CA_CERTS_ONBOX_AUTHDB=1
+kc_made=no
+kc_listed=no
 authdb_norm() {  # $1=a saved `authorizationdb read`: its XML, less authd's own bookkeeping keys
   cp "$1" "$1.norm"
   for k in created modified version; do /usr/libexec/PlistBuddy -c "Delete :$k" "$1.norm" >/dev/null 2>&1 || :; done
@@ -50,6 +56,25 @@ cleanup() {
         || echo "compile-onbox: could not remove $TU's user-domain setting for $pem" >&2
       bounded 60 sudo -H -u "$TU" security delete-certificate -Z "$sha" >/dev/null 2>&1 || :
     done
+  fi
+  if [ "$kc_made" = yes ] && [ -e "$UKC" ]; then
+    if bounded 60 sudo -H -u "$TU" security delete-keychain "$UKC"; then kc_made=no
+    else echo "FAIL: compile-onbox: could not delete the throwaway keychain $UKC" >&2; st=1
+    fi
+  fi
+  if [ "$kc_listed" = yes ]; then
+    set --
+    while IFS= read -r k; do set -- "$@" "$k"; done < "$T/kc-list-paths"
+    if ! bounded 60 sudo -H -u "$TU" security list-keychains -d user -s "$@"; then
+      printf 'FAIL: compile-onbox: could not restore the keychain search list of %s; it was:\n%s\n' "$TU" "$(cat "$T/kc-list-before")" >&2
+      st=1
+    elif ! bounded 60 sudo -H -u "$TU" security list-keychains -d user > "$T/kc-list-after" \
+      || ! diff "$T/kc-list-before" "$T/kc-list-after" >&2; then
+      printf 'FAIL: compile-onbox: the keychain search list of %s does not read back as it was saved before the run (diff above, if any); saved:\n%s\n' "$TU" "$(cat "$T/kc-list-before")" >&2
+      st=1
+    else
+      kc_listed=no
+    fi
   fi
   if [ "$authdb_granted" = yes ]; then
     if ! security authorizationdb write "$AUTH_RIGHT" < "$T/authdb-before.plist"; then
@@ -161,6 +186,13 @@ else
       -framework Security -framework CoreFoundation || fail "onbox_user_dump did not build"
   fi
   chmod 755 "$T" "$T/onbox_user_dump"   # mktemp -d made $T 0700; the test user runs the helper from it
+  user_diag() {  # what Security sees for $TU, after a user_matches_security failure
+    echo "--- onbox_user_dump's stderr:" >&2; cat "$T/user-dump.err" >&2 2>/dev/null || :
+    echo "--- the keychain search list of $TU:" >&2; bounded 60 sudo -H -u "$TU" security list-keychains -d user >&2 2>&1 || :
+    echo "--- the default keychain of $TU:" >&2; bounded 60 sudo -H -u "$TU" security default-keychain -d user >&2 2>&1 || :
+    echo "--- the user-domain trust settings of $TU:" >&2; bounded 60 sudo -H -u "$TU" security dump-trust-settings >&2 2>&1 || :
+  }
+  ufail() { user_diag; fail "$@"; }
   want=""
   case "$(sw_vers -productVersion)" in
   10.9|10.9.*)
@@ -170,6 +202,26 @@ else
       authdb_granted=yes
       security authorizationdb write "$AUTH_RIGHT" allow \
         || fail "user_matches_security: could not set the authorization right $AUTH_RIGHT to allow$(authdb_diag)"
+      bounded 60 sudo -H -u "$TU" security list-keychains -d user > "$T/kc-list-before" \
+        || ufail "user_matches_security: could not read the keychain search list of $TU"
+      sed -n 's/^[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$T/kc-list-before" > "$T/kc-list-paths"
+      [ "$(wc -l < "$T/kc-list-paths")" = "$(wc -l < "$T/kc-list-before")" ] \
+        || ufail "user_matches_security: could not parse the keychain search list of $TU: $(cat "$T/kc-list-before")"
+      mkdir "$T/kc" && chown "$TU" "$T/kc" || fail "user_matches_security: could not make a directory $TU owns in $T"
+      UKC="$T/kc/ca-certs-onbox.keychain"
+      kc_made=yes
+      bounded 60 sudo -H -u "$TU" security create-keychain -p '' "$UKC" \
+        && bounded 60 sudo -H -u "$TU" security unlock-keychain -p '' "$UKC" \
+        && bounded 60 sudo -H -u "$TU" security set-keychain-settings "$UKC" \
+        || ufail "user_matches_security: could not create and unlock the throwaway keychain $UKC"
+      set -- "$UKC"
+      while IFS= read -r k; do set -- "$@" "$k"; done < "$T/kc-list-paths"
+      kc_listed=yes
+      bounded 60 sudo -H -u "$TU" security list-keychains -d user -s "$@" \
+        || ufail "user_matches_security: could not put $UKC on the keychain search list of $TU"
+      echo "    keychain: seeding into the throwaway $UKC, first on the search list of $TU (before: $(tr -s ' \n' ' ' < "$T/kc-list-before"))"
+    else
+      echo "    keychain: seeding into the default keychain of $TU"
     fi
     # spec: tests/compile-onbox.sh user_matches_security -- two known settings, so the comparison can't pass on nothing: a Deny (SSL) on one test root and a TrustRoot on another, both self-signed, in $TU's user domain. cleanup removes them.
     for kind in deny trust; do
@@ -180,44 +232,44 @@ else
       user_added="$user_added
 $T/u-$kind.pem $h"
       if [ "$kind" = deny ]; then
-        bounded 60 sudo -H -u "$TU" security add-trusted-cert -r deny -p ssl "$T/u-$kind.pem" \
-          || fail "user_matches_security: could not add $TU's user-domain Deny (CA_CERTS_ONBOX_AUTHDB=${CA_CERTS_ONBOX_AUTHDB:-unset})$(authdb_diag)"
+        bounded 60 sudo -H -u "$TU" security add-trusted-cert -r deny -p ssl ${UKC:+-k "$UKC"} "$T/u-$kind.pem" \
+          || ufail "user_matches_security: could not add $TU's user-domain Deny (CA_CERTS_ONBOX_AUTHDB=${CA_CERTS_ONBOX_AUTHDB:-unset})$(authdb_diag)"
         want="$want $(echo "$h" | tr 'A-F' 'a-f'):3"
       else
-        bounded 60 sudo -H -u "$TU" security add-trusted-cert -r trustRoot "$T/u-$kind.pem" \
-          || fail "user_matches_security: could not add $TU's user-domain TrustRoot (CA_CERTS_ONBOX_AUTHDB=${CA_CERTS_ONBOX_AUTHDB:-unset})$(authdb_diag)"
+        bounded 60 sudo -H -u "$TU" security add-trusted-cert -r trustRoot ${UKC:+-k "$UKC"} "$T/u-$kind.pem" \
+          || ufail "user_matches_security: could not add $TU's user-domain TrustRoot (CA_CERTS_ONBOX_AUTHDB=${CA_CERTS_ONBOX_AUTHDB:-unset})$(authdb_diag)"
         want="$want $(echo "$h" | tr 'A-F' 'a-f'):1"
       fi
     done
     ;;
   esac
   sudo -H -u "$TU" "$T/onbox_user_dump" > "$T/user-dump" 2> "$T/user-dump.err" \
-    || { cat "$T/user-dump.err" >&2; fail "user_matches_security: onbox_user_dump failed as $TU"; }
-  CA_CERTS_TREE="$TREE" "$B" --out "$OUT" --uid "$tuid" 2> "$T/err" || { cat "$T/err" >&2; fail "production --uid $tuid failed"; }
-  [ ! -s "$T/err" ] || { cat "$T/err" >&2; fail "user_matches_security: production --uid wrote stderr (above)"; }
+    || ufail "user_matches_security: onbox_user_dump failed as $TU"
+  CA_CERTS_TREE="$TREE" "$B" --out "$OUT" --uid "$tuid" 2> "$T/err" || { cat "$T/err" >&2; ufail "production --uid $tuid failed"; }
+  [ ! -s "$T/err" ] || { cat "$T/err" >&2; ufail "user_matches_security: production --uid wrote stderr (above)"; }
   D="$OUT/uid/$tuid/current/deny"
   # spec: tests/compile-onbox.sh user_matches_security -- the seeded two must be among what Security reports, with the results they were given
   for w in $want; do
     grep -qx "${w%%:*} ${w##*:}" "$T/user-dump" \
-      || fail "user_matches_security: Security does not report ${w%%:*} as ${w##*:} for $TU: $(cat "$T/user-dump")"
+      || ufail "user_matches_security: Security does not report ${w%%:*} as ${w##*:} for $TU: $(cat "$T/user-dump")"
   done
   if [ ! -s "$T/user-dump" ]; then
-    [ -z "$want" ] || fail "user_matches_security: nothing to compare after seeding"
+    [ -z "$want" ] || ufail "user_matches_security: nothing to compare after seeding"
     echo "    $TU has no user-domain trust settings in a keychain: nothing to compare"
   else
-    [ -f "$D" ] || fail "user_matches_security: $TU has user trust settings but uid/$tuid was not written"
+    [ -f "$D" ] || ufail "user_matches_security: $TU has user trust settings but uid/$tuid was not written"
     nd=0 nt=0
     while read -r h res; do
       case "$res" in
-        3) grep -qx "sha1 $h" "$D" || fail "user_matches_security: Security denies $h for $TU; uid/$tuid/deny lacks it"
+        3) grep -qx "sha1 $h" "$D" || ufail "user_matches_security: Security denies $h for $TU; uid/$tuid/deny lacks it"
            nd=$((nd + 1)) ;;
-        1|2) if grep -qx "sha1 $h" "$D"; then fail "user_matches_security: Security trusts $h ($res) for $TU; uid/$tuid/deny has it"; fi
+        1|2) if grep -qx "sha1 $h" "$D"; then ufail "user_matches_security: Security trusts $h ($res) for $TU; uid/$tuid/deny has it"; fi
            nt=$((nt + 1)) ;;
         *) ;;  # Unspecified or Invalid: the admin domain decides, which admin_matches_security covers
       esac
     done < "$T/user-dump"
     if [ -n "$want" ] && { [ "$nd" -lt 1 ] || [ "$nt" -lt 1 ]; }; then
-      fail "user_matches_security: compared $nd denies and $nt trusts; the seeded two need at least 1 of each"
+      ufail "user_matches_security: compared $nd denies and $nt trusts; the seeded two need at least 1 of each"
     fi
     echo "    $TU: $nd user denies and $nt user trusts agree"
   fi

@@ -9,7 +9,8 @@
  * skipped; a missing Result is TrustRoot; the first TrustRoot (1), TrustAsRoot (2) or Deny (3)
  * decides; otherwise Unspecified (4), as also when the settings can't be read. A non-number
  * Result is Invalid (0). Exit 0, or 1 when the user domain can't be enumerated (no settings at
- * all prints nothing and is 0).
+ * all prints nothing and is 0). Every run ends with one stderr line naming the enumeration's
+ * OSStatus and how many certificates it returned, so an empty dump says why it is empty.
  *
  * Built by compile-onbox.sh with the host cc: cc onbox_user_dump.c -framework Security
  * -framework CoreFoundation. Uses only APIs present on 10.9. */
@@ -50,12 +51,16 @@ static int ssl_result(CFArrayRef settings) {
 int main(void) {
   CFArrayRef certs = NULL; OSStatus st; CFIndex i, n;
   st = SecTrustSettingsCopyCertificates(kSecTrustSettingsDomainUser, &certs);
-  if (st == errSecNoTrustSettings) return 0;
+  if (st == errSecNoTrustSettings) {
+    fprintf(stderr, "onbox_user_dump: SecTrustSettingsCopyCertificates(user): OSStatus %d (errSecNoTrustSettings), 0 certificates\n", (int)st);
+    return 0;
+  }
   if (st != errSecSuccess || !certs) {
     fprintf(stderr, "onbox_user_dump: SecTrustSettingsCopyCertificates(user): OSStatus %d\n", (int)st);
     return 1;
   }
   n = CFArrayGetCount(certs);
+  fprintf(stderr, "onbox_user_dump: SecTrustSettingsCopyCertificates(user): OSStatus %d, %ld certificates\n", (int)st, (long)n);
   for (i = 0; i < n; i++) {
     SecCertificateRef c = (SecCertificateRef)CFArrayGetValueAtIndex(certs, i);
     CFDataRef der = SecCertificateCopyData(c); CFArrayRef settings = NULL;
