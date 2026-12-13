@@ -1,0 +1,7 @@
+desc=A bundle that is present but holds no certificate is malformed: one stderr line naming it, and no bundle anchors.
+bundle=empty.pem
+expect-output=system
+expect-keychain-anchors=none
+expect-bundle-anchors=none
+expect-deny=none
+expect-stderr=contains:$BUNDLE

@@ -1,0 +1,4 @@
+desc=Comment and blank lines in deny are ignored, and the lines after them still count.
+expect=refuse
+reason=denied
+expect-stderr=empty

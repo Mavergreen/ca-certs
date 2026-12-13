@@ -1,0 +1,9 @@
+desc=A Deny on a certificate that does not parse is still denied, by the digests of its DER.
+entry=admin unparseable:certs/junk.der policy:ssl,result:Deny
+bundle=certs/r2.pem
+expect-output=system
+expect-keychain-anchors=none
+expect-bundle-anchors=24e6c1a006ce32e2febb5fad6222b78b7f44087c1b34445dc983bc5b04f38131
+expect-deny=sha1 b3ba20f4a68e3d4aed0e03616bea61675c55109b
+expect-deny=sha256 e0ad0e502bd9a948a16dac38a0b3d51a6c82a8cfbad1e9b6da1224a5564e0b5a
+expect-stderr=empty

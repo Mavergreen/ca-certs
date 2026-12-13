@@ -1,0 +1,4 @@
+desc=A leaf whose sha256 is in deny vetoes the chain.
+expect=refuse
+reason=denied
+expect-stderr=empty

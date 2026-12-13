@@ -1,0 +1,10 @@
+desc=A Result that is not a lossless SInt32 (here 3.5) voids the whole admin domain (shipyard ruling A): the system TrustRoot decides, and one stderr line names the plist.
+entry=system certs/r1.der []
+admin-plist=certs/admin-r1-real-result.xml
+admin-cert=certs/r1.der
+bundle=certs/r2.pem
+expect-output=system
+expect-keychain-anchors=0539e22a2cd8c3138028f6a356ad4cef0b4c4b25a253a4291ea895dc97455ea8
+expect-bundle-anchors=24e6c1a006ce32e2febb5fad6222b78b7f44087c1b34445dc983bc5b04f38131
+expect-deny=none
+expect-stderr=contains:admin-r1-real-result.xml

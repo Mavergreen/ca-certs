@@ -1,0 +1,9 @@
+desc=An admin TrustAsRoot on a self-signed root-store root decides the certificate, so the root store's TrustRoot is never reached; TrustAsRoot anchors only a certificate that is not self-signed, so the root is anchored nowhere. The bundle holds only r2, so r1 is in no anchors file.
+entry=system certs/r1.der []
+entry=admin certs/r1.der policy:ssl,result:TrustAsRoot
+bundle=certs/r2.pem
+expect-output=system
+expect-keychain-anchors=none
+expect-bundle-anchors=24e6c1a006ce32e2febb5fad6222b78b7f44087c1b34445dc983bc5b04f38131
+expect-deny=none
+expect-stderr=empty

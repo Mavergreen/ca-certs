@@ -1,0 +1,11 @@
+desc=A malformed record for one certificate voids the whole user domain, so its valid Deny for another certificate is dropped too; one stderr line names the plist.
+uid=501
+user-plist=certs/user-r2-deny-r1-malformed.xml
+user-cert=certs/r1.der
+user-cert=certs/r2.der
+bundle=certs/r2.pem
+expect-output=uid
+expect-keychain-anchors=none
+expect-bundle-anchors=24e6c1a006ce32e2febb5fad6222b78b7f44087c1b34445dc983bc5b04f38131
+expect-deny=none
+expect-stderr=contains:user-r2-deny-r1-malformed.xml

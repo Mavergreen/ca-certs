@@ -1,0 +1,4 @@
+desc=A leaf under no anchor is untrusted.
+expect=refuse
+reason=untrusted
+expect-stderr=empty

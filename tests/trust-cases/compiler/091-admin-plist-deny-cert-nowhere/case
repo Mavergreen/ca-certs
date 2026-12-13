@@ -1,0 +1,8 @@
+desc=An admin Deny read from the trust-settings plist, whose certificate is nowhere, is denied by its SHA-1 alone.
+admin-plist=certs/admin-i1-deny.xml
+bundle=certs/r1.pem
+expect-output=system
+expect-keychain-anchors=none
+expect-bundle-anchors=0539e22a2cd8c3138028f6a356ad4cef0b4c4b25a253a4291ea895dc97455ea8
+expect-deny=sha1 aa74344dc25bad5319f9399629bb1fa57ebcad78
+expect-stderr=empty

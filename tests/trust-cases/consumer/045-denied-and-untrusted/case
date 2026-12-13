@@ -1,0 +1,4 @@
+desc=A denied certificate makes the verdict denied even when no anchor is reached.
+expect=refuse
+reason=denied
+expect-stderr=empty
