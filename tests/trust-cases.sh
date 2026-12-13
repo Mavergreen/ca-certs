@@ -49,10 +49,10 @@ for x in "$C"/user-*.xml "$C"/admin-*.xml; do
   found=$((found + 1))
   python3 -I -c 'import plistlib,sys; plistlib.load(open(sys.argv[1],"rb"))' "$x" || fail "$x does not parse as a plist"
   keys="$(python3 -I -c 'import plistlib,sys; print("\n".join(plistlib.load(open(sys.argv[1],"rb"))["trustList"]))' "$x")"
-  echo "$keys" | grep -qvE '^[0-9A-F]{40}$' && fail "$x has a trustList key that is not 40 uppercase hex"
-  [ -n "$keys" ] || fail "$x has an empty trustList"
+  [ -z "$keys" ] || ! echo "$keys" | grep -qvE '^[0-9A-F]{40}$' || fail "$x has a trustList key that is not 40 uppercase hex"
+  [ -n "$keys" ] || [ "$(basename "$x")" = user-empty.xml ] || fail "$x has an empty trustList"
 done
-[ "$found" -eq 15 ] || fail "expected 15 user-*.xml and admin-*.xml plists, found $found"
+[ "$found" -eq 17 ] || fail "expected 17 user-*.xml and admin-*.xml plists, found $found"
 
 scenario "tc_get prints each value of a key, in order"
 mkdir -p "$T/g"; printf 'desc=d\n# expect-deny=commented\nexpect-deny=a b\nexpect-deny=c\n' > "$T/g/case"
