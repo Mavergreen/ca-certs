@@ -5,6 +5,9 @@
 #include "../../src/compile/sha.h"
 #include "../../src/compile/der.h"
 #include "../../src/compile/pem.h"
+#include "../../src/compile/entries.h"
+#include <unistd.h>
+#include <sys/stat.h>
 
 static const char *fixdir;
 static int failures;
@@ -132,6 +135,122 @@ static int t_pem_crlf_and_trailer(void) {
   free(t); free(a); free(b); return 1;
 }
 
+
+/* --- entries --- */
+static char casedir[1024];
+
+static int put(const char *rel, const void *b, size_t n) {
+  char path[1100]; FILE *f;
+  snprintf(path, sizeof path, "%s/%s", casedir, rel);
+  f = fopen(path, "wb"); if (!f) return 0;
+  fwrite(b, 1, n, f); return fclose(f) == 0;
+}
+
+static int setup_case(void) {
+  const char *t = getenv("TMPDIR"); size_t n; uint8_t *b; char sub[1100];
+  snprintf(casedir, sizeof casedir, "%s/ent.XXXXXX", t && *t ? t : "/tmp");
+  if (!mkdtemp(casedir)) return 0;
+  snprintf(sub, sizeof sub, "%s/certs", casedir);
+  if (mkdir(sub, 0755) != 0) return 0;
+  b = slurp("root.der", &n); if (!b || !put("certs/root.der", b, n)) return 0; free(b);
+  b = slurp("inter.der", &n); if (!b || !put("certs/inter.der", b, n)) return 0; free(b);
+  return put("junk.bin", "not a certificate", 17);
+}
+
+static void teardown_case(void) {
+  char cmd[1200];
+  if (!casedir[0]) return;
+  snprintf(cmd, sizeof cmd, "rm -rf '%s'", casedir);
+  if (system(cmd)) {}
+}
+
+/* writes text as entries.txt in casedir and parses it */
+static int parse_text(const char *text, entries *e, char *err, size_t el) {
+  char path[1100];
+  if (!put("entries.txt", text, strlen(text))) return -2;
+  snprintf(path, sizeof path, "%s/entries.txt", casedir);
+  return entries_parse_file(path, casedir, e, err, el);
+}
+
+static int t_parse_minimal(void) {
+  entries e; char err[200]; size_t n; uint8_t *b = slurp("root.der", &n);
+  CHECK(b);
+  CHECK(parse_text("# comment\n\nentry=admin certs/root.der policy:ssl,result:Deny\n", &e, err, sizeof err) == 0);
+  CHECK(e.n == 1 && e.e[0].dom == D_ADMIN && e.e[0].ndicts == 1 && !e.e[0].empty_array);
+  CHECK(e.e[0].der.n == n && memcmp(e.e[0].der.p, b, n) == 0 && e.e[0].der_parseable == 1);
+  CHECK(!e.e[0].have_sha1);
+  CHECK(e.e[0].dicts[0].policy_present && e.e[0].dicts[0].policy_ssl);
+  CHECK(e.e[0].dicts[0].result_present && e.e[0].dicts[0].result_numeric && e.e[0].dicts[0].result == R_DENY);
+  CHECK(tsdicts_ssl_result(&e.e[0]) == R_DENY);
+  entries_free(&e); free(b); return 1;
+}
+
+static int t_parse_empty_array(void) {
+  entries e; char err[200];
+  CHECK(parse_text("entry=user certs/inter.der []\nentry=system certs/root.der result:TrustRoot;policy:other\n", &e, err, sizeof err) == 0);
+  CHECK(e.n == 2 && e.e[0].dom == D_USER && e.e[0].empty_array && e.e[0].ndicts == 0);
+  CHECK(e.e[1].dom == D_SYSTEM && !e.e[1].empty_array && e.e[1].ndicts == 2);
+  CHECK(e.e[1].dicts[1].policy_present && !e.e[1].dicts[1].policy_ssl);
+  entries_free(&e); return 1;
+}
+
+static int t_parse_missing_and_unparseable(void) {
+  entries e; char err[200];
+  CHECK(parse_text("entry=user missing:A9993E364706816ABA3E25717850C26C9CD0D89D result:Deny\n"
+                   "entry=admin unparseable:junk.bin result:Deny\n", &e, err, sizeof err) == 0);
+  CHECK(e.n == 2);
+  CHECK(e.e[0].der.n == 0 && e.e[0].have_sha1 && e.e[0].der_parseable == 0);
+  CHECK(e.e[0].sha1[0] == 0xa9 && e.e[0].sha1[1] == 0x99 && e.e[0].sha1[19] == 0x9d);
+  CHECK(e.e[1].der.n == 17 && !e.e[1].have_sha1 && e.e[1].der_parseable == 0);
+  entries_free(&e);
+  /* the hex must be exactly 40 digits */
+  CHECK(parse_text("entry=user missing:a9993e36 result:Deny\n", &e, err, sizeof err) == -1);
+  entries_free(&e);
+  CHECK(parse_text("entry=user missing:g9993e364706816aba3e25717850c26c9cd0d89d result:Deny\n", &e, err, sizeof err) == -1);
+  entries_free(&e);
+  return 1;
+}
+
+static int t_parse_domain_fails(void) {
+  entries e; char err[200];
+  CHECK(parse_text("domain-fails=user\ndomain-fails=system\n", &e, err, sizeof err) == 0);
+  CHECK(e.n == 0 && e.domain_fails[D_USER] == 1 && e.domain_fails[D_ADMIN] == 0 && e.domain_fails[D_SYSTEM] == 1);
+  entries_free(&e);
+  CHECK(parse_text("domain-fails=nobody\n", &e, err, sizeof err) == -1);
+  entries_free(&e); return 1;
+}
+
+static int t_parse_rejects_unknown_key(void) {
+  entries e; char err[200];
+  CHECK(parse_text("# c\nentry=user certs/root.der []\nfrobnicate=1\n", &e, err, sizeof err) == -1);
+  CHECK(strstr(err, "line 3") != NULL);
+  entries_free(&e);
+  CHECK(parse_text("entry=user certs/root.der colour:red\n", &e, err, sizeof err) == -1);
+  CHECK(strstr(err, "line 1") != NULL);
+  entries_free(&e); return 1;
+}
+
+static enum result ssl_of(const char *settings) {
+  entries e; char err[200], text[400]; enum result r;
+  snprintf(text, sizeof text, "entry=admin certs/root.der %s\n", settings);
+  if (parse_text(text, &e, err, sizeof err) != 0) { entries_free(&e); return (enum result)-1; }
+  r = tsdicts_ssl_result(&e.e[0]);
+  entries_free(&e); return r;
+}
+
+static int t_ssl_result_rules(void) {
+  CHECK(ssl_of("[]") == R_TRUST_ROOT);
+  CHECK(ssl_of("policy:other,result:Deny;result:TrustRoot") == R_TRUST_ROOT);
+  CHECK(ssl_of("policystring:x,result:Deny") == R_UNSPECIFIED);
+  CHECK(ssl_of("application:x,result:Deny") == R_DENY);
+  CHECK(ssl_of("policy:ssl") == R_TRUST_ROOT);
+  CHECK(ssl_of("result:bogus") == R_INVALID);
+  CHECK(ssl_of("result:Unspecified;result:Deny") == R_DENY);
+  CHECK(ssl_of("keyusage:1,result:TrustAsRoot") == R_TRUST_AS_ROOT);
+  CHECK(ssl_of("allowederror:1,result:Deny") == R_DENY);
+  return 1;
+}
+
 #define RUN(name) do { if (t_##name()) printf("ok %s\n", #name); else { printf("not ok %s\n", #name); failures++; } } while (0)
 
 int main(int argc, char **argv) {
@@ -142,5 +261,13 @@ int main(int argc, char **argv) {
   RUN(der_fields_intermediate);
   RUN(der_garbage);
   RUN(pem_crlf_and_trailer);
+  if (!setup_case()) { fprintf(stderr, "cannot set up case dir\n"); teardown_case(); return 2; }
+  RUN(parse_minimal);
+  RUN(parse_empty_array);
+  RUN(parse_missing_and_unparseable);
+  RUN(parse_domain_fails);
+  RUN(parse_rejects_unknown_key);
+  RUN(ssl_result_rules);
+  teardown_case();
   return failures ? 1 : 0;
 }
