@@ -111,4 +111,36 @@ for d in "$TC"/compiler/*/ "$TC"/consumer/*/; do
   tc_check_case "${d%/}" || fail "${d%/} is not a well-formed case"
 done
 
+# run_consumer_table TABLEROOT -- every consumer case through the reference consumer
+run_consumer_table() {
+  [ -f "$1/reference-consumer.sh" ] || fail "no $1/reference-consumer.sh"
+  m=0
+  for d in "$1"/consumer/*/; do
+    d="${d%/}"; [ -f "$d/case" ] || continue
+    m=$((m + 1))
+    want="$(tc_get "$d/case" expect)"; [ "$want" = accept ] || want="refuse $(tc_get "$d/case" reason)"
+    got="$(OPENSSL="$OPENSSL" sh "$1/reference-consumer.sh" "$d/outputs" "$d/chain.pem" 2> "$T/err")" || :
+    [ "$got" = "$want" ] || fail "$(basename "$d"): reference consumer said '$got', the case expects '$want' ($(cat "$T/err"))"
+    es="$(tc_get "$d/case" expect-stderr)"
+    case "$es" in
+      empty) [ ! -s "$T/err" ] || fail "$(basename "$d"): expected no stderr, got: $(cat "$T/err")" ;;
+      contains:*)
+        path="$(echo "${es#contains:}" | sed "s|\\\$STORE|$d/outputs|")"
+        [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] || fail "$(basename "$d"): expected one stderr line, got: $(cat "$T/err")"
+        grep -qF "$path" "$T/err" || fail "$(basename "$d"): stderr does not name $path: $(cat "$T/err")" ;;
+    esac
+  done
+  [ "$m" -ge 14 ] || fail "the consumer table has $m cases, fewer than its first cut's 14"
+}
+scenario "the reference consumer gives every consumer case its verdict"
+run_consumer_table "$TC"
+scenario "the same, with the table under a path holding a space"
+mkdir -p "$T/with space"; cp -R "$TC" "$T/with space/trust-cases"
+run_consumer_table "$T/with space/trust-cases"
+scenario "a format line ending in a carriage return is a broken store"
+cp -R "$TC/consumer/001-bundle-root-accepts/outputs" "$T/crstore"
+printf 'mavergreen-trust 1\r\n' > "$T/crstore/format"
+got="$(OPENSSL="$OPENSSL" sh "$TC/reference-consumer.sh" "$T/crstore" "$TC/consumer/001-bundle-root-accepts/chain.pem" 2> /dev/null)" || :
+[ "$got" = "refuse store-broken" ] || fail "a CRLF format line gave '$got'"
+
 echo "trust-cases: ok"

@@ -1,0 +1,4 @@
+desc=An unknown format version is a broken store: trust nothing, one line naming format.
+expect=refuse
+reason=store-broken
+expect-stderr=contains:$STORE/format

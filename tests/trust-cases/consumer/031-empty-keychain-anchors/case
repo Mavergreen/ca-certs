@@ -1,0 +1,4 @@
+desc=Empty anchor files mean no anchors, not a broken store.
+expect=refuse
+reason=untrusted
+expect-stderr=empty

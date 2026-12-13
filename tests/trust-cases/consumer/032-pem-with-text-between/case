@@ -1,0 +1,3 @@
+desc=An anchor file with text between its certificates still yields every certificate.
+expect=accept
+expect-stderr=empty

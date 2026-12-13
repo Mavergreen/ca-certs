@@ -1,0 +1,3 @@
+desc=Comment and blank lines in deny are ignored.
+expect=accept
+expect-stderr=empty
