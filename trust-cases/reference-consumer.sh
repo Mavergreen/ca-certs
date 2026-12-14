@@ -1,6 +1,6 @@
 #!/bin/sh
 # platform: host-agnostic
-#   usage: sh tests/trust-cases/reference-consumer.sh STORE CHAIN
+#   usage: sh trust-cases/reference-consumer.sh STORE CHAIN
 #          The consumer rule (README, "Consumer cases") over an OpenSSL 3 CLI (lib.sh's tc_openssl),
 #          to prove the consumer table. STORE is a compiled build, format 1 or 2 (format, deny, keychain-anchors.pem,
 #          bundle-anchors.pem); CHAIN is the PEM chain a server sends for trust-case.test, leaf first.

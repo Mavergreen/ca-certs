@@ -150,8 +150,8 @@ done < "$b0/inputs"
 scenario pkg_has_trust_cases
 tc="$tree/share/ca-certs/trust-cases"
 [ -d "$tc" ] || fail "no share/ca-certs/trust-cases: every family product runs the shared tables from the installed copy"
-diff -r "$R/tests/trust-cases" "$tc" > "$T/tc.diff" 2>&1 \
-  || fail "share/ca-certs/trust-cases must be tests/trust-cases whole and unchanged: $(head -5 "$T/tc.diff")"
+diff -r "$R/trust-cases" "$tc" > "$T/tc.diff" 2>&1 \
+  || fail "share/ca-certs/trust-cases must be trust-cases whole and unchanged: $(head -5 "$T/tc.diff")"
 
 scenario pkg_has_launchdaemon
 ld="Library/LaunchDaemons/dev.mavergreen.ca-certs.compile.plist"

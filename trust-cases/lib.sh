@@ -1,5 +1,5 @@
 # platform: host-agnostic
-#   usage: . tests/trust-cases/lib.sh
+#   usage: . trust-cases/lib.sh
 #          tc_openssl   prints the path of an OpenSSL 3 CLI: $OPENSSL, else `openssl` on PATH when it says
 #                       "OpenSSL 3", else /usr/local/mavergreen/openssl35/bin/openssl; none, a message
 #                       naming all three on stderr and status 1

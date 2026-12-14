@@ -342,7 +342,7 @@ static int t_parse_missing_and_unparseable(void) {
   return 1;
 }
 
-/* the shared runner (tests/trust-cases/run-compiler-table.sh) names every certificate by its
+/* the shared runner (trust-cases/run-compiler-table.sh) names every certificate by its
  * absolute path, unparseable: ones too; a relative path other than certs/... is still refused */
 static int t_parse_absolute_cert_paths(void) {
   entries e; char err[200], text[3000]; size_t n; uint8_t *b = slurp("root.der", &n);

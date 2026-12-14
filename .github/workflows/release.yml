@@ -152,14 +152,14 @@ jobs:
           sh tests/compile-unit.sh
           sh tests/compile-cli.sh
 
-      # spec: tests/trust-cases/README "Compiler cases" -- the shared compiler table, every row, against
+      # spec: trust-cases/README "Compiler cases" -- the shared compiler table, every row, against
       #       the compiler this host built (build/build-compiler.sh's $CA_BUILD/compile-host)
       - name: Shared compiler table
         run: |
           set -eu
           MAVERICKS_ROOT="$PWD"; export MAVERICKS_ROOT
           . build/lib.sh
-          sh tests/trust-cases/run-compiler-table.sh "$CA_BUILD/compile-host"
+          sh trust-cases/run-compiler-table.sh "$CA_BUILD/compile-host"
 
       - name: Package
         env:

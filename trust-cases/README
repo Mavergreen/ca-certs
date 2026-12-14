@@ -10,7 +10,7 @@ The ca-certs pkg installs this whole directory, unchanged, at
 /usr/local/mavergreen/ca-certs/share/ca-certs/trust-cases/.
 
   compiler/   given these keychain trust settings and this bundle, the compiler writes exactly
-              these outputs. Run by tests/trust-cases/run-compiler-table.sh COMPILER.
+              these outputs. Run by trust-cases/run-compiler-table.sh COMPILER.
   consumer/   given these outputs and this chain, every product gives this verdict.
               Products run it from their own tests, from the installed copy or a checkout.
   certs/      the certificates both tables use; certs/SUMS lists each one's sha256, sha1 and
