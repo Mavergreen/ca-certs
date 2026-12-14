@@ -8,11 +8,14 @@ compiles. It ships as `share/ca-certs/trust-cases/CONSUMER.md`, with the consume
    file from that build, so a build published mid-read can't mix with the last.
 2. **Read `format` first.** Refuse any first line other than `mavergreen-trust 1`.
 3. **Read `deny` before the anchors.** Missing, unreadable or malformed means: trust nothing, write one stderr line
-   naming the path, and fail verification.
+   naming the path, and fail verification. The same goes for an anchor file that is missing or unreadable, or
+   that holds a certificate block that does not parse (text between blocks is fine). A broken store fails every
+   verification, including one where the caller names its own anchors.
 4. **Anchors:** `keychain-anchors.pem` ∪ `bundle-anchors.pem`. A non-self-signed anchor is trusted where it sits
    (OpenSSL: trusted-at-depth, without `-partial_chain`).
-5. **Veto:** reject any verification where any certificate's SHA-256 or SHA-1 is in `deny`. This includes the
-   leaf, intermediates, the anchor, DANE-EE matches and pinned keys.
+5. **Veto:** reject any verification where any certificate's SHA-256 or SHA-1 is in `deny`, even when the chain
+   does not verify: denied beats untrusted. This includes the leaf, intermediates, the anchor, DANE-EE matches and
+   pinned keys.
 6. **Without ca-certs** (no `var/trust/`): the product's upstream behaviour, with one stderr line saying that
    ca-certs is missing.
 7. **Optional freshness check.** A consumer may compare `inputs` with the file status of the inputs and

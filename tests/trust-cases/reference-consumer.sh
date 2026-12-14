@@ -5,7 +5,8 @@
 #          to prove the consumer table. STORE is a compiled build (format, deny, keychain-anchors.pem,
 #          bundle-anchors.pem); CHAIN is the PEM chain a server sends for trust-case.test, leaf first.
 #          Prints "accept" (exit 0) or "refuse untrusted|denied|store-broken" (exit 1). Silent on
-#          stderr, but for a broken store: one line naming STORE/format or STORE/deny.
+#          stderr, but for a broken store: one line naming STORE/format, STORE/deny, or the anchor
+#          file that is missing, unreadable or holds a certificate block that does not parse.
 #          Its mechanism is not a real consumer's: -partial_chain stands in for anchoring a
 #          non-self-signed keychain anchor at its depth. Only its verdicts are the contract.
 set -eu
@@ -34,9 +35,13 @@ split "$CH" "$W/chain"
 [ -f "$W/chain.1.pem" ] || refuse untrusted
 : > "$W/anchors.pem"
 for a in keychain-anchors.pem bundle-anchors.pem; do
-  [ -f "$S/$a" ] || continue
+  [ -f "$S/$a" ] && [ -r "$S/$a" ] || broken "$S/$a"
   split "$S/$a" "$W/$a"
-  for c in "$W/$a".*.pem; do [ -f "$c" ] && cat "$c" >> "$W/anchors.pem"; done
+  for c in "$W/$a".*.pem; do
+    [ -f "$c" ] || continue
+    "$OPENSSL" x509 -in "$c" -noout 2> /dev/null || broken "$S/$a"
+    cat "$c" >> "$W/anchors.pem"
+  done
 done
 
 denied() { # cert.pem
