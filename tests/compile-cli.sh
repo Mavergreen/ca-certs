@@ -948,6 +948,19 @@ if [ "$darwin" = yes ]; then
     || fail "production_strays_removed: uid/ holds $(ls "$O/uid" | tr '\n' ' ')"
   echo "ok production_strays_removed"
 
+  scenario "production_relative_paths_refused: production refuses a relative --out or CA_CERTS_TREE: exit 1, one stderr line naming it, nothing written"
+  O="$T/w4f"; mkdir -p "$O"
+  rc=0; ( cd "$O" && CA_CERTS_TREE="$PT" CA_CERTS_TRUST_SETTINGS_DIR="$TS" "$B" --out rel >"$T/stdout" 2>"$T/err" ) || rc=$?
+  [ "$rc" = 1 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "absolute" "$T/err" && grep -qF -- "--out" "$T/err" \
+    || fail "production_relative_paths_refused: --out rel: exit $rc: $(cat "$T/err")"
+  [ ! -e "$O/rel" ] || fail "production_relative_paths_refused: --out rel: $O/rel written"
+  ln -s "$PT" "$O/tree"
+  rc=0; ( cd "$O" && CA_CERTS_TREE=tree CA_CERTS_TRUST_SETTINGS_DIR="$TS" "$B" --out "$O/out" >"$T/stdout" 2>"$T/err" ) || rc=$?
+  [ "$rc" = 1 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "absolute" "$T/err" && grep -qF "CA_CERTS_TREE" "$T/err" \
+    || fail "production_relative_paths_refused: CA_CERTS_TREE=tree: exit $rc: $(cat "$T/err")"
+  [ ! -e "$O/out" ] || fail "production_relative_paths_refused: CA_CERTS_TREE=tree: $O/out written"
+  echo "ok production_relative_paths_refused"
+
   scenario "production_test_hooks_debug_line: under CA_CERTS_COMPILE_DEBUG=1, CA_CERTS_TREE and CA_CERTS_TRUST_SETTINGS_DIR, when set, each say so in one line; without it, nothing"
   rc=0; ( CA_CERTS_COMPILE_DEBUG=1; export CA_CERTS_COMPILE_DEBUG; prod "$T/w4e" ) || rc=$?
   [ "$rc" = 0 ] || fail "production_test_hooks_debug_line: exit $rc: $(cat "$T/err")"

@@ -15,6 +15,8 @@ or that isn't a regular file, fails the run the same way, and that user's previo
 A user's keychains are read from copies in `DIR/.tmp-keychains`, made and removed under the output
 lock; each run first removes any a killed run left. A keychain over 64 MiB is not read, with one
 stderr line, and neither are that user's keychains when the copies can't be made.
+Production mode takes only an absolute `--out` and `CA_CERTS_TREE`: a relative one is one stderr line
+and exit 1.
 The LaunchDaemon sends stderr to `var/log/ca-certs-compile.log` in the installed tree. When a run's
 stderr is that file and it has grown past 1 MiB, the run first cuts it to its last 64 KiB, whole
 lines only.

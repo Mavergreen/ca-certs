@@ -658,6 +658,16 @@ int main(int argc, char **argv) {
     const char *tree = getenv("CA_CERTS_TREE");
     int hooked = tree && *tree;
     if (!hooked) tree = default_tree;
+    /* Paths are used after the run has changed directory (into a user's Keychains), so only
+     * absolute ones are taken. */
+    if (tree[0] != '/') {
+      fprintf(stderr, "ca-certs-compile: CA_CERTS_TREE must be an absolute path in production mode: %s\n", tree);
+      goto out;
+    }
+    if (o_out && o_out[0] != '/') {
+      fprintf(stderr, "ca-certs-compile: --out must be an absolute path in production mode: %s\n", o_out);
+      goto out;
+    }
     trim_daemon_log(tree);
     if (hooked && debug_on()) fprintf(stderr, "ca-certs-compile: debug: CA_CERTS_TREE=%s (a test hook) stands in for %s\n", tree, default_tree);
     if (!(p_bundle = joinpath(tree, "share/ca-certs/ca-certificates.crt"))
