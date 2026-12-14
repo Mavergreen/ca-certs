@@ -572,12 +572,13 @@ static int t_user_unspecified_falls_through(void) {
   CHECK(r.nd == 2 && denies_both(&r, F_root));
   CHECK(r.nk == 0 && r.nb == 0);
   resolved_free(&r);
-  /* an Invalid user result ends the search and fails the certificate: denied all the same */
+  /* an applicable Invalid user result ends the search, and 10.9 trusts the certificate: the admin
+   * Deny is never reached (see t_invalid_record_anchors) */
   rc_init(&c);
   rc_add(&c, D_USER, F_root, R_INVALID);
   rc_add(&c, D_ADMIN, F_root, R_DENY);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_root));
   resolved_free(&r); return 1;
 }
 
@@ -593,23 +594,26 @@ static int t_system_is_trustroot(void) {
   resolved_free(&r); return 1;
 }
 
-static int t_trustroot_needs_selfsigned(void) {
+/* A TrustRoot setting anchors any certificate, self-signed or not (TPCertInfo.cpp:1562-1565). */
+static int t_trustroot_anchors_any(void) {
   rcase c; resolved r;
   rc_init(&c);
   rc_add(&c, D_ADMIN, F_inter, R_TRUST_ROOT);
   rc_add(&c, D_USER, F_root, R_TRUST_ROOT);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_root) && r.nd == 0);
+  CHECK(r.nk == 2 && in_list(r.keychain, r.nk, F_root) && in_list(r.keychain, r.nk, F_inter) && r.nd == 0);
   resolved_free(&r); return 1;
 }
 
-static int t_trustasroot_needs_not_selfsigned(void) {
+/* 10.9's TP ends the chain at a certificate its trust settings trust, TrustRoot or TrustAsRoot
+ * alike, and never asks whether it is self-signed (TPCertInfo.cpp:1555-1588): both anchor. */
+static int t_trustasroot_anchors_either(void) {
   rcase c; resolved r;
   rc_init(&c);
   rc_add(&c, D_ADMIN, F_root, R_TRUST_AS_ROOT);
   rc_add(&c, D_USER, F_inter, R_TRUST_AS_ROOT);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_inter));
+  CHECK(r.nk == 2 && in_list(r.keychain, r.nk, F_inter) && in_list(r.keychain, r.nk, F_root));
   CHECK(r.nd == 0);
   resolved_free(&r); return 1;
 }
@@ -1018,8 +1022,8 @@ static int t_default_root_after_key_only_record(void) {
 }
 
 /* A default-root record reaches every certificate Apple calls a root (isRootCert: its issuer and
- * subject names match once normalized), not only one whose name bytes are equal; anchoring still
- * needs equal bytes, the spec's self-signed test. */
+ * subject names match once normalized), not only one whose name bytes are equal; what it trusts
+ * anchors, as any trusting result does. */
 static int t_default_root_uses_is_root_cert(void) {
   rcase c; resolved r; uint8_t *b; span p;
   CHECK((b = malloc(F_root.n)) != NULL);
@@ -1036,15 +1040,14 @@ static int t_default_root_uses_is_root_cert(void) {
   resolved_free(&r);
   c.d[1].result = R_TRUST_ROOT;
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
-  CHECK(r.nd == 0 && r.nk == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, p));
   resolved_free(&r);
   free(b);
   return 1;
 }
 
 /* A Result other than 0 (Invalid) and 4 (Unspecified) stops the search, within the record and
- * across domains (TrustSettings.cpp:735-751, SecTrustSettings.cpp:513), and anchors and denies
- * nothing unless it is 1, 2 or 3. */
+ * across domains (TrustSettings.cpp:735-751, SecTrustSettings.cpp:513). Any but 3 (Deny) anchors. */
 static int t_result_out_of_range_decides(void) {
   rcase c; resolved r; entries es; entry *e; tsdict *d; int i;
   static const int first[] = { 5, -1, 99, 2147483647 };
@@ -1063,18 +1066,20 @@ static int t_result_out_of_range_decides(void) {
   es.e[0].dicts[0].result = R_UNSPECIFIED;
   CHECK(tsdicts_ssl_result(&es.e[0]) == R_DENY);
   entries_free(&es);
-  /* a user 5 stops the search: the admin Deny and the root store's TrustRoot never count */
+  /* a user 5 stops the search, so the admin Deny never counts, and 10.9's TP, meeting a result it
+   * has no case for, still ends the chain there trusted (TPCertInfo.cpp:1581-1588,
+   * tpCertGroup.cpp:705-707): anchored */
   rc_init(&c);
   rc_add(&c, D_SYSTEM, F_root, -1);
   rc_add(&c, D_USER, F_root, 5);
   rc_add(&c, D_ADMIN, F_root, R_DENY);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 0 && r.nk == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_root));
   resolved_free(&r);
-  /* a user 0 ends it too, failing the certificate: denied (see t_invalid_record_fails) */
+  /* a user 0 ends it too, the same way (see t_invalid_record_anchors) */
   c.d[1].result = R_INVALID;
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  CHECK(r.nd == 0 && r.nk == 1);
   resolved_free(&r);
   /* nor does an admin 4 over a system 3 */
   rc_init(&c);
@@ -1088,70 +1093,76 @@ static int t_result_out_of_range_decides(void) {
 
 /* A record found for the certificate whose applicable settings all leave the Result Invalid (0)
  * ends Apple's search there, unless an earlier domain left it Unspecified: TrustSettings.cpp:759
- * writes no result, SecTrustSettingsEvaluateCert (SecTrustSettings.cpp:513) stops on a found
- * entry whose result isn't Unspecified, and the TP fails the chain on Invalid
- * (TPCertInfo.cpp:1555-1560). The certificate is denied, as a Deny would be, and anchors nothing:
- * no lower domain, no root store, no default-root record. */
-static int t_invalid_record_fails(void) {
+ * writes no result, and SecTrustSettingsEvaluateCert (SecTrustSettings.cpp:513) stops on a found
+ * entry whose result isn't Unspecified. 10.9's TP then takes Invalid as CSSMERR_TP_INTERNAL_ERROR
+ * but marks the chain verified by trust settings (TPCertInfo.cpp:1555-1560, 1586-1587), and
+ * CertGroupVerify, finding that error in none of the cases it keeps, reports success
+ * (tpCertGroup.cpp:696-707). So the certificate is trusted where it sits: anchored, never denied,
+ * and no lower domain, root-store TrustRoot or default-root record counts. */
+static int t_invalid_record_anchors(void) {
   rcase c; resolved r; entries es; entry *e; tsdict *d; int i;
-  /* a user 0 over an admin TrustRoot */
+  /* a user 0 over an admin Deny */
   rc_init(&c);
   rc_add(&c, D_USER, F_root, R_INVALID);
-  rc_add(&c, D_ADMIN, F_root, R_TRUST_ROOT);
+  rc_add(&c, D_ADMIN, F_root, R_DENY);
   CHECK(resolve(&c.es, bundle_of(F_root, NONE, NONE), 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0 && r.nb == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_root) && r.nb == 1);
   resolved_free(&r);
-  /* the system output passes the user over: the admin TrustRoot anchors */
-  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
-  CHECK(r.nd == 0 && r.nk == 1);
-  resolved_free(&r);
-  /* an admin 0 over the root store's TrustRoot */
-  rc_init(&c);
-  rc_add(&c, D_SYSTEM, F_root, -1);
-  rc_add(&c, D_ADMIN, F_root, R_INVALID);
-  CHECK(resolve(&c.es, bundle_of(F_root, NONE, NONE), 1, NULL, 0, 0, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0 && r.nb == 0);
-  resolved_free(&r);
-  /* a system record 0 over the root store's TrustRoot */
-  rc_init(&c);
-  rc_add(&c, D_SYSTEM, F_root, -1);
-  rc_add(&c, D_SYSREC, F_root, R_INVALID);
+  /* the system output passes the user over: the admin Deny decides */
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
   CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
   resolved_free(&r);
-  /* after a user 4 the search goes on past an admin 0: the root store's TrustRoot anchors */
+  /* an admin 0 on an intermediate, which the root store's TrustRoot would never anchor */
   rc_init(&c);
-  rc_add(&c, D_SYSTEM, F_root, -1);
+  rc_add(&c, D_SYSTEM, F_inter, -1);
+  rc_add(&c, D_ADMIN, F_inter, R_INVALID);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_inter));
+  resolved_free(&r);
+  /* an admin 0 over a system record's Deny */
+  rc_init(&c);
+  rc_add(&c, D_ADMIN, F_root, R_INVALID);
+  rc_add(&c, D_SYSREC, F_root, R_DENY);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1);
+  resolved_free(&r);
+  /* after a user 4 the search goes on past an admin 0, to a system record's Deny */
+  rc_init(&c);
   rc_add(&c, D_USER, F_root, R_UNSPECIFIED);
   rc_add(&c, D_ADMIN, F_root, R_INVALID);
-  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_root));
-  resolved_free(&r);
-  /* ... and on to a system record's Deny */
   rc_add(&c, D_SYSREC, F_root, R_DENY);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
   CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
   resolved_free(&r);
-  /* a missing:<sha1> record 0: sha1 alone */
+  /* ... and, with no record there, on to the root store: the intermediate isn't self-signed, so
+   * nothing anchors */
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_inter, -1);
+  rc_add(&c, D_USER, F_inter, R_UNSPECIFIED);
+  rc_add(&c, D_ADMIN, F_inter, R_INVALID);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 0);
+  resolved_free(&r);
+  /* a missing:<sha1> record 0: no bytes to anchor, nothing denied */
   rc_init(&c);
   rc_add_missing(&c, D_ADMIN, F_inter, R_INVALID);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
-  CHECK(r.nd == 1 && has_deny(&r, "sha1", F_inter));
+  CHECK(r.nd == 0 && r.nk == 0);
   resolved_free(&r);
-  /* a default-root record 0 reaches a root with no record of its own, the bundle's too */
+  /* a default-root record 0 anchors a root with no record of its own; the bundle keeps its own */
   rc_init(&c);
   rc_add_cand(&c, F_root);
   rc_add_default(&c, D_ADMIN, R_INVALID);
   CHECK(resolve(&c.es, bundle_of(F_root2, NONE, NONE), 1, NULL, 0, 0, &r) == 0);
-  CHECK(r.nd == 4 && denies_both(&r, F_root) && denies_both(&r, F_root2) && r.nb == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_root) && r.nb == 1);
   resolved_free(&r);
-  /* within a record a later 0 or 4 replaces an earlier one: 0 then 4 is Unspecified, and falls
-   * through to the root store; 4 then 0 is Invalid, and fails; a setting for another policy is
-   * skipped, so a record holding only that is no match, and falls through too */
+  /* within a record a later 0 or 4 replaces an earlier one: on an intermediate in the root store,
+   * 0 then 4 is Unspecified, which falls through to nothing; 4 then 0 is Invalid, which anchors;
+   * a setting for another policy alone is no match, and falls through too */
   for (i = 0; i < 3; i++) {
     memset(&es, 0, sizeof es);
-    CHECK(entries_add_der(&es, D_SYSTEM, F_root.p, F_root.n) != NULL);
-    CHECK((e = entries_add_der(&es, D_ADMIN, F_root.p, F_root.n)) != NULL);
+    CHECK(entries_add_der(&es, D_SYSTEM, F_inter.p, F_inter.n) != NULL);
+    CHECK((e = entries_add_der(&es, D_ADMIN, F_inter.p, F_inter.n)) != NULL);
     CHECK((d = entry_add_dict(e)) != NULL);
     d->result_present = 1; d->result_numeric = 1; d->result = i == 1 ? R_UNSPECIFIED : R_INVALID;
     if (i == 2) { d->policy_present = 1; d->policy_ssl = 0; }
@@ -1160,11 +1171,37 @@ static int t_invalid_record_fails(void) {
       d->result_present = 1; d->result_numeric = 1; d->result = i == 1 ? R_INVALID : R_UNSPECIFIED;
     }
     CHECK(resolve(&es, NONE, 1, NULL, 0, 0, &r) == 0);
-    if (i == 1) CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
-    else CHECK(r.nd == 0 && r.nk == 1);
+    CHECK(r.nd == 0 && r.nk == (i == 1));
     resolved_free(&r);
     entries_free(&es);
   }
+  return 1;
+}
+
+/* Whatever trusts a certificate in its trust settings anchors it, self-signed or not; only the
+ * root store's own TrustRoot, which is no trust setting at all, keeps the spec's self-signed test,
+ * and unparseable bytes anchor nothing. */
+static int t_trusted_result_anchors_any(void) {
+  rcase c; resolved r;
+  rc_init(&c);
+  rc_add(&c, D_ADMIN, F_inter, R_TRUST_ROOT);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_inter));
+  resolved_free(&r);
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_inter, -1);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 0);
+  resolved_free(&r);
+  rc_add(&c, D_SYSREC, F_inter, -1);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1);
+  resolved_free(&r);
+  rc_init(&c);
+  rc_add(&c, D_ADMIN, F_junk, R_TRUST_ROOT);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 0);
+  resolved_free(&r);
   return 1;
 }
 
@@ -2349,8 +2386,8 @@ int main(int argc, char **argv) {
   RUN(user_definitive_beats_admin);
   RUN(user_unspecified_falls_through);
   RUN(system_is_trustroot);
-  RUN(trustroot_needs_selfsigned);
-  RUN(trustasroot_needs_not_selfsigned);
+  RUN(trustroot_anchors_any);
+  RUN(trustasroot_anchors_either);
   RUN(deny_unparseable_by_sha256);
   RUN(deny_missing_by_sha1);
   RUN(deny_removes_from_both);
@@ -2368,7 +2405,8 @@ int main(int argc, char **argv) {
   RUN(default_root_record);
   RUN(default_root_after_key_only_record);
   RUN(default_root_uses_is_root_cert);
-  RUN(invalid_record_fails);
+  RUN(invalid_record_anchors);
+  RUN(trusted_result_anchors_any);
   RUN(result_out_of_range_decides);
   RUN(entries_add_in_memory);
   RUN(unread_settings_unspecified);

@@ -78,9 +78,9 @@ static int decides(enum result r) {
   return r != R_INVALID && r != R_UNSPECIFIED;
 }
 
-/* cert_result's outcomes that deny: a Deny, and an Invalid that ended the search. */
+/* cert_result's outcome that denies: a Deny (TPCertInfo.cpp:1569-1572). */
 static int fails(enum result r) {
-  return r == R_DENY || r == R_INVALID;
+  return r == R_DENY;
 }
 
 /* A record (not a candidate, not a default-root record). */
@@ -125,12 +125,14 @@ static int domain_result(const entries *in, const ident *id, const ident *s, enu
  * system records, in Apple's order (SecTrustSettingsEvaluateCert, SecTrustSettings.cpp:489-523):
  * the first that decides. A domain whose setting applies but leaves the Result Invalid writes no
  * result (TrustSettings.cpp:759), so the search ends there unless an earlier domain left it
- * Unspecified, and the TP fails the certificate (TPCertInfo.cpp:1555-1560): then R_INVALID, which
- * denies. When none decides, a certificate of the system root store is TrustRoot. *dflt is 1 when
- * a default-root record decided. */
-static enum result cert_result(const entries *in, const ident *id, const ident *s, int include_user, int *dflt) {
+ * Unspecified: then R_INVALID, which 10.9's TP trusts (see anchors). When none decides, a
+ * certificate of the system root store is TrustRoot, and *store is 1. *dflt is 1 when a
+ * default-root record decided. */
+static enum result cert_result(const entries *in, const ident *id, const ident *s, int include_user, int *dflt,
+                               int *store) {
   static const enum domain order[] = { D_USER, D_ADMIN, D_SYSREC };
   int d, k; enum result r, carried = R_INVALID;
+  *store = 0;
   for (d = include_user ? 0 : 1; d < 3; d++) {
     if (!domain_result(in, id, s, order[d], dflt, &r)) continue;
     if (decides(r)) return r;
@@ -139,7 +141,7 @@ static enum result cert_result(const entries *in, const ident *id, const ident *
   }
   *dflt = 0;
   for (k = 0; k < in->n; k++)
-    if (id[k].active && in->e[k].dom == D_SYSTEM && same_cert(&id[k], s)) return R_TRUST_ROOT;
+    if (id[k].active && in->e[k].dom == D_SYSTEM && same_cert(&id[k], s)) { *store = 1; return R_TRUST_ROOT; }
   return R_UNSPECIFIED;
 }
 
@@ -160,12 +162,17 @@ static void ident_of(span der, ident *o) {
   o->ss = der_is_root_cert(der);
 }
 
-/* Step 3: does this result anchor this entry's certificate? */
-static int anchors(const entry *e, enum result r) {
-  int ss;
+/* Step 3: does this result anchor this entry's certificate? A trust setting that ended the search
+ * with anything but Deny or Unspecified ends 10.9's chain there, trusted, self-signed or not:
+ * TrustRoot and TrustAsRoot by name, Invalid and any other value through CSSMERR_TP_INTERNAL_ERROR
+ * with the chain marked verified by trust settings (TPCertInfo.cpp:1555-1588), which
+ * CertGroupVerify reports as success (tpCertGroup.cpp:696-707). The root store's own TrustRoot is
+ * no trust setting: it anchors a certificate only when the spec's self-signed test holds (issuer
+ * bytes equal subject bytes). Unparseable bytes anchor nothing. */
+static int anchors(const entry *e, enum result r, int store) {
   if (!e->der.n || !e->der_parseable) return 0;
-  ss = der_self_signed(e->der);
-  return (r == R_TRUST_ROOT && ss == 1) || (r == R_TRUST_AS_ROOT && ss == 0);
+  if (store) return r == R_TRUST_ROOT && der_self_signed(e->der) == 1;
+  return r != R_DENY && r != R_UNSPECIFIED;
 }
 
 struct bctx { const lines *deny; span *v; int n, cap, oom; };
@@ -188,17 +195,17 @@ static int bundle_cb(span der, void *ctx) {
 }
 
 /* A bundle certificate that no record holding its bytes names, nor any candidate: only a
- * default-root record can reach it. A Deny from one, or an Invalid that ends the search, denies
- * it; a TrustRoot leaves it where it is, a bundle anchor. */
+ * default-root record can reach it. A Deny from one denies it; anything else leaves it where it
+ * is, a bundle anchor. */
 struct dctx { const entries *in; const ident *id; int include_user; lines *deny; int oom; };
 
 static int bundle_default_cb(span der, void *ctx) {
-  struct dctx *c = ctx; ident s; int k, dflt;
+  struct dctx *c = ctx; ident s; int k, dflt, store;
   ident_of(der, &s);
   if (has_record_der(c->in, c->id, &s)) return 0;
   for (k = 0; k < c->in->n; k++)
     if (c->id[k].active && c->in->e[k].dom == D_CAND && same_cert(&c->id[k], &s)) return 0;
-  if (fails(cert_result(c->in, c->id, &s, c->include_user, &dflt)) && dflt
+  if (fails(cert_result(c->in, c->id, &s, c->include_user, &dflt, &store)) && dflt
       && deny_both(c->deny, s.s256, s.s1)) {
     c->oom = 1; return 1;
   }
@@ -242,10 +249,10 @@ int resolve(const entries *in, span bundle_text, int bundle_ok, span *ca_deny_ce
    * anchor (step 3). */
   for (i = 0; i < in->n; i++) {
     const entry *e = &in->e[i];
-    enum result r; int dflt;
+    enum result r; int dflt, store;
     if (!id[i].active || e->default_root) continue;
     if (e->dom == D_CAND && (!any_default || has_record_der(in, id, &id[i]))) continue;
-    r = cert_result(in, id, &id[i], include_user, &dflt);
+    r = cert_result(in, id, &id[i], include_user, &dflt, &store);
     if (e->dom == D_CAND && !dflt) continue;
     if (fails(r)) {
       /* Both hashes when any active record or root-store entry for this certificate has its
@@ -256,7 +263,7 @@ int resolve(const entries *in, span bundle_text, int bundle_ok, span *ca_deny_ce
         if (id[k].active && id[k].has_der && in->e[k].dom != D_CAND && same_cert(&id[k], &id[i])) w = k;
       if (id[w].has_der ? deny_both(&deny, id[w].s256, id[w].s1)
                         : push_line(&deny, "sha1", id[w].s1, 20)) goto oom;
-    } else if (anchors(e, r)) {
+    } else if (anchors(e, r, store)) {
       cand[ncand++] = i;
     }
   }

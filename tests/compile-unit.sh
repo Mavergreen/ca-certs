@@ -15,7 +15,7 @@ ${CC:-cc} -std=c99 -Wall -Werror -o "$T/unit" "$R/tests/compile/unit.c" "$@" || 
 "$T/unit" "$R/tests/fixtures/compile" > "$T/out" || { cat "$T/out"; fail "unit driver reported failures"; }
 cat "$T/out"
 for name in sha_vectors der_fields_selfsigned der_fields_intermediate der_garbage pem_crlf_and_trailer parse_minimal parse_empty_array parse_missing_and_unparseable parse_absolute_cert_paths parse_signed_allowederror parse_domain_fails parse_rejects_unknown_key ssl_result_rules \
-    user_definitive_beats_admin user_unspecified_falls_through system_is_trustroot trustroot_needs_selfsigned trustasroot_needs_not_selfsigned deny_unparseable_by_sha256 deny_missing_by_sha1 \
+    user_definitive_beats_admin user_unspecified_falls_through system_is_trustroot trustroot_anchors_any trustasroot_anchors_either deny_unparseable_by_sha256 deny_missing_by_sha1 \
     deny_removes_from_both ca_deny_adds same_subject_only_denied_dropped domain_fails_keeps_others system_output_ignores_user deny_has_both_hashes bad_bundle_empty \
     dup_entries_first_definitive missing_user_trustroot_over_admin_deny missing_user_deny_over_admin_trustroot system_deny_dict_still_trustroot \
     entries_add_in_memory unread_settings_unspecified \
@@ -26,6 +26,6 @@ for name in sha_vectors der_fields_selfsigned der_fields_intermediate der_garbag
     duplicate_key_last_wins entries_truncate_keeps_head user_plist_filename_filter orphan_user_plist_ignored alias_uuid_ignored mapper_error_fails_listing prune_keeps_on_error_and_late_plist unreadable_user_plist_decision \
     remove_uid_removes_dir system_record_rules default_root_record result_out_of_range_decides plist_lowercase_key_ignored plist_default_root_record plist_result_out_of_range keychain_file_owned_regular watchdog_exits remove_uid_if_error_one_line der_rejects_malformed \
     der_rejects_nonminimal_length pem_callback_stop_and_empty_block parse_tabs_and_crlf parse_failure_after_dicts parse_line_limits \
-    prune_strays_and_no_needless_listing default_root_after_key_only_record is_root_cert_normalizes default_root_uses_is_root_cert keychain_dir_owned_real invalid_record_fails; do
+    prune_strays_and_no_needless_listing default_root_after_key_only_record is_root_cert_normalizes default_root_uses_is_root_cert keychain_dir_owned_real invalid_record_anchors trusted_result_anchors_any; do
   grep -qx "ok $name" "$T/out" || fail "missing: ok $name"
 done

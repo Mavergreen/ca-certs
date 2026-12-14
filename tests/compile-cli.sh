@@ -555,7 +555,7 @@ pcompile "$O" "$T/bundle.pem" "$T/noblocked" --entries "$T/sys/entries" --admin-
 deny_lines "$INTER_DENY"
 cmp -s "$O/system/current/deny" "$T/want-deny" || fail "plist_key_and_result_rules_cli: lower: deny: $(cat "$O/system/current/deny")"
 cmp -s "$O/system/current/keychain-anchors.pem" "$T/root.pem" || fail "plist_key_and_result_rules_cli: lower: root not anchored"
-scenario "admin Result 7 then Deny: 7 is final and decides; the system Deny never counts, and nothing anchors"
+scenario "admin Result 7 then Deny: 7 is final and decides; the system Deny never counts, and 10.9's TP trusts the root where it sits"
 O="$T/k2"
 R7='<array><dict><key>kSecTrustSettingsResult</key><integer>7</integer></dict><dict><key>kSecTrustSettingsResult</key><integer>3</integer></dict></array>'
 tsplist "$T/sys/r7.plist" "$(tsentry "$FX/root.der" "$R7")"
@@ -564,7 +564,7 @@ pcompile "$O" "$T/bundle.pem" "$T/noblocked" --entries "$T/sys/entries" --admin-
   || fail "plist_key_and_result_rules_cli: r7: exit $?: $(cat "$T/err")"
 [ ! -s "$T/err" ] || fail "plist_key_and_result_rules_cli: r7: stderr: $(cat "$T/err")"
 cmp -s "$O/system/current/deny" "$T/want-deny" || fail "plist_key_and_result_rules_cli: r7: deny: $(cat "$O/system/current/deny")"
-[ ! -s "$O/system/current/keychain-anchors.pem" ] || fail "plist_key_and_result_rules_cli: r7: root anchored"
+cmp -s "$O/system/current/keychain-anchors.pem" "$T/root.pem" || fail "plist_key_and_result_rules_cli: r7: root not anchored"
 echo "ok plist_key_and_result_rules_cli"
 
 scenario "uid_dir_written_when_voided (portable): a malformed user plist voids the user domain, and uid/N is still published, with one stderr line; exit 0"
