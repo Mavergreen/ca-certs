@@ -25,6 +25,7 @@ set -eu
 R="$(cd "$(dirname "$0")/.." && pwd)"
 . "$R/tests/lib/assert.sh"
 . "$R/tests/lib/ssl-denied.sh"
+. "$R/tests/lib/keychain-state.sh"
 T="$(mktemp -d "${TMPDIR:-/tmp}/caonbox-compile.XXXXXX")"
 added=no
 user_added=""   # the user-domain test certificates added for $TU, as "PEM SHA1" lines
@@ -43,6 +44,17 @@ authdb_diag() {  # the right's current definition, for a failure message
 }
 # platform: a user-domain trust change can wait for an authorization nobody can give (a CI run on macOS 26 hung so); bounded SECONDS CMD... kills CMD after SECONDS, so the test fails instead
 bounded() { s="$1"; shift; perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$s" "$@"; }
+as_tu() { bounded 60 sudo -H -u "$TU" "$@"; }
+kc_read() {  # list|default OUT: $TU's search list or default keychain, parsed into OUT; 1 (the raw answer in OUT.raw) when unreadable
+  _st=0
+  if [ "$1" = list ]; then
+    as_tu security list-keychains -d user > "$2.raw" 2>&1 || _st=$?
+    kc_list_parse "$_st" "$2.raw" > "$2"
+  else
+    as_tu security default-keychain -d user > "$2.raw" 2>&1 || _st=$?
+    kc_default_parse "$_st" "$2.raw" > "$2"
+  fi
+}
 cleanup() {
   st=$?
   trap '' HUP INT TERM
@@ -66,21 +78,25 @@ cleanup() {
     fi
   fi
   if [ "$kc_listed" = yes ]; then
-    set --
-    while IFS= read -r k; do set -- "$@" "$k"; done < "$T/kc-list-paths"
-    if ! bounded 60 sudo -H -u "$TU" security list-keychains -d user -s "$@"; then
-      printf 'FAIL: compile-onbox: could not restore the keychain search list of %s; it was:\n%s\n' "$TU" "$(cat "$T/kc-list-before")" >&2
+    if ! kc_set_list as_tu "$T/kc-list-paths"; then
+      printf 'FAIL: compile-onbox: could not restore the keychain search list of %s; it was:\n%s\n' "$TU" "$(cat "$T/kc-list-paths")" >&2
       st=1
-    elif ! bounded 60 sudo -H -u "$TU" security list-keychains -d user > "$T/kc-list-after" \
-      || ! diff "$T/kc-list-before" "$T/kc-list-after" >&2; then
-      printf 'FAIL: compile-onbox: the keychain search list of %s does not read back as it was saved before the run (diff above, if any); saved:\n%s\n' "$TU" "$(cat "$T/kc-list-before")" >&2
+    elif ! kc_read list "$T/kc-list-after" || ! diff "$T/kc-list-paths" "$T/kc-list-after" >&2; then
+      printf 'FAIL: compile-onbox: the keychain search list of %s does not read back as it was saved before the run (diff above, if any); saved:\n%s\nnow:\n%s\n' \
+        "$TU" "$(cat "$T/kc-list-paths")" "$(cat "$T/kc-list-after.raw")" >&2
       st=1
     else
       kc_listed=no
     fi
-    if ! bounded 60 sudo -H -u "$TU" security default-keychain -d user > "$T/kc-default-after" \
-      || ! diff "$T/kc-default-before" "$T/kc-default-after" >&2; then
-      printf 'FAIL: compile-onbox: the default keychain of %s does not read back as it was saved before the run (diff above, if any); saved:\n%s\n' "$TU" "$(cat "$T/kc-default-before")" >&2
+    # platform: on Mac OS X 10.9, a keychain created for a user with no default keychain becomes the default (Security StorageManager::created), so a saved "none" must be put back too
+    if ! kc_read default "$T/kc-default-after"; then
+      printf 'FAIL: compile-onbox: could not read the default keychain of %s: %s\n' "$TU" "$(cat "$T/kc-default-after.raw")" >&2
+      st=1
+    elif ! cmp -s "$T/kc-default-before" "$T/kc-default-after" \
+      && { ! kc_set_default as_tu "$(cat "$T/kc-default-before")" || ! kc_read default "$T/kc-default-after" \
+           || ! cmp -s "$T/kc-default-before" "$T/kc-default-after"; }; then
+      printf 'FAIL: compile-onbox: the default keychain of %s does not read back as it was saved before the run; saved: %s; now: %s\n' \
+        "$TU" "$(grep . "$T/kc-default-before" || echo none)" "$(cat "$T/kc-default-after.raw")" >&2
       st=1
     fi
   fi
@@ -213,13 +229,11 @@ else
       authdb_granted=yes
       security authorizationdb write "$AUTH_RIGHT" allow \
         || fail "user_matches_security: could not set the authorization right $AUTH_RIGHT to allow$(authdb_diag)"
-      bounded 60 sudo -H -u "$TU" security list-keychains -d user > "$T/kc-list-before" \
-        || ufail "user_matches_security: could not read the keychain search list of $TU"
-      bounded 60 sudo -H -u "$TU" security default-keychain -d user > "$T/kc-default-before" \
-        || ufail "user_matches_security: could not read the default keychain of $TU"
-      sed -n 's/^[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$T/kc-list-before" > "$T/kc-list-paths"
-      [ "$(wc -l < "$T/kc-list-paths")" = "$(wc -l < "$T/kc-list-before")" ] \
-        || ufail "user_matches_security: could not parse the keychain search list of $TU: $(cat "$T/kc-list-before")"
+      kc_read list "$T/kc-list-paths" \
+        || ufail "user_matches_security: could not read the keychain search list of $TU: $(cat "$T/kc-list-paths.raw")"
+      kc_read default "$T/kc-default-before" \
+        || ufail "user_matches_security: could not read the default keychain of $TU: $(cat "$T/kc-default-before.raw")"
+      echo "    keychain: $TU's default keychain before: $(cat "$T/kc-default-before" | grep . || echo none)"
       mkdir "$T/kc" && chown "$TU" "$T/kc" || fail "user_matches_security: could not make a directory $TU owns in $T"
       UKC="$T/kc/ca-certs-onbox.keychain"
       kc_made=yes
@@ -232,7 +246,7 @@ else
       kc_listed=yes
       bounded 60 sudo -H -u "$TU" security list-keychains -d user -s "$@" \
         || ufail "user_matches_security: could not put $UKC on the keychain search list of $TU"
-      echo "    keychain: seeding into the throwaway $UKC, first on the search list of $TU (before: $(tr -s ' \n' ' ' < "$T/kc-list-before"))"
+      echo "    keychain: seeding into the throwaway $UKC, first on the search list of $TU (before: $(tr '\n' ' ' < "$T/kc-list-paths"))"
     else
       echo "    keychain: seeding into the default keychain of $TU"
     fi
