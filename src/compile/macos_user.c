@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 #include <uuid/uuid.h>
@@ -108,22 +109,51 @@ static int cmp_name(const void *a, const void *b) {
   return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
+/* Copies the open file fd into a new file in the root-only directory tmp; its path into out. */
+static int copy_to(int fd, const char *tmp, char *out, size_t outn) {
+  static unsigned serial; char buf[65536]; int o; ssize_t r; int rc = 0;
+  if (snprintf(out, outn, "%s/%u.keychain", tmp, serial++) >= (int)outn) return -1;
+  if ((o = open(out, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)) < 0) return -1;
+  while ((r = read(fd, buf, sizeof buf)) > 0) {
+    ssize_t k = 0;
+    while (k < r) {
+      ssize_t w = write(o, buf + k, (size_t)(r - k));
+      if (w <= 0) { rc = -1; break; }
+      k += w;
+    }
+    if (rc) break;
+  }
+  if (r < 0) rc = -1;
+  if (close(o) != 0) rc = -1;
+  if (rc) unlink(out);
+  return rc;
+}
+
 int user_keychain_candidates(long uid, int (*cb)(span der, void *ctx), void *ctx) {
-  struct passwd *pw; char dir[2048], path[4096]; DIR *d; struct dirent *de;
-  char **names = NULL, **nn; int cnt = 0, cap = 0, i, rc = 0;
+  struct passwd *pw; const char *home, *hook; char dir[2048], copy[1100], tmp[] = "/tmp/ca-certs-kc.XXXXXX";
+  DIR *d; struct dirent *de; char **names = NULL, **nn; int cnt = 0, cap = 0, i, rc = 0, cwd = -1, made = 0;
   errno = 0;
   if (!(pw = getpwuid((uid_t)uid)) || !pw->pw_dir || !*pw->pw_dir) {
     if (debugging()) fprintf(stderr, "ca-certs-compile: debug: uid %ld has no home; no keychain candidates\n", uid);
     return 0;
   }
-  if (snprintf(dir, sizeof dir, "%s/Library/Keychains", pw->pw_dir) >= (int)sizeof dir) return 0;
-  if (!user_keychain_dir_ok(pw->pw_dir, uid)) {
-    if (debugging()) fprintf(stderr, "ca-certs-compile: debug: %s: not a directory of uid %ld's (a symlink on the way, or missing); no keychain candidates\n", dir, uid);
-    return 0;
+  home = pw->pw_dir;
+  /* CA_CERTS_USER_HOME (a test hook) stands in for the user's home. */
+  if ((hook = getenv("CA_CERTS_USER_HOME")) && *hook) {
+    if (debugging()) fprintf(stderr, "ca-certs-compile: debug: CA_CERTS_USER_HOME=%s (a test hook) stands in for %s\n", hook, home);
+    home = hook;
   }
-  if (!(d = opendir(dir))) {
+  if (snprintf(dir, sizeof dir, "%s/Library/Keychains", home) >= (int)sizeof dir) return 0;
+  /* Each step opened without following a symlink, and checked by the open descriptor, so a swap
+   * after a check can send root nowhere else; the keychains are read from root-only copies. */
+  if ((cwd = open(".", O_RDONLY)) < 0) return -1;
+  if (!user_keychain_dir_enter(home, uid)) {
+    if (debugging()) fprintf(stderr, "ca-certs-compile: debug: %s: not a directory of uid %ld's (a symlink on the way, or missing); no keychain candidates\n", dir, uid);
+    goto out;
+  }
+  if (!(d = opendir("."))) {
     if (debugging()) fprintf(stderr, "ca-certs-compile: debug: %s: %s; no keychain candidates\n", dir, strerror(errno));
-    return 0;
+    goto out;
   }
   while ((de = readdir(d))) {
     size_t l = strlen(de->d_name); char *s;
@@ -140,16 +170,33 @@ int user_keychain_candidates(long uid, int (*cb)(span der, void *ctx), void *ctx
   closedir(d);
   if (rc == 0 && cnt) qsort(names, (size_t)cnt, sizeof *names, cmp_name);
   for (i = 0; rc == 0 && i < cnt; i++) {
-    struct stat st;
-    if (snprintf(path, sizeof path, "%s/%s", dir, names[i]) >= (int)sizeof path) continue;
-    /* lstat, not stat: a symlink, a FIFO or another user's file could hang or mislead root */
-    if (lstat(path, &st) != 0 || !user_keychain_ok(&st, uid)) {
-      if (debugging()) fprintf(stderr, "ca-certs-compile: debug: %s: not a regular file of uid %ld's; skipped\n", path, uid);
+    struct stat st; int fd;
+    /* O_NOFOLLOW and O_NONBLOCK, then fstat: a symlink, a FIFO or another user's file could hang
+     * or mislead root */
+    fd = open(names[i], O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0 || fstat(fd, &st) != 0 || !user_keychain_ok(&st, uid)) {
+      if (debugging()) fprintf(stderr, "ca-certs-compile: debug: %s/%s: not a regular file of uid %ld's; skipped\n", dir, names[i], uid);
+      if (fd >= 0) close(fd);
       continue;
     }
-    if (sec_keychain_certs(path, cb, ctx)) rc = -1;
+    if (!made) {
+      if (!mkdtemp(tmp)) { close(fd); rc = -1; break; }
+      made = 1;
+    }
+    if (copy_to(fd, tmp, copy, sizeof copy) != 0) {
+      if (debugging()) fprintf(stderr, "ca-certs-compile: debug: %s/%s: could not copy; skipped\n", dir, names[i]);
+      close(fd);
+      continue;
+    }
+    close(fd);
+    if (sec_keychain_certs(copy, cb, ctx)) rc = -1;
+    unlink(copy);
   }
   for (i = 0; i < cnt; i++) free(names[i]);
   free(names);
+out:
+  if (made) rmdir(tmp);
+  if (fchdir(cwd) != 0) rc = -1;
+  close(cwd);
   return rc;
 }

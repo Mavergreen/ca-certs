@@ -43,6 +43,8 @@ Environment:
   bad it may meet another first. The domain is void either way.
 - `CA_CERTS_TRUST_SETTINGS_DIR`: a test hook. Production mode reads the per-user plists from this
   directory instead of `/Library/Security/Trust Settings`.
+- `CA_CERTS_USER_HOME`: a test hook. Production mode reads the user's keychains below this
+  directory instead of the user's home.
 - `CA_CERTS_COMPILE`: a test seam of `ca-certs-apply`, not of the compiler. It names a compiler that this host
   runs in place of `libexec/ca-certs-compile`, in portable mode on the tree, with the admin domain read
   through the `security` export.

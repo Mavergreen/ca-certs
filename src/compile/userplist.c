@@ -5,6 +5,8 @@
 #endif
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,14 +58,18 @@ int user_keychain_ok(const struct stat *lst, long uid) {
   return S_ISREG(lst->st_mode) && (long)lst->st_uid == uid;
 }
 
-int user_keychain_dir_ok(const char *home, long uid) {
-  static const char *const rel[] = { "Library", "Library/Keychains" };
-  char p[4096]; struct stat st; size_t i;
-  for (i = 0; i < sizeof rel / sizeof *rel; i++) {
-    if (snprintf(p, sizeof p, "%s/%s", home, rel[i]) >= (int)sizeof p) return 0;
-    if (lstat(p, &st) != 0 || !S_ISDIR(st.st_mode) || (long)st.st_uid != uid) return 0;
-  }
-  return 1;
+/* Opens name in the current directory without following a symlink, and makes it the current
+ * directory when it is a directory uid owns: 1, else 0. (10.9 has no openat, so fchdir it is.) */
+static int enter_owned_dir(const char *name, long uid) {
+  struct stat st; int fd = open(name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK), ok;
+  if (fd < 0) return 0;
+  ok = fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) && (long)st.st_uid == uid && fchdir(fd) == 0;
+  close(fd);
+  return ok;
+}
+
+int user_keychain_dir_enter(const char *home, long uid) {
+  return chdir(home) == 0 && enter_owned_dir("Library", uid) && enter_owned_dir("Keychains", uid);
 }
 
 int user_unreadable_fails(int is_root, int err) {

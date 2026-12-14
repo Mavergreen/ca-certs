@@ -870,6 +870,36 @@ if [ "$darwin" = yes ]; then
     echo "ok production_user_fifo_fails_run"
   fi
 
+  scenario "production_user_keychain_symlinks_refused: a user's keychain feeds their candidates only when ~/Library, ~/Library/Keychains and the keychain itself are no symlinks; CA_CERTS_USER_HOME (a test hook) stands in for the home"
+  # platform: /System/Library/Keychains/SystemCACertificates.keychain is a keychain of intermediates, none in the root store, on Mac OS X 10.9 to 10.15
+  SCA=/System/Library/Keychains/SystemCACertificates.keychain
+  if [ "$users" = yes ] && [ -f "$SCA" ]; then
+    O="$T/w4e"; H="$T/home"; E="$T/elsewhere"
+    # platform: guarded macOS-only call -- security find-certificate only reads the keychain named
+    security find-certificate -p "$SCA" > "$T/kc.pem" || fail "production_user_keychain_symlinks_refused: no certificate in $SCA"
+    openssl x509 -in "$T/kc.pem" -outform DER -out "$T/kc.der" || fail "production_user_keychain_symlinks_refused: openssl"
+    body="$(sed -n 2p "$T/kc.pem")"
+    tsplist "$UP" "$(tsentry "$T/kc.der" '<array/>')"
+    khome() {
+      what="$1" want="$2"
+      rc=0; ( CA_CERTS_USER_HOME="$H"; export CA_CERTS_USER_HOME; prod "$O" --uid "$me" ) || rc=$?
+      [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "production_user_keychain_symlinks_refused: $what: exit $rc: $(cat "$T/err")"
+      if grep -qF "$body" "$O/uid/$me/current/keychain-anchors.pem"; then got=yes; else got=no; fi
+      [ "$got" = "$want" ] || fail "production_user_keychain_symlinks_refused: $what: anchored $got, want $want"
+    }
+    mkdir -p "$H/Library/Keychains" "$E/Keychains"
+    cp "$SCA" "$H/Library/Keychains/ca.keychain"; cp "$SCA" "$E/Keychains/ca.keychain"; cp "$SCA" "$E/ca.keychain"
+    khome "real directories" yes
+    rm "$H/Library/Keychains/ca.keychain"; ln -s "$E/ca.keychain" "$H/Library/Keychains/ca.keychain"
+    khome "the keychain a symlink" no
+    rm -r "$H/Library/Keychains"; ln -s "$E/Keychains" "$H/Library/Keychains"
+    khome "Keychains a symlink" no
+    rm -r "$H/Library"; ln -s "$E" "$H/Library"
+    khome "Library a symlink" no
+    rm -rf "$H" "$E"; rm -f "$TS"/*
+    echo "ok production_user_keychain_symlinks_refused"
+  fi
+
   scenario "production_strays_removed: production removes a uid/ entry no writer makes and no consumer reads (uid/0501, a crash's uid/<n>.tmp), on every macOS"
   O="$T/w4d"
   mkdir -p "$O/uid/0501" "$O/uid/77.tmp"

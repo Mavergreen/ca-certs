@@ -2303,22 +2303,34 @@ out:
 }
 
 /* The directories on the way to a user's keychains, below their home, must be real directories that
- * user owns: a symlink there could send root's reads anywhere. */
+ * user owns: a symlink there could send root's reads anywhere. Each is opened without following a
+ * symlink and checked by its descriptor, and the run then stands in Keychains, so a swap after the
+ * check sends it nowhere else. */
+static int enters(const char *home, long uid, const char *want) {
+  char here[1024], w[1024]; int cwd = open(".", O_RDONLY), r, ok;
+  if (cwd < 0) return -1;
+  r = user_keychain_dir_enter(home, uid);
+  ok = r == 1 ? getcwd(here, sizeof here) && realpath(want, w) && strcmp(here, w) == 0 : r == 0;
+  if (fchdir(cwd) != 0) ok = 0;
+  close(cwd);
+  return ok ? r : -1;
+}
+
 static int t_keychain_dir_owned_real(void) {
   char d[] = "/tmp/cakd.XXXXXX", p[256], q[256], o[] = "/tmp/cako.XXXXXX"; int ok = 0; long me = (long)getuid();
   if (!mkdtemp(d) || !mkdtemp(o)) return 0;
-  if (user_keychain_dir_ok(d, me) != 0) goto out;                  /* no Library */
   snprintf(p, sizeof p, "%s/Library", d);
   snprintf(q, sizeof q, "%s/Library/Keychains", d);
+  if (enters(d, me, q) != 0) goto out;                             /* no Library */
   if (mkdir(p, 0700) != 0) goto out;
-  if (user_keychain_dir_ok(d, me) != 0) goto out;                  /* no Keychains */
+  if (enters(d, me, q) != 0) goto out;                             /* no Keychains */
   if (symlink(o, q) != 0) goto out;
-  if (user_keychain_dir_ok(d, me) != 0) goto out;                  /* Keychains a symlink */
+  if (enters(d, me, q) != 0) goto out;                             /* Keychains a symlink */
   if (unlink(q) != 0 || mkdir(q, 0700) != 0) goto out;
-  if (user_keychain_dir_ok(d, me) != 1) goto out;
-  if (user_keychain_dir_ok(d, me + 1) != 0) goto out;              /* someone else's */
+  if (enters(d, me, q) != 1) goto out;
+  if (enters(d, me + 1, q) != 0) goto out;                         /* someone else's */
   if (rmdir(q) != 0 || rmdir(p) != 0 || symlink(o, p) != 0 || mkdir(q, 0700) != 0) goto out;
-  if (user_keychain_dir_ok(d, me) != 0) goto out;                  /* Library a symlink */
+  if (enters(d, me, q) != 0) goto out;                             /* Library a symlink */
   ok = 1;
 out:
   rmdir(q); unlink(p); rmdir(p); snprintf(q, sizeof q, "%s/Keychains", o); rmdir(q); rmdir(o); rmdir(d);

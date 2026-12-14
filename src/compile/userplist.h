@@ -38,15 +38,17 @@ void user_plists_free(user_plist *l, int n);
  * more published, the user's previous build kept), failing closed. */
 int user_unreadable_fails(int is_root, int err);
 
-/* A user's keychain file, by its lstat status lst, is read (as root) only when it is a regular
- * file (not a symlink, FIFO, device or directory) that uid owns: 1, else 0. */
+/* A user's keychain file, by its status lst (fstat of a descriptor opened O_NOFOLLOW), is read (as
+ * root) only when it is a regular file (not a symlink, FIFO, device or directory) that uid owns: 1,
+ * else 0. */
 struct stat;
 int user_keychain_ok(const struct stat *lst, long uid);
-/* home/Library and home/Library/Keychains, by lstat: 1 when both are directories (not symlinks)
- * that uid owns, else 0, and then the user's keychains are not read. Root opens a keychain by
- * path, so a swap after this check still reaches a file uid can name; that read is bounded by the
- * watchdog and only feeds uid's own output, whose records name certificates by hash. */
-int user_keychain_dir_ok(const char *home, long uid);
+/* Changes the current directory to home/Library/Keychains, each step opened without following a
+ * symlink and checked by its descriptor: 1 when Library and Keychains are directories (not
+ * symlinks) that uid owns, else 0, and then the user's keychains are not read. The caller restores
+ * the current directory either way. Standing in the checked directory, a swap after the check
+ * sends root nowhere else. */
+int user_keychain_dir_enter(const char *home, long uid);
 
 /* Removes OUTROOT/uid/<n> for every n (only n == only, unless only is -1) with no file in dir.
  * Each removal is decided again under the writer's lock (remove_uid_if) by a fresh listing, so a
