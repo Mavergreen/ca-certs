@@ -34,7 +34,18 @@ while read -r name k1 sha256 k2 sha1 iss; do
       by="${iss#issued-by:}"
       [ "$subj" != "$issr" ] || fail "$name: SUMS says issued by $by, but it is self-issued"
       "$OPENSSL" verify -partial_chain -CAfile "$C/$by.pem" "$C/$name.pem" > /dev/null 2>&1 || fail "$name does not verify under $by" ;;
-    *) fail "certs/SUMS: $name has no self-signed or issued-by:" ;;
+    own-key) # signed by its own key, under an issuer name whose bytes differ from the subject's
+      [ "$subj" != "$issr" ] || fail "$name: SUMS says own-key, but its issuer and subject are the same bytes"
+      "$OPENSSL" x509 -in "$C/$name.pem" -noout -pubkey > "$T/own.pub"
+      tbs="$("$OPENSSL" asn1parse -inform DER -in "$C/$name.der" | sed -n '2p')"
+      off="${tbs%%:*}"; off="$(echo "$off" | tr -d ' ')"
+      hl="$(echo "$tbs" | sed 's/.*hl= *\([0-9]*\).*/\1/')"; l="$(echo "$tbs" | sed 's/.*l= *\([0-9]*\) cons.*/\1/')"
+      dd if="$C/$name.der" of="$T/tbs.der" bs=1 skip="$off" count=$((hl + l)) 2> /dev/null
+      sig="$("$OPENSSL" asn1parse -inform DER -in "$C/$name.der" | awk '/d=1/ && /BIT STRING/ { o = $1 } END { sub(/:.*/, "", o); print o }')"
+      "$OPENSSL" asn1parse -inform DER -in "$C/$name.der" -strparse "$sig" -noout -out "$T/sig.der" 2> /dev/null
+      "$OPENSSL" dgst -sha256 -verify "$T/own.pub" -signature "$T/sig.der" "$T/tbs.der" > /dev/null 2>&1 \
+        || fail "$name: SUMS says own-key, but its own key does not verify it" ;;
+    *) fail "certs/SUMS: $name has no self-signed, own-key or issued-by:" ;;
   esac
   n=$((n + 1))
 done < "$C/SUMS"
@@ -56,7 +67,7 @@ for x in "$C"/user-*.xml "$C"/admin-*.xml; do
   esac
   [ -n "$keys" ] || [ "$(basename "$x")" = user-empty.xml ] || fail "$x has an empty trustList"
 done
-[ "$found" -eq 22 ] || fail "expected 22 user-*.xml and admin-*.xml plists, found $found"
+[ "$found" -eq 28 ] || fail "expected 28 user-*.xml and admin-*.xml plists, found $found"
 
 scenario "tc_get prints each value of a key, in order"
 mkdir -p "$T/g"; printf 'desc=d\n# expect-deny=commented\nexpect-deny=a b\nexpect-deny=c\n' > "$T/g/case"

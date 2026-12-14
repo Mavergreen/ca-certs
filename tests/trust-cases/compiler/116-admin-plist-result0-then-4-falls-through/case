@@ -1,0 +1,10 @@
+desc=Within a record a later 4 replaces an earlier Result 0, so the record is Unspecified and the search falls through to the root store, whose TrustRoot anchors only a certificate self-signed by its bytes, which i1 is not.
+entry=system certs/i1.der []
+admin-plist=certs/admin-i1-result0-then-4.xml
+admin-cert=certs/i1.der
+bundle=certs/r2.pem
+expect-output=system
+expect-keychain-anchors=none
+expect-bundle-anchors=24e6c1a006ce32e2febb5fad6222b78b7f44087c1b34445dc983bc5b04f38131
+expect-deny=none
+expect-stderr=empty
