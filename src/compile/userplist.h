@@ -1,0 +1,52 @@
+#ifndef COMPILE_USERPLIST_H
+#define COMPILE_USERPLIST_H
+#include <stdint.h>
+
+/* The user domain's files (the spec's "User domain"): in /Library/Security/Trust Settings/, a
+ * file named <UUID>.plist, the UUID in canonical 8-4-4-4-12 hex form, is the trust settings of
+ * the user whose GeneratedUID it is. Portable: the GeneratedUID-to-uid mapping is passed in. */
+
+/* 1 with the UUID's 16 bytes in uuid when name is exactly "<8-4-4-4-12 hex>.plist" (hex digits
+ * of either case, as uuid_parse takes them), else 0 (Admin.plist, anything else). */
+int user_plist_name(const char *name, uint8_t uuid[16]);
+
+/* The directory service, both ways. to_uid maps a GeneratedUID to a uid: 0 with *uid set, 1
+ * when it names no local user, -1 (errno set) when the lookup itself failed. to_uuid maps a uid
+ * to its own GeneratedUID: 0 with uuid set, 1 when there is none, -1 (errno set) on failure. */
+typedef struct {
+  int (*to_uid)(const uint8_t uuid[16], long *uid);
+  int (*to_uuid)(long uid, uint8_t uuid[16]);
+} uuid_mapper;
+
+typedef struct { long uid; char *path; } user_plist;
+
+/* Every user file in dir that is its user's own, as (uid, dir/name), sorted by uid, into a fresh
+ * *out (*n long; free with user_plists_free). A file is a user's when its UUID maps to a uid
+ * whose own GeneratedUID is that UUID, byte for byte: Apple reads only that file, so a UUID that
+ * maps to no user, or an alias that maps to one (a compatibility UUID), is ignored. Two files
+ * that still map to one uid (names differing only in case) keep the first by name (strcmp). A
+ * missing dir gives none. 0, or -1 (errno set) when dir can't be listed for another reason, a
+ * readdir fails mid-listing, a lookup fails (not "no such user") or memory ran out: a partial
+ * answer would make a live user's output look orphaned. */
+int user_plists_list(const char *dir, const uuid_mapper *map, user_plist **out, int *n);
+void user_plists_free(user_plist *l, int n);
+
+/* A user file that can't be opened or read, with errno err (the final review's C2): 0 when the
+ * user is skipped silently (nothing written, nothing removed): ENOENT, the user has no file (it
+ * went since the listing), or EACCES not as root, another user's file is not ours to read. 1 for
+ * any other failure, EACCES as root included: the run fails (one stderr line, exit 1, nothing
+ * more published, the user's previous build kept), failing closed. */
+int user_unreadable_fails(int is_root, int err);
+
+/* A user's keychain file, by its lstat status lst, is read (as root) only when it is a regular
+ * file (not a symlink, FIFO, device or directory) that uid owns (the final review's I3): 1, else 0. */
+struct stat;
+int user_keychain_ok(const struct stat *lst, long uid);
+
+/* Removes OUTROOT/uid/<n> for every n (only n == only, unless only is -1) with no file in dir.
+ * Each removal is decided again under the writer's lock (remove_uid_if) by a fresh listing, so a
+ * file that has appeared since, and a uid/<n> just written for it, are kept. When the listing
+ * fails (user_plists_list's -1), nothing is removed. 0; 1 when a removal failed; -1 (errno set)
+ * when the listing failed or memory ran out, nothing removed. */
+int user_outputs_prune(const char *outroot, const char *dir, const uuid_mapper *map, long only);
+#endif

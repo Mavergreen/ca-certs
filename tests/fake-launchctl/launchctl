@@ -1,0 +1,36 @@
+#!/bin/sh
+# platform: host-agnostic
+#   usage: launchctl SUBCOMMAND ...     (a stand-in for /bin/launchctl in tests)
+#          State in $FAKE_LAUNCHCTL_STATE: `log` gets "launchctl ARGS" for every call, and also takes
+#          the lines of anything else a test points at it (a fake compiler's calls), so order shows;
+#          `loaded` holds one label per loaded job. load [-w] PATH loads the job named PATH's file
+#          name less .plist; unload [-w] PATH unloads it, exiting 1 when it was not loaded, as the
+#          real one complains; bootout system/LABEL unloads LABEL, exiting 1 when it was not loaded;
+#          list LABEL exits 0 exactly when LABEL is loaded; stop LABEL succeeds.
+#          FAKE_LAUNCHCTL_FAIL=SUBCMD    that subcommand exits 1 and changes nothing
+set -eu
+S="${FAKE_LAUNCHCTL_STATE:?}"
+touch "$S/loaded"
+printf 'launchctl %s\n' "$*" >> "$S/log"
+cmd="$1"; shift
+if [ "$cmd" = "${FAKE_LAUNCHCTL_FAIL:-}" ]; then echo "fake launchctl: $cmd failed" >&2; exit 1; fi
+label_of() { _l="${1##*/}"; printf '%s\n' "${_l%.plist}"; }
+case "$cmd" in
+  load|unload)
+    [ "$1" != -w ] || shift
+    l="$(label_of "$1")"
+    if [ "$cmd" = load ]; then
+      grep -qx "$l" "$S/loaded" || printf '%s\n' "$l" >> "$S/loaded"
+    else
+      grep -qx "$l" "$S/loaded" || { echo "fake launchctl: $l is not loaded" >&2; exit 1; }
+      grep -vx "$l" "$S/loaded" > "$S/loaded.t" || :; mv "$S/loaded.t" "$S/loaded"
+    fi ;;
+  bootout)
+    case "$1" in system/*) ;; *) echo "fake launchctl: unsupported bootout domain $1" >&2; exit 2 ;; esac
+    l="${1#system/}"
+    grep -qx "$l" "$S/loaded" || { echo "fake launchctl: $l is not loaded" >&2; exit 1; }
+    grep -vx "$l" "$S/loaded" > "$S/loaded.t" || :; mv "$S/loaded.t" "$S/loaded" ;;
+  list) grep -qx "$1" "$S/loaded" ;;
+  stop) : ;;
+  *) echo "fake launchctl: unsupported $cmd" >&2; exit 2 ;;
+esac

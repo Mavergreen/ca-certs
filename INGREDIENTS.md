@@ -68,21 +68,30 @@ those pages with its own spelling (`nss_3_130.html`, `nss_3_126_1.html`), so the
 
 ## Trust
 
-- trust: none: provides the contract bundle and decides nothing
+- trust: compiler: compiles the family's trust from the keychain and bundle; consumers read its outputs (contract: share/ca-certs/trust-cases/CONSUMER.md)
 
 ## Conformance deviations
 
 - unlinked:components/aquatransport/version:VERSION: the custom datasource identifies an observed, mirrored download rather than a GitHub release; upstream replaces one URL in place, and trust changes are reviewed under docs/TRUST-POLICY.md #12.
-- macos-runner:release.yml:on-macos: the product's promise on current macOS is that it installs the bundle and changes no system trust settings, and only the system trust store of a current macOS can show that (docs/TRUST-POLICY.md #10); the job runs only in a publishing run, on Apple Silicon and Intel. Exit: drop the Intel leg when GitHub retires macos-26-intel, and the job when ca-certs stops supporting current macOS.
+- macos-runner:release.yml:on-macos: the product's promise on current macOS is that it installs the bundle and changes no system trust settings, and only the system trust store of a current macOS can show that (docs/TRUST-POLICY.md #10); the job runs only in a publishing run, on Intel (modern-smoke covers Apple Silicon). Exit: drop the job when GitHub retires macos-26-intel.
+- macos-runner:release.yml:modern-smoke: the arm64 proof for the arm64 ca-certs-compile slice, which launches natively only on Apple Silicon, and whose production mode reads only a real macOS's trust settings; the job runs only in a publishing run. Exit: a static proof of a C arm64 slice from Linux, as pure-Go slices have, or ca-certs no longer shipping an arm64 slice.
+- arm64:usr/local/mavergreen/ca-certs/libexec/ca-certs-compile: runs as a LaunchDaemon on Apple Silicon Macs, which may lack Rosetta; arm64 family toolchains read its outputs
 
 ## What other products can rely on
 
 - **The bundle path is a contract:** `/usr/local/mavergreen/ca-certs/etc/openssl/certs/ca-certificates.crt`.
   It is registered with ca-certs' short name in shipyard's `scripts/product-names`, and won't move.
   It holds every root Mozilla trusts for websites (`docs/TRUST-POLICY.md` #2, #3), on every macOS,
-  less any root the running Mac's admin trust settings deny for TLS (#13).
+  less everything the compiler denies: it is the system output's `bundle-anchors.pem` (#13, #15).
 - **Only root can change it:** every file under `/usr/local/mavergreen/ca-certs` is owned by root,
-  and only the installer, running as root, rewrites the bundle.
+  and only ca-certs, running as root, rewrites the bundle: the installer, or the compiler's
+  LaunchDaemon, which keeps it equal to the system output's `bundle-anchors.pem`.
+- **The compiled trust is the better source:** `/usr/local/mavergreen/ca-certs/var/trust/` holds
+  `system/current/` and, for each user with trust settings of their own, `uid/<uid>/current/`. Each
+  build is `format`, `keychain-anchors.pem`, `bundle-anchors.pem`, `deny` and `inputs`, written by
+  `libexec/ca-certs-compile` (`docs/TRUST-POLICY.md` #15). Programs that can read these files should,
+  and should follow the consumer contract, which ships as
+  `share/ca-certs/trust-cases/CONSUMER.md` with the tables that pin it.
 - **Who it's for:** programs that can't read the keychain. A program that reads the keychain too
   should let the keychain's denials win, as Mavergreen's Go toolchains do: they add the bundle to what
   they trust, never in front of the keychain.

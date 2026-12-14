@@ -161,6 +161,31 @@ jobs:
           archs="$("$LIPO" -info "$exe")"
           case "$archs" in *x86_64*arm64*|*arm64*x86_64*) ;; *) echo "::error::updater is not universal: $archs"; exit 1;; esac
 
+      - name: Build the universal compiler
+        run: |
+          set -eu
+          exe="$(sh build/build-compiler.sh)"
+          . "$SHIPYARD_SCRIPTS/lib/mach-nm.sh"
+          LIPO="$(shipyard_mach_tool lipo)"
+          archs="$("$LIPO" -info "$exe")"
+          case "$archs" in *x86_64*arm64*|*arm64*x86_64*) ;; *) echo "::error::ca-certs-compile is not universal: $archs"; exit 1;; esac
+
+      # spec: tests/compile-unit.sh, tests/compile-cli.sh -- run-repo-tests.sh below runs them too; here they fail before packaging
+      - name: Compiler tests
+        run: |
+          set -eu
+          sh tests/compile-unit.sh
+          sh tests/compile-cli.sh
+
+      # spec: tests/trust-cases/README "Compiler cases" -- the shared compiler table, every row, against
+      #       the compiler this host built (build/build-compiler.sh's $CA_BUILD/compile-host)
+      - name: Shared compiler table
+        run: |
+          set -eu
+          MAVERICKS_ROOT="$PWD"; export MAVERICKS_ROOT
+          . build/lib.sh
+          sh tests/trust-cases/run-compiler-table.sh "$CA_BUILD/compile-host"
+
       - name: Package
         env:
           VER: ${{ needs.ver.outputs.full }}
@@ -247,6 +272,9 @@ jobs:
   #       the trust store exactly. A skip (77) fails here: this job exists so that it runs. publish
   #       waits for it. A fork's pull request gets no secrets, so cannot boot the guest, and never
   #       publishes: it skips this.
+  # spec: tests/compile-onbox.sh -- then, on the system acceptance-onbox.sh's uninstall restored, the
+  #       pkg's own compiler as root against the guest's trust settings: an admin Deny, and the
+  #       ssh user's (vagrant's) user domain held against Security.framework. A skip (77) fails here too.
   on-mavericks:
     needs: [build]
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -274,6 +302,21 @@ jobs:
           if [ -n "$tag" ]; then
             gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'ca-certs-*.pkg' --dir previous
           fi
+      - name: Install shipyard
+        uses: Mavergreen/shipyard/.github/actions/install@v1
+      # spec: tests/compile-onbox.sh -- the compiler the pkg ships, as the guest's installs run it, and
+      #       the user-domain helper cross-built here for 10.9: the guest is promised no cc
+      - name: The shipped compiler, and onbox_user_dump built for 10.9
+        run: |
+          set -eu
+          pkg="$(ls dist/ca-certs-*.pkg)"
+          id="$(sh "$SHIPYARD_SCRIPTS/product-name.sh" identifier ca-certs)"
+          sh "$SHIPYARD_SCRIPTS/pkg_read.sh" payload "$pkg" "$id" "$RUNNER_TEMP/payload"
+          mkdir -p onbox
+          cp "$RUNNER_TEMP/payload/usr/local/mavergreen/ca-certs/libexec/ca-certs-compile" onbox/ca-certs-compile
+          eval "$(sh "$SHIPYARD_SCRIPTS/cc-env.sh" --sh --arch x86_64)"
+          "$CC" $CFLAGS -std=c99 -Wall -Werror -o onbox/onbox_user_dump tests/compile/onbox_user_dump.c \
+            $LDFLAGS -framework Security -framework CoreFoundation
       - uses: Mavergreen/mavericks-vm@v1
         with:
           image-key: ${{ secrets.MAVERICKS_VM_KEY }}
@@ -290,26 +333,23 @@ jobs:
               CA_CERTS_ONBOX=1 sh tests/acceptance-onbox.sh "$pkg" || status=$?
             fi
             [ "$status" -eq 0 ] || { echo "acceptance-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
+            status=0
+            sudo env CA_CERTS_ONBOX=1 CA_CERTS_COMPILE="$PWD/onbox/ca-certs-compile" \
+              CA_CERTS_ONBOX_USER_DUMP="$PWD/onbox/onbox_user_dump" CA_CERTS_ONBOX_USER="$(id -un)" \
+              CA_CERTS_ONBOX_AUTHDB=1 sh tests/compile-onbox.sh || status=$?
+            [ "$status" -eq 0 ] || { echo "compile-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
 
   # spec: tests/acceptance-onbox.sh, docs/TRUST-POLICY.md #10 -- the same acceptance on the newest
-  #       macOS, Apple Silicon and Intel, where the product installs the bundle and changes no
-  #       trust settings: the trust store unchanged throughout, the updater native to the
-  #       hardware, an upgrade from the latest published release, and an uninstall that leaves
-  #       nothing. The step checks the runner's hardware, since a label has landed on the wrong
-  #       one before. Drop the Intel leg when GitHub retires macos-26-intel.
+  #       macOS on Intel, where the product installs the bundle and changes no trust settings: the
+  #       trust store unchanged throughout, the updater native to the hardware, an upgrade from the
+  #       latest published release, and an uninstall that leaves nothing; and the macOS-only repo
+  #       tests with their Apple-tool oracles. The step checks the runner's hardware, since a label
+  #       has landed on the wrong one before. Apple Silicon is modern-smoke's. Drop this job when
+  #       GitHub retires macos-26-intel.
   on-macos:
     needs: [ver, build]
-    name: on-macos (${{ matrix.runner }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-26
-            arm64: '1'
-          - runner: macos-26-intel
-            arm64: '0'
     if: needs.ver.outputs.publish == 'yes'
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-26-intel
     timeout-minutes: 15
     permissions:
       contents: read
@@ -334,15 +374,12 @@ jobs:
           fi
       # platform: Apple-tool oracles stay on Intel; portable build/package/tests run in build on Linux.
       - name: Install shipyard for Apple-tool oracles
-        if: matrix.arm64 == '0'
         uses: Mavergreen/shipyard/.github/actions/install@v1
 
       - name: Check AquaTransport's root list against the pinned download
-        if: matrix.arm64 == '0'
         run: sh build/aquatransport-roots.sh --check aquatransport-roots.txt "$(sh build/fetch-aquatransport.sh)"
 
       - name: macOS repo tests and Apple package oracle
-        if: matrix.arm64 == '0'
         env:
           DIST: ${{ github.workspace }}/dist
         run: |
@@ -350,17 +387,17 @@ jobs:
           for test in tests/*.sh; do
             grep -q '^# platform: macOS-only' "$test" || continue
             # spec: tests/acceptance-onbox.sh -- installed-system tests run below and in the Mavericks VM.
-            case "$test" in tests/acceptance-onbox.sh|tests/aquatransport-withdrawn-onbox.sh) continue ;; esac
+            case "$test" in tests/acceptance-onbox.sh|tests/aquatransport-withdrawn-onbox.sh|tests/compile-onbox.sh) continue ;; esac
             sh "$test"
           done
 
       - name: Acceptance on this runner's macOS
         env:
-          WANT_ARM64: ${{ matrix.arm64 }}
+          WANT_ARM64: '0'
         run: |
           set -eu
           got="$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)"
-          [ "$got" = "$WANT_ARM64" ] || { echo "::error::hw.optional.arm64 is $got, want $WANT_ARM64: this runner is not the hardware its leg tests"; exit 1; }
+          [ "$got" = "$WANT_ARM64" ] || { echo "::error::hw.optional.arm64 is $got, want $WANT_ARM64: this runner is not the hardware this job tests"; exit 1; }
           pkg="$(ls dist/ca-certs-*.pkg)"
           prev="$(ls previous/ca-certs-*.pkg 2>/dev/null || :)"
           status=0
@@ -370,6 +407,139 @@ jobs:
             CA_CERTS_ONBOX=1 sh tests/acceptance-onbox.sh "$pkg" || status=$?
           fi
           [ "$status" -eq 0 ] || { echo "acceptance-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
+
+      # spec: tests/compile-onbox.sh -- last, on the system acceptance-onbox.sh's uninstall restored: the
+      #       pkg's compiler, thinned to this runner's slice so nothing else can stand in for it, as
+      #       root against this Mac's trust settings. A skip (77) fails here. On 11 and later its
+      #       user-domain cases report SKIP and pass: outcome (b) of the Task 0 spike.
+      - name: The shipped compiler on this runner's trust settings
+        env:
+          SLICE: x86_64
+        run: |
+          set -eu
+          pkg="$(ls dist/ca-certs-*.pkg)"
+          id="$(sh "$SHIPYARD_SCRIPTS/product-name.sh" identifier ca-certs)"
+          sh "$SHIPYARD_SCRIPTS/pkg_read.sh" payload "$pkg" "$id" "$RUNNER_TEMP/payload"
+          exe="$RUNNER_TEMP/ca-certs-compile-$SLICE"
+          lipo "$RUNNER_TEMP/payload/usr/local/mavergreen/ca-certs/libexec/ca-certs-compile" -thin "$SLICE" -output "$exe"
+          status=0
+          sudo env CA_CERTS_ONBOX=1 CA_CERTS_COMPILE="$exe" CA_CERTS_ONBOX_USER="$(id -un)" \
+            sh tests/compile-onbox.sh || status=$?
+          [ "$status" -eq 0 ] || { echo "compile-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
+
+  # spec: tests/acceptance-onbox.sh, docs/TRUST-POLICY.md #10 -- the arm64 proof: the same acceptance
+  #       on the newest macOS on Apple Silicon, then the pkg's arm64 compiler run once on the
+  #       installed product, in production mode, and its outputs read back, then tests/compile-onbox.sh
+  #       with that slice. Only a publishing run spends the runner; publish waits for it.
+  modern-smoke:
+    needs: [ver, build]
+    if: needs.ver.outputs.publish == 'yes'
+    runs-on: macos-26
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ca-certs-dist
+          path: dist
+      - name: The latest published release, to upgrade from
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p previous
+          tag="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 1 \
+            --json tagName --jq '.[0].tagName // empty')"
+          if [ -n "$tag" ]; then
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'ca-certs-*.pkg' --dir previous
+          fi
+
+      - name: Acceptance on this runner's macOS
+        env:
+          WANT_ARM64: '1'
+        run: |
+          set -eu
+          got="$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)"
+          [ "$got" = "$WANT_ARM64" ] || { echo "::error::hw.optional.arm64 is $got, want $WANT_ARM64: this runner is not the hardware this job tests"; exit 1; }
+          pkg="$(ls dist/ca-certs-*.pkg)"
+          prev="$(ls previous/ca-certs-*.pkg 2>/dev/null || :)"
+          status=0
+          if [ -n "$prev" ]; then
+            CA_CERTS_ONBOX=1 sh tests/acceptance-onbox.sh "$pkg" "$prev" || status=$?
+          else
+            CA_CERTS_ONBOX=1 sh tests/acceptance-onbox.sh "$pkg" || status=$?
+          fi
+          [ "$status" -eq 0 ] || { echo "acceptance-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
+
+      # spec: tests/package-pkg.sh pkg_has_build0 -- the outputs every consumer reads, compiled on the installed product
+      - name: The arm64 compiler on the installed pkg
+        run: |
+          set -eu
+          pkg="$(ls dist/ca-certs-*.pkg)"
+          tree=/usr/local/mavergreen/ca-certs
+          sudo installer -pkg "$pkg" -target /
+          status=0
+          (
+            set -eu
+            err() { echo "::error::$*"; exit 1; }
+            rc=0; sudo arch -arm64 "$tree/libexec/ca-certs-compile" 2> "$RUNNER_TEMP/compile.err" || rc=$?
+            cat "$RUNNER_TEMP/compile.err"
+            [ "$rc" -eq 0 ] || err "the arm64 ca-certs-compile exited $rc"
+            # spec: payload/libexec/ca-certs-lib.sh ca_compile -- the postinstall and the daemon's RunAtLoad compile too, so any build-<n> may be current
+            sys="$tree/var/trust/system"
+            cur="$(readlink "$sys/current")" || err "system/current is not a symlink"
+            case "$cur" in build-[0-9]*) ;; *) err "system/current is '$cur', not build-<n>" ;; esac
+            case "${cur#build-}" in *[!0-9]*) err "system/current is '$cur', not build-<n>" ;; esac
+            b="$sys/$cur"
+            [ -d "$b" ] || err "system/current names $cur, which does not exist"
+            [ "$(cat "$b/format")" = "mavergreen-trust 1" ] || err "$cur's format is not the single line 'mavergreen-trust 1'"
+            if grep -v -E '^(sha256 [0-9a-f]{64}|sha1 [0-9a-f]{40})$' "$b/deny" | grep -q .; then
+              err "$cur's deny has a line other than 'sha256 <hex>' or 'sha1 <hex>'"
+            fi
+            LC_ALL=C sort -u -c "$b/deny" || err "$cur's deny is not sorted without duplicates"
+            for f in keychain-anchors.pem bundle-anchors.pem; do
+              d="$RUNNER_TEMP/split-$f"; mkdir -p "$d"
+              awk -v d="$d" '/-----BEGIN CERTIFICATE-----/ { n++; o = sprintf("%s/%05d.pem", d, n) } o { print > o } /-----END CERTIFICATE-----/ { close(o); o = "" }' "$b/$f"
+              n=0
+              for p in "$d"/*.pem; do
+                [ -f "$p" ] || continue
+                openssl x509 -noout -in "$p" || err "$f holds a certificate openssl cannot parse: $p"
+                n=$((n + 1))
+              done
+              [ "$n" -eq "$(grep -c -e '-----BEGIN CERTIFICATE-----' "$b/$f" || :)" ] || err "$f has a BEGIN without its END"
+              echo "$f: $n certificates"
+            done
+            [ -s "$b/bundle-anchors.pem" ] || err "$cur's bundle-anchors.pem is empty"
+            [ -s "$b/inputs" ] || err "$cur's inputs is empty"
+          ) || status=$?
+          sudo /usr/local/bin/mavergreen uninstall ca-certs
+          [ "$status" -eq 0 ]
+
+      - name: Install shipyard
+        uses: Mavergreen/shipyard/.github/actions/install@v1
+
+      # spec: tests/compile-onbox.sh -- last, on the system acceptance-onbox.sh's uninstall restored: the
+      #       pkg's compiler, thinned to this runner's slice so nothing else can stand in for it, as
+      #       root against this Mac's trust settings. A skip (77) fails here. On 11 and later its
+      #       user-domain cases report SKIP and pass: outcome (b) of the Task 0 spike.
+      - name: The shipped compiler on this runner's trust settings
+        env:
+          SLICE: arm64
+        run: |
+          set -eu
+          pkg="$(ls dist/ca-certs-*.pkg)"
+          id="$(sh "$SHIPYARD_SCRIPTS/product-name.sh" identifier ca-certs)"
+          sh "$SHIPYARD_SCRIPTS/pkg_read.sh" payload "$pkg" "$id" "$RUNNER_TEMP/payload"
+          exe="$RUNNER_TEMP/ca-certs-compile-$SLICE"
+          lipo "$RUNNER_TEMP/payload/usr/local/mavergreen/ca-certs/libexec/ca-certs-compile" -thin "$SLICE" -output "$exe"
+          status=0
+          sudo env CA_CERTS_ONBOX=1 CA_CERTS_COMPILE="$exe" CA_CERTS_ONBOX_USER="$(id -un)" \
+            sh tests/compile-onbox.sh || status=$?
+          [ "$status" -eq 0 ] || { echo "compile-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
 
   scan:
     needs: [ver, build]
@@ -384,7 +554,7 @@ jobs:
       SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
 
   publish:
-    needs: [ver, version-check, build, scan, on-mavericks, on-macos]
+    needs: [ver, version-check, build, scan, on-mavericks, on-macos, modern-smoke]
     if: needs.ver.outputs.publish == 'yes'
     permissions:
       contents: write

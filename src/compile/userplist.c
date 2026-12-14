@@ -1,0 +1,169 @@
+/* The user domain's files: which files in the Trust Settings directory are users', and whose. */
+#define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
+#include <dirent.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "userplist.h"
+#include "write.h"
+
+static int hexval(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+int user_plist_name(const char *name, uint8_t uuid[16]) {
+  static const char form[] = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx.plist";
+  uint8_t u[16]; size_t i; int k = 0;
+  if (strlen(name) != sizeof form - 1) return 0;
+  for (i = 0; i < sizeof form - 1; i++) {
+    if (form[i] == 'x') {
+      if (hexval(name[i]) < 0) return 0;
+    } else if (name[i] != form[i]) {
+      return 0;
+    }
+  }
+  for (i = 0; i < 36; i++) {
+    if (name[i] == '-') continue;
+    if (k % 2) u[k / 2] = (uint8_t)(u[k / 2] | hexval(name[i]));
+    else u[k / 2] = (uint8_t)(hexval(name[i]) << 4);
+    k++;
+  }
+  memcpy(uuid, u, 16);
+  return 1;
+}
+
+static int by_uid_then_path(const void *a, const void *b) {
+  const user_plist *x = a, *y = b;
+  if (x->uid != y->uid) return x->uid < y->uid ? -1 : 1;
+  return strcmp(x->path, y->path);
+}
+
+void user_plists_free(user_plist *l, int n) {
+  int i;
+  for (i = 0; i < n; i++) free(l[i].path);
+  free(l);
+}
+
+int user_keychain_ok(const struct stat *lst, long uid) {
+  return S_ISREG(lst->st_mode) && (long)lst->st_uid == uid;
+}
+
+int user_unreadable_fails(int is_root, int err) {
+  if (err == ENOENT) return 0;
+  if (err == EACCES && !is_root) return 0;
+  return 1;
+}
+
+int user_plists_list(const char *dir, const uuid_mapper *map, user_plist **out, int *n) {
+  DIR *d; struct dirent *de; user_plist *l = NULL, *nl; int cnt = 0, cap = 0, i, k;
+  *out = NULL; *n = 0;
+  if (!(d = opendir(dir))) return errno == ENOENT ? 0 : -1;
+  for (;;) {
+    uint8_t u[16], own[16]; long uid; size_t pn; char *p; int m;
+    errno = 0;
+    if (!(de = readdir(d))) {
+      if (errno) goto fail;   /* a partial listing would make live users look gone */
+      break;
+    }
+    if (!user_plist_name(de->d_name, u)) continue;
+    if ((m = map->to_uid(u, &uid)) < 0) goto fail;
+    if (m > 0) continue;   /* no such user */
+    if ((m = map->to_uuid(uid, own)) < 0) goto fail;
+    if (m > 0 || memcmp(own, u, sizeof u) != 0) continue;   /* an alias */
+    if (cnt == cap) {
+      int nc = cap ? cap * 2 : 8;
+      if (!(nl = realloc(l, (size_t)nc * sizeof *nl))) goto oom;
+      l = nl; cap = nc;
+    }
+    pn = strlen(dir) + strlen(de->d_name) + 2;
+    if (!(p = malloc(pn))) goto oom;
+    snprintf(p, pn, "%s/%s", dir, de->d_name);
+    l[cnt].uid = uid; l[cnt].path = p; cnt++;
+  }
+  closedir(d);
+  if (cnt) qsort(l, (size_t)cnt, sizeof *l, by_uid_then_path);
+  /* one file per uid: the first by name */
+  for (i = 0, k = 0; i < cnt; i++) {
+    if (k > 0 && l[k - 1].uid == l[i].uid) { free(l[i].path); continue; }
+    l[k++] = l[i];
+  }
+  *out = l; *n = k;
+  return 0;
+oom:
+  errno = ENOMEM;
+fail:
+  {
+    int e = errno ? errno : EIO;
+    closedir(d);
+    user_plists_free(l, cnt);
+    errno = e;
+  }
+  return -1;
+}
+
+/* still_gone for remove_uid_if: 1 when dir holds no file of uid's, by a fresh listing. */
+typedef struct { const char *dir; const uuid_mapper *map; } prune_ctx;
+static int no_file_for(long uid, void *ctx) {
+  const prune_ctx *c = ctx; user_plist *l; int n, i, gone = 1;
+  if (user_plists_list(c->dir, c->map, &l, &n)) return -1;
+  for (i = 0; i < n; i++) if (l[i].uid == uid) gone = 0;
+  user_plists_free(l, n);
+  return gone;
+}
+
+static int parse_uid_name(const char *s, long *uid) {
+  long v = 0;
+  if (!*s) return -1;
+  for (; *s; s++) {
+    if (*s < '0' || *s > '9') return -1;
+    v = v * 10 + (*s - '0');
+    if (v > 2147483647L) return -1;
+  }
+  *uid = v;
+  return 0;
+}
+
+int user_outputs_prune(const char *outroot, const char *dir, const uuid_mapper *map, long only) {
+  user_plist *l = NULL; long *have = NULL, *nh, u; int n = 0, cnt = 0, cap = 0, i, j, rc = 0;
+  char *ud; size_t un; DIR *d; struct dirent *de; prune_ctx pc;
+  if (user_plists_list(dir, map, &l, &n)) return -1;
+  un = strlen(outroot) + 5;
+  if (!(ud = malloc(un))) { user_plists_free(l, n); errno = ENOMEM; return -1; }
+  snprintf(ud, un, "%s/uid", outroot);
+  d = opendir(ud);
+  free(ud);
+  if (d) {
+    while ((de = readdir(d))) {
+      if (parse_uid_name(de->d_name, &u)) continue;   /* ".", "..", "<n>.tmp" */
+      if (only >= 0 && u != only) continue;
+      if (cnt == cap) {
+        int nc = cap ? cap * 2 : 8;
+        if (!(nh = realloc(have, (size_t)nc * sizeof *nh))) {
+          closedir(d); free(have); user_plists_free(l, n); errno = ENOMEM; return -1;
+        }
+        have = nh; cap = nc;
+      }
+      have[cnt++] = u;
+    }
+    closedir(d);
+  }
+  /* an incomplete view of out/uid only leaves a dir for the next run */
+  pc.dir = dir; pc.map = map;
+  for (i = 0; i < cnt; i++) {
+    for (j = 0; j < n && l[j].uid != have[i]; j++) {}
+    if (j < n) continue;
+    if (remove_uid_if(outroot, (int)have[i], no_file_for, &pc)) rc = 1;
+  }
+  free(have);
+  user_plists_free(l, n);
+  return rc;
+}
+

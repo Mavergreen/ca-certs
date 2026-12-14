@@ -1,0 +1,278 @@
+/* Resolution, as the spec's "Resolution" section states it. A certificate is identified by the
+ * SHA-256 of its DER; a missing:<sha1> entry, having no bytes, matches by SHA-1. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "resolve.h"
+#include "der.h"
+#include "pem.h"
+#include "sha.h"
+
+typedef struct { char **v; int n, cap; } lines;
+
+typedef struct {
+  uint8_t s256[32], s1[20];
+  int has_der;  /* else only s1, from a missing:<sha1> entry */
+  int ss;       /* 1 when the bytes parse and are self-signed (Apple's isRootCert) */
+  int active;   /* its domain enumerated, and not a user entry in the system output */
+} ident;
+static void hexify(char *o, const char *alg, const uint8_t *d, size_t dn) {
+  size_t i, al = strlen(alg);
+  memcpy(o, alg, al); o[al] = ' ';
+  for (i = 0; i < dn; i++) sprintf(o + al + 1 + 2 * i, "%02x", d[i]);
+}
+
+static int push_line(lines *l, const char *alg, const uint8_t *d, size_t dn) {
+  char *s;
+  if (l->n == l->cap) {
+    int nc = l->cap ? l->cap * 2 : 16;
+    char **nv = realloc(l->v, (size_t)nc * sizeof *nv);
+    if (!nv) return -1;
+    l->v = nv; l->cap = nc;
+  }
+  s = malloc(strlen(alg) + 1 + 2 * dn + 1);
+  if (!s) return -1;
+  hexify(s, alg, d, dn);
+  l->v[l->n++] = s;
+  return 0;
+}
+
+static int deny_both(lines *l, const uint8_t s256[32], const uint8_t s1[20]) {
+  return push_line(l, "sha256", s256, 32) || push_line(l, "sha1", s1, 20) ? -1 : 0;
+}
+
+static int cmp_line(const void *a, const void *b) {
+  return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+static void sort_unique(lines *l) {
+  int i, k = 0;
+  if (l->n) qsort(l->v, (size_t)l->n, sizeof *l->v, cmp_line);
+  for (i = 0; i < l->n; i++) {
+    if (k && strcmp(l->v[k - 1], l->v[i]) == 0) { free(l->v[i]); continue; }
+    l->v[k++] = l->v[i];
+  }
+  l->n = k;
+}
+
+static int has_line(const lines *l, const char *alg, const uint8_t *d, size_t dn) {
+  char buf[80], *key = buf;
+  hexify(buf, alg, d, dn);
+  return l->n && bsearch(&key, l->v, (size_t)l->n, sizeof *l->v, cmp_line) != NULL;
+}
+
+/* Is a certificate with these hashes denied, by either? deny must be sorted. */
+static int denied(const lines *deny, const uint8_t s256[32], const uint8_t s1[20]) {
+  return has_line(deny, "sha256", s256, 32) || has_line(deny, "sha1", s1, 20);
+}
+
+static int same_cert(const ident *a, const ident *b) {
+  if (a->has_der && b->has_der) return memcmp(a->s256, b->s256, 32) == 0;
+  return memcmp(a->s1, b->s1, 20) == 0;
+}
+
+/* Stops Apple's search (SecTrustSettingsEvaluateCert, SecTrustSettings.cpp:513): any result but
+ * Invalid (0) and Unspecified (4), in range or not. */
+static int decides(enum result r) {
+  return r != R_INVALID && r != R_UNSPECIFIED;
+}
+
+/* A record (not a candidate, not a default-root record). */
+static int is_record(const entry *e) {
+  return !e->default_root && e->dom != D_CAND;
+}
+
+/* Domain dom's result for the certificate s, as TrustSettings::evaluateCert finds it
+ * (TrustSettings.cpp:624-628): its own records there, the first deciding result among them;
+ * with none, and s self-signed, the domain's default-root record. */
+static enum result domain_result(const entries *in, const ident *id, const ident *s, enum domain dom) {
+  int k, own = 0;
+  enum result r;
+  for (k = 0; k < in->n; k++)
+    if (id[k].active && in->e[k].dom == dom && is_record(&in->e[k]) && same_cert(&id[k], s)) {
+      own = 1;
+      if (decides(r = tsdicts_ssl_result(&in->e[k]))) return r;
+    }
+  if (own || s->ss != 1) return R_UNSPECIFIED;
+  for (k = 0; k < in->n; k++)
+    if (id[k].active && in->e[k].dom == dom && in->e[k].default_root
+        && decides(r = tsdicts_ssl_result(&in->e[k]))) return r;
+  return R_UNSPECIFIED;
+}
+
+/* Step 2: the certificate's result. The user domain (in a uid output), then admin, then the
+ * system records, in Apple's order (SecTrustSettings.cpp:489-523): the first that decides. When
+ * none does, a certificate of the system root store is TrustRoot. */
+static enum result cert_result(const entries *in, const ident *id, const ident *s, int include_user) {
+  static const enum domain order[] = { D_USER, D_ADMIN, D_SYSREC };
+  int d, k; enum result r;
+  for (d = include_user ? 0 : 1; d < 3; d++)
+    if (decides(r = domain_result(in, id, s, order[d]))) return r;
+  for (k = 0; k < in->n; k++)
+    if (id[k].active && in->e[k].dom == D_SYSTEM && same_cert(&id[k], s)) return R_TRUST_ROOT;
+  return R_UNSPECIFIED;
+}
+
+/* Is s a certificate some active record names? */
+static int has_record(const entries *in, const ident *id, const ident *s) {
+  int k;
+  for (k = 0; k < in->n; k++)
+    if (id[k].active && is_record(&in->e[k]) && same_cert(&id[k], s)) return 1;
+  return 0;
+}
+
+static void ident_of(span der, ident *o) {
+  memset(o, 0, sizeof *o);
+  o->has_der = 1; o->active = 1;
+  sha256(der.p, der.n, o->s256); sha1(der.p, der.n, o->s1);
+  o->ss = der_self_signed(der);
+}
+
+/* Step 3: does this result anchor this entry's certificate? */
+static int anchors(const entry *e, enum result r) {
+  int ss;
+  if (!e->der.n || !e->der_parseable) return 0;
+  ss = der_self_signed(e->der);
+  return (r == R_TRUST_ROOT && ss == 1) || (r == R_TRUST_AS_ROOT && ss == 0);
+}
+
+struct bctx { const lines *deny; span *v; int n, cap, oom; };
+
+static int bundle_cb(span der, void *ctx) {
+  struct bctx *b = ctx; uint8_t s256[32], s1[20], *copy;
+  sha256(der.p, der.n, s256); sha1(der.p, der.n, s1);
+  if (denied(b->deny, s256, s1)) return 0;
+  if (b->n == b->cap) {
+    int nc = b->cap ? b->cap * 2 : 64;
+    span *nv = realloc(b->v, (size_t)nc * sizeof *nv);
+    if (!nv) { b->oom = 1; return 1; }
+    b->v = nv; b->cap = nc;
+  }
+  copy = malloc(der.n);
+  if (!copy) { b->oom = 1; return 1; }
+  memcpy(copy, der.p, der.n);
+  b->v[b->n].p = copy; b->v[b->n].n = der.n; b->n++;
+  return 0;
+}
+
+/* A bundle certificate that no record names, nor any candidate: only a default-root record can
+ * reach it. A Deny denies it; a TrustRoot leaves it where it is, a bundle anchor. */
+struct dctx { const entries *in; const ident *id; int include_user; lines *deny; int oom; };
+
+static int bundle_default_cb(span der, void *ctx) {
+  struct dctx *c = ctx; ident s; int k;
+  ident_of(der, &s);
+  if (has_record(c->in, c->id, &s)) return 0;
+  for (k = 0; k < c->in->n; k++)
+    if (c->id[k].active && c->in->e[k].dom == D_CAND && same_cert(&c->id[k], &s)) return 0;
+  if (cert_result(c->in, c->id, &s, c->include_user) == R_DENY && deny_both(c->deny, s.s256, s.s1)) {
+    c->oom = 1; return 1;
+  }
+  return 0;
+}
+
+int resolve(const entries *in, span bundle_text, int bundle_ok, span *ca_deny_certs, int nca,
+            int include_user, resolved *out) {
+  ident *id = NULL; int *cand = NULL, ncand = 0, i, k, any_default = 0;
+  lines deny = { NULL, 0, 0 };
+  struct bctx b;
+
+  memset(out, 0, sizeof *out);
+  memset(&b, 0, sizeof b);
+  if (in->n) {
+    id = calloc((size_t)in->n, sizeof *id);
+    cand = calloc((size_t)in->n, sizeof *cand);
+    out->keychain = calloc((size_t)in->n, sizeof *out->keychain);
+    if (!id || !cand || !out->keychain) goto oom;
+  }
+  for (i = 0; i < in->n; i++) {
+    const entry *e = &in->e[i];
+    id[i].active = !in->domain_fails[e->dom] && (include_user || e->dom != D_USER);
+    if (e->default_root) {
+      any_default |= id[i].active;
+    } else if (e->der.n) {
+      id[i].has_der = 1;
+      sha256(e->der.p, e->der.n, id[i].s256); sha1(e->der.p, e->der.n, id[i].s1);
+      id[i].ss = e->der_parseable ? der_self_signed(e->der) : -1;
+    } else if (e->have_sha1) {
+      memcpy(id[i].s1, e->sha1, 20);
+      id[i].ss = -1;
+    } else {
+      id[i].active = 0;   /* neither bytes nor a fingerprint: nothing to resolve */
+    }
+  }
+
+  /* Step 2, for every certificate: each record's, each root-store certificate's and, when a
+   * default-root record is in play, each candidate's that no record names. A Deny enters deny;
+   * anything else may anchor (step 3). */
+  for (i = 0; i < in->n; i++) {
+    const entry *e = &in->e[i];
+    enum result r;
+    if (!id[i].active || e->default_root) continue;
+    if (e->dom == D_CAND && (!any_default || has_record(in, id, &id[i]))) continue;
+    r = cert_result(in, id, &id[i], include_user);
+    if (r == R_DENY) {
+      /* Both hashes when any active record or root-store entry for this certificate has its
+       * bytes; sha1 alone only when none does. (A candidate's bytes don't count: a record that
+       * names it by SHA-1 alone did not match it by issuer and serial.) */
+      int w = i;
+      for (k = 0; k < in->n && !id[w].has_der; k++)
+        if (id[k].active && id[k].has_der && in->e[k].dom != D_CAND && same_cert(&id[k], &id[i])) w = k;
+      if (id[w].has_der ? deny_both(&deny, id[w].s256, id[w].s1)
+                        : push_line(&deny, "sha1", id[w].s1, 20)) goto oom;
+    } else if (anchors(e, r)) {
+      cand[ncand++] = i;
+    }
+  }
+  if (any_default && bundle_ok) {
+    struct dctx dc;
+    dc.in = in; dc.id = id; dc.include_user = include_user; dc.deny = &deny; dc.oom = 0;
+    if (pem_each_cert(bundle_text, bundle_default_cb, &dc) < 0 && dc.oom) goto oom;
+  }
+  for (i = 0; i < nca; i++) {
+    uint8_t s256[32], s1[20];
+    sha256(ca_deny_certs[i].p, ca_deny_certs[i].n, s256);
+    sha1(ca_deny_certs[i].p, ca_deny_certs[i].n, s1);
+    if (deny_both(&deny, s256, s1)) goto oom;
+  }
+  sort_unique(&deny);
+
+  /* Step 5: keychain anchors minus deny, each certificate once. */
+  for (i = 0; i < ncand; i++) {
+    int c = cand[i], dup = 0;
+    if (denied(&deny, id[c].s256, id[c].s1)) continue;
+    for (k = 0; k < i && !dup; k++) dup = memcmp(id[cand[k]].s256, id[c].s256, 32) == 0;
+    if (!dup) out->keychain[out->nk++] = in->e[c].der;
+  }
+
+  /* Step 4: the bundle minus deny; a bad bundle anchors nothing. */
+  if (bundle_ok) {
+    b.deny = &deny;
+    if (pem_each_cert(bundle_text, bundle_cb, &b) < 0) {
+      if (b.oom) goto oom;
+      for (i = 0; i < b.n; i++) free((void *)b.v[i].p);
+      b.n = 0;
+    }
+  }
+  out->bundle = b.v; out->nb = b.n;
+  out->deny = deny.v; out->nd = deny.n;
+  free(id); free(cand);
+  return 0;
+
+oom:
+  for (i = 0; i < b.n; i++) free((void *)b.v[i].p);
+  free(b.v);
+  for (i = 0; i < deny.n; i++) free(deny.v[i]);
+  free(deny.v);
+  free(id); free(cand);
+  resolved_free(out);
+  return -1;
+}
+
+void resolved_free(resolved *r) {
+  int i;
+  for (i = 0; i < r->nb; i++) free((void *)r->bundle[i].p);
+  for (i = 0; i < r->nd; i++) free(r->deny[i]);
+  free(r->keychain); free(r->bundle); free(r->deny);
+  memset(r, 0, sizeof *r);
+}

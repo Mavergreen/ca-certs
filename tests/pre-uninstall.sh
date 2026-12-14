@@ -7,6 +7,12 @@ R="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d "${TMPDIR:-/tmp}/caunin.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export SECURITY="$R/tests/fake-security/security"
+# spec: payload/libexec/ca-certs-lib.sh ca_compile -- the applies here compile through the CA_CERTS_COMPILE
+#       seam, and launchctl is a fake: no run here reaches this Mac's trust outputs or launchd
+. "$R/tests/lib/compile-seam.sh"
+mkdir "$T/seam"; compile_seam "$T/seam"
+export CA_CERTS_COMPILE="$T/seam/compile" LAUNCHCTL="$R/tests/fake-launchctl/launchctl"
+JOB=dev.mavergreen.ca-certs.compile
 n=0
 mkcert() {
   openssl req -x509 -newkey rsa:2048 -nodes -keyout "$T/key" -out "$T/new.pem" -days 2 -subj "/CN=$1" >/dev/null 2>&1
@@ -17,11 +23,12 @@ mkcert() {
 setup_applied() {  # [at-first]: AquaTransport's root component was installed before us, claiming A
   n=$((n + 1)); ROOT="$T/root$n"; SEC="$T/sec$n"
   TREE="$ROOT/usr/local/mavergreen/ca-certs"; VAR="$ROOT/usr/local/mavergreen/var/ca-certs"
-  mkdir -p "$TREE/libexec/mavergreen" "$TREE/share/ca-certs/trusted" "$TREE/share/ca-certs/distrust" "$SEC"
+  mkdir -p "$TREE/libexec/mavergreen" "$TREE/share/ca-certs/trusted" "$TREE/share/ca-certs/distrust" "$TREE/share/ca-certs/blocked" "$TREE/var" "$SEC/launchd"
   cp "$R/payload/libexec/ca-certs-apply" "$R/payload/libexec/ca-certs-lib.sh" "$TREE/libexec/"
   cp "$R/payload/libexec/mavergreen/pre-uninstall" "$TREE/libexec/mavergreen/"
   echo 3.130.0 > "$TREE/share/ca-certs/nss-version"
-  export FAKE_SEC_STATE="$SEC" FAKE_SEC_ROOT="$ROOT" CA_CERTS_BOOTED_ROOT="$ROOT" CA_CERTS_OS_VERSION=10.9.5
+  export FAKE_SEC_STATE="$SEC" FAKE_SEC_ROOT="$ROOT" CA_CERTS_BOOTED_ROOT="$ROOT" CA_CERTS_OS_VERSION=10.9.5 \
+    FAKE_COMPILE_LOG="$SEC/compile.log" FAKE_LAUNCHCTL_STATE="$SEC/launchd"
   unset FAKE_SEC_SILENT_ADD FAKE_SEC_FAIL_REMOVE
   A="$(mkcert a "$TREE/share/ca-certs/trusted")"
   B="$(mkcert b "$TREE/share/ca-certs/trusted")"
@@ -228,5 +235,68 @@ grep -q "^blocked $BE\$" "$VAR/receipt" && grep -q "^imported $BE\$" "$VAR/recei
 hook || fail "the hook failed"
 if grep -q "^$BE " "$SEC/admin"; then fail "BE's admin setting must go: $(cat "$SEC/admin")"; fi
 if grep -qx "$BE" "$SEC/keychain"; then fail "BE's keychain copy must go: $(cat "$SEC/keychain")"; fi
+
+# spec: payload/libexec/mavergreen/pre-uninstall -- var/trust/ goes with ca-certs, so consumers fall back to
+#       their upstream behaviour (contract rule 6); the daemon stops first, so no compile races the undo's
+#       receipt rewrites or writes var/trust/ again
+scenario uninstall_removes_var_trust
+setup_applied
+[ -d "$TREE/var/trust/system" ] || fail "setup: the apply must have compiled var/trust: $(ls -R "$TREE/var" 2>&1)"
+mkdir -p "$TREE/var/log"; printf 'a line\n' > "$TREE/var/log/ca-certs-compile.log"
+hook 2>/dev/null || fail "the hook failed"
+[ ! -e "$TREE/var/trust" ] || fail "uninstall must remove var/trust: $(ls -R "$TREE/var/trust")"
+[ ! -e "$TREE/var/log" ] || fail "uninstall must remove var/log, the daemon's stderr: $(ls -R "$TREE/var/log")"
+scenario "...also when nothing is recorded"
+setup_applied
+hook 2>/dev/null || fail "clearing the setup's receipt failed"
+rm -f "$VAR/receipt"
+CA_CERTS_OS_VERSION=11.7.10 sh "$TREE/libexec/ca-certs-apply" --root "$ROOT" 2>/dev/null || fail "the files-only apply failed"
+[ -d "$TREE/var/trust/system" ] || fail "setup: the files-only apply must have compiled var/trust"
+if grep -q -E '^(trusted|denied|imported|blocked) ' "$VAR/receipt"; then fail "setup: nothing may be recorded: $(cat "$VAR/receipt")"; fi
+hook 2>/dev/null || fail "the hook failed with nothing recorded"
+[ ! -e "$TREE/var/trust" ] || fail "uninstall must remove var/trust even with nothing recorded"
+scenario "...but a refusal keeps it"
+setup_applied
+if hook CA_CERTS_BOOTED_ROOT=/ 2>/dev/null; then fail "changes made to another system must not be reported undone"; fi
+[ -d "$TREE/var/trust/system" ] || fail "a refused uninstall removes nothing, var/trust included"
+scenario "...and a refusal keeps var/log too"
+mkdir -p "$TREE/var/log"
+if hook CA_CERTS_BOOTED_ROOT=/ 2>/dev/null; then fail "changes made to another system must not be reported undone"; fi
+[ -d "$TREE/var/log" ] || fail "a refused uninstall removes nothing, var/log included"
+
+scenario uninstall_unloads_daemon_first
+setup_applied
+mkdir -p "$ROOT/Library/LaunchDaemons"; cp "$R/payload/Library/LaunchDaemons/$JOB.plist" "$ROOT/Library/LaunchDaemons/"
+printf '%s\n' "$JOB" > "$SEC/launchd/loaded"
+hook 2>/dev/null || fail "the hook failed"
+grep -qx "launchctl unload $ROOT/Library/LaunchDaemons/$JOB.plist" "$SEC/launchd/log" \
+  || fail "the running system's compile daemon must be unloaded: $(cat "$SEC/launchd/log" 2>/dev/null)"
+[ ! -s "$SEC/launchd/loaded" ] || fail "the daemon is still loaded: $(cat "$SEC/launchd/loaded")"
+scenario "...and not on a disk that wasn't booted, nor when the daemon isn't loaded"
+setup_applied
+hook 2>/dev/null || fail "clearing the setup's receipt failed"
+if grep -q 'launchctl unload' "$SEC/launchd/log" 2>/dev/null; then fail "a daemon that isn't loaded isn't unloaded: $(cat "$SEC/launchd/log")"; fi
+setup_applied
+printf '%s\n' "$JOB" > "$SEC/launchd/loaded"
+hook CA_CERTS_BOOTED_ROOT=/ 2>/dev/null || :
+[ ! -s "$SEC/launchd/log" ] || fail "another disk's uninstall must not reach launchd: $(cat "$SEC/launchd/log")"
+
+scenario uninstall_failed_undo_reloads_daemon
+# spec: payload/libexec/mavergreen/pre-uninstall -- a hook that stopped the daemon and then dies starts it again, so a failed uninstall doesn't leave trust uncompiled until the next boot
+setup_applied
+mkdir -p "$ROOT/Library/LaunchDaemons"; cp "$R/payload/Library/LaunchDaemons/$JOB.plist" "$ROOT/Library/LaunchDaemons/"
+printf '%s\n' "$JOB" > "$SEC/launchd/loaded"; : > "$SEC/launchd/log"
+if hook FAKE_SEC_FAIL_REMOVE="$D" 2>/dev/null; then fail "a failed removal must fail the hook"; fi
+grep -qx "$JOB" "$SEC/launchd/loaded" || fail "the daemon must be loaded again after a failed undo: $(cat "$SEC/launchd/log")"
+[ "$(sed -n 2p "$SEC/launchd/log")" = "launchctl unload $ROOT/Library/LaunchDaemons/$JOB.plist" ] \
+  && [ "$(tail -1 "$SEC/launchd/log")" = "launchctl load $ROOT/Library/LaunchDaemons/$JOB.plist" ] \
+  || fail "unload, then load again (not -w): $(cat "$SEC/launchd/log")"
+scenario "...and a successful undo leaves it unloaded, as does one that never unloaded it"
+hook 2>/dev/null || fail "the retry failed"
+[ ! -s "$SEC/launchd/loaded" ] || fail "a finished undo must leave the daemon unloaded: $(cat "$SEC/launchd/loaded")"
+setup_applied
+: > "$SEC/launchd/log"
+if hook FAKE_SEC_FAIL_REMOVE="$D" 2>/dev/null; then fail "a failed removal must fail the hook"; fi
+if grep -q 'launchctl load' "$SEC/launchd/log"; then fail "a daemon this hook didn't stop must not be loaded: $(cat "$SEC/launchd/log")"; fi
 
 echo "pre-uninstall: ok"

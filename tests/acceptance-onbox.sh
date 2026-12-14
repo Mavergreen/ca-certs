@@ -9,12 +9,14 @@
 #          admin trust settings and System keychain must never change. Everywhere: the bundle at
 #          its contract path is the shipped one less exactly the roots this Mac's admin trust
 #          settings deny for TLS, the updater runs natively, and uninstall restores everything.
+#          From the install through the reinstall, launchd must log no failure to exec the compile
+#          daemon (the system log since the install: /var/log/system.log on 10.9, log show after).
 #          On failure it uninstalls whatever is installed, so the system is left as it was found.
 set -eu
 [ "${CA_CERTS_ONBOX:-}" = 1 ] || { echo "acceptance-onbox: set CA_CERTS_ONBOX=1 on a Mac whose trust settings it may change -- skipping"; exit 77; }
 R="$(cd "$(dirname "$0")/.." && pwd)"
 . "$R/tests/lib/assert.sh"
-CA_ROOT="" . "$R/payload/libexec/ca-certs-lib.sh"
+. "$R/tests/lib/ssl-denied.sh"
 PKG="${1:?usage: CA_CERTS_ONBOX=1 acceptance-onbox.sh PKG [PREVIOUS_PKG]}"
 PREV="${2:-}"
 os="$(sw_vers -productVersion)"
@@ -47,6 +49,46 @@ probe_cert() {  # HOST: fail only when curl cannot verify the certificate (exit 
   /usr/bin/curl --noproxy '*' -sS -o /dev/null -m 20 "https://$1/" 2>/dev/null || _rc=$?
   [ "$_rc" -ne 60 ] || fail "$1 fails certificate verification (curl exit 60)"
   [ "$_rc" -eq 0 ] || echo "note: $1 does not answer over TLS from here (curl exit $_rc)"
+}
+# platform: 10.9 has no log(1) (log show arrived in 10.12): its launchd writes to /var/log/system.log, root:admin
+#           0640, which newsyslog rotates by renaming it to system.log.0 and bzip2-compressing that to system.log.0.bz2
+SYSLOG=/var/log/system.log
+syslog_at() {  # "INODE SIZE" of $SYSLOG now; fails unless stat gave two numbers
+  _at="$(sudo stat -f '%i %z' "$SYSLOG")" || { echo "acceptance-onbox: cannot stat $SYSLOG" >&2; return 1; }
+  case "$_at" in
+    [0-9]*' '[0-9]*) case "${_at%% *}${_at#* }" in *[!0-9]*) ;; *) printf '%s\n' "$_at"; return 0 ;; esac ;;
+  esac
+  echo "acceptance-onbox: stat of $SYSLOG gave '$_at', not an inode and a size" >&2; return 1
+}
+log_mark() {  # where the system log stands now, for log_since
+  if [ -x /usr/bin/log ]; then date '+%Y-%m-%d %H:%M:%S'
+  else syslog_at; fi
+}
+log_since() {  # MARK: the system log's lines since MARK that name the compile daemon
+  if [ -x /usr/bin/log ]; then
+    /usr/bin/log show --style syslog --start "$1" --predicate 'eventMessage CONTAINS "dev.mavergreen.ca-certs.compile"'
+    return
+  fi
+  case "$1" in
+    [0-9]*' '[0-9]*) case "${1%% *}${1#* }" in *[!0-9]*) echo "acceptance-onbox: system log mark '$1' is not an inode and a size" >&2; return 1 ;; esac ;;
+    *) echo "acceptance-onbox: system log mark '$1' is not an inode and a size" >&2; return 1 ;;
+  esac
+  _now="$(syslog_at)" || return 1
+  _ino="${1%% *}"; _off="${1#* }"
+  if [ "${_now%% *}" = "$_ino" ]; then
+    [ "${_now#* }" -ge "$_off" ] || { echo "acceptance-onbox: $SYSLOG shrank from $_off to ${_now#* } bytes during the window" >&2; return 1; }
+    sudo tail -c +"$((_off + 1))" "$SYSLOG" > "$T/syslog.raw" || return 1
+  else
+    if sudo test -f "$SYSLOG.0.bz2"; then sudo bzcat "$SYSLOG.0.bz2" > "$T/syslog.0" || return 1
+    elif sudo test -f "$SYSLOG.0"; then sudo cat "$SYSLOG.0" > "$T/syslog.0" || return 1
+    else echo "acceptance-onbox: $SYSLOG rotated during the window and neither $SYSLOG.0.bz2 nor $SYSLOG.0 is left to read" >&2; return 1
+    fi
+    _osz="$(wc -c < "$T/syslog.0" | tr -d ' ')"
+    [ "$_osz" -ge "$_off" ] \
+      || { echo "acceptance-onbox: $SYSLOG rotated more than once during the window: $SYSLOG.0 holds $_osz bytes, fewer than the $_off marked" >&2; return 1; }
+    { tail -c +"$((_off + 1))" "$T/syslog.0" && sudo cat "$SYSLOG"; } > "$T/syslog.raw" || return 1
+  fi
+  grep -F dev.mavergreen.ca-certs.compile "$T/syslog.raw" || :
 }
 snap() {
   # platform: the dump omits admin entries whose certificate is in no keychain (every blocked one), so this reads the export, not dump-trust-settings
@@ -90,7 +132,7 @@ check_bundle() {  # LABEL RELEASE: the contract bundle is the shipped one, less 
     return 0
   fi
   _x="$(security trust-settings-export -d "$T/admin.plist" >/dev/null 2>&1 && plutil -convert xml1 -o - "$T/admin.plist" || :)"
-  printf '%s\n' "$_x" | ca_ssl_denied_in_xml | LC_ALL=C sort > "$T/denied"
+  printf '%s\n' "$_x" | ssl_denied_in_xml | LC_ALL=C sort > "$T/denied"
   LC_ALL=C sort "$idx" > "$T/idx"
   comm -12 "$T/idx" "$T/denied" > "$T/want-omitted"
   diff "$T/want-omitted" "$T/omitted" >&2 || fail "after the $1, the receipt's bundle-omitted roots are not exactly the bundle's roots this Mac denies for TLS (diff above)"
@@ -177,6 +219,7 @@ if [ -n "$PREV" ]; then
   timed "previous-release install" sudo installer -pkg "$PREV" -target /
   expect_installed "previous-release install" prev
 fi
+logmark="$(log_mark)" || fail "could not find where the system log stands before the install"
 timed "install" sudo installer -pkg "$PKG" -target /
 label=install; [ -z "$PREV" ] || label=upgrade
 expect_installed "$label" new
@@ -199,6 +242,11 @@ grep -v '^applied ' "$RECEIPT" | sort > "$T/receipt2.norm"
 diff "$T/receipt1.norm" "$T/receipt2.norm" \
   || fail "a reinstall changed the receipt beyond its applied timestamp (diff above)"
 expect_installed reinstall new
+# spec: build/preinstall-hook.sh -- the preinstall stops the daemon, so its WatchPaths never fire it while the payload replaces its program
+log_since "$logmark" > "$T/daemon.log" || fail "could not read the system log since the install"
+if grep -i 'failed to exec' "$T/daemon.log" > "$T/daemon.exec"; then
+  fail "launchd ran dev.mavergreen.ca-certs.compile while an install was replacing it; the preinstall must stop it first: $(cat "$T/daemon.exec")"
+fi
 
 timed "uninstall" sudo /usr/local/bin/mavergreen uninstall ca-certs
 snap "$T/after"
@@ -209,6 +257,8 @@ verdicts > "$T/after.v"
 diff "$T/before.v" "$T/after.v" || fail "after uninstall, roots verify differently than before (diff above)"
 [ ! -e "$TREE" ] || fail "uninstall left $TREE"
 [ ! -e /usr/local/mavergreen/var/ca-certs ] || fail "uninstall left /usr/local/mavergreen/var/ca-certs"
+[ ! -e /Library/LaunchDaemons/dev.mavergreen.ca-certs.compile.plist ] || fail "uninstall left the compile LaunchDaemon's plist"
+if sudo launchctl list dev.mavergreen.ca-certs.compile >/dev/null 2>&1; then fail "uninstall left the compile LaunchDaemon loaded"; fi
 if pkgutil --pkgs | grep -qx dev.mavergreen.ca-certs; then fail "uninstall left the pkg receipt dev.mavergreen.ca-certs"; fi
 done=yes
 echo "acceptance-onbox: ok"

@@ -4,3 +4,6 @@ https://www.mozilla.org/MPL/2.0/
 
 The exact source for each release is the NSS release named in NSS_TAG, fetched from
 https://ftp.mozilla.org/pub/security/nss/releases/ and verified against Mozilla's SHA256SUMS.
+
+The SHA-1 and SHA-256 routines in src/compile/sha.c are written for this project from FIPS 180-4
+and dedicated to the public domain; they are not derived from third-party code.
