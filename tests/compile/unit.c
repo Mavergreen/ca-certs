@@ -113,6 +113,28 @@ static int t_der_rejects_malformed(void) {
   return 1;
 }
 
+/* DER (X.690 10.1) has one length encoding: the short form below 128, and otherwise the long
+ * form in as few bytes as hold it. root.der starts 30 82 03 45 30 82 02 2d a0 03 02 01 02. */
+static int t_der_rejects_nonminimal_length(void) {
+  size_t n; uint8_t *b = slurp("root.der", &n), *t; span c, i, s, ser;
+  CHECK(b && n == 0x345 + 4 && b[0] == 0x30 && b[1] == 0x82 && b[4] == 0x30 && b[8] == 0xa0 && b[9] == 0x03);
+  CHECK((t = malloc(n + 1)) != NULL);
+  /* the outer length with a leading zero byte: 30 83 00 03 45 */
+  t[0] = 0x30; t[1] = 0x83; t[2] = 0x00; memcpy(t + 3, b + 2, n - 2);
+  c.p = t; c.n = n + 1;
+  CHECK(der_cert_fields(c, &i, &s, &ser) == -1);
+  /* the version's length, 3, in the long form: a0 81 03, its enclosing lengths one more */
+  memcpy(t, b, 8); t[8] = 0xa0; t[9] = 0x81; memcpy(t + 10, b + 9, n - 9);
+  t[3] = 0x46; t[7] = 0x2e;
+  c.p = t; c.n = n + 1;
+  CHECK(der_cert_fields(c, &i, &s, &ser) == -1);
+  /* the same bytes with the version minimal again parse: only the encoding was at fault */
+  c.p = b; c.n = n;
+  CHECK(der_cert_fields(c, &i, &s, &ser) == 0);
+  free(t); free(b);
+  return 1;
+}
+
 static size_t b64(const uint8_t *p, size_t n, char *o, const char *eol) {
   static const char A[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   size_t i, k = 0, col = 0, el = strlen(eol);
@@ -162,8 +184,8 @@ static int t_pem_crlf_and_trailer(void) {
   /* LF endings work too */
   k = block(t, a, an, "\n"); s.n = k; c.n = 0;
   CHECK(pem_each_cert(s, count_cb, &c) == 1);
-  /* a truncated block (no END) is -1 */
-  k = block(t, a, an, "\r\n"); k -= 28; s.n = k;
+  /* a truncated block (no END) is -1: the END line and its CRLF cut off */
+  k = block(t, a, an, "\r\n"); k -= strlen("-----END CERTIFICATE-----\r\n"); s.n = k;
   CHECK(pem_each_cert(s, count_cb, &c) == -1);
   /* bad base64 is -1 */
   k = sprintf(t, "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n"); s.n = k;
@@ -174,6 +196,26 @@ static int t_pem_crlf_and_trailer(void) {
   free(t); free(a); free(b); return 1;
 }
 
+static int stop_cb(span der, void *ctx) { (void)der; ++*(int *)ctx; return 1; }
+
+/* A callback's nonzero return stops the walk at that block and gives -1; a block with nothing
+ * between BEGIN and END is -1 too, as pem.h says. */
+static int t_pem_callback_stop_and_empty_block(void) {
+  size_t an, k = 0; uint8_t *a = slurp("root.der", &an); char *t; span s; int calls = 0; struct cnt c;
+  CHECK(a);
+  CHECK((t = malloc(an * 4 + 256)) != NULL);
+  k += block(t + k, a, an, "\n");
+  k += block(t + k, a, an, "\n");
+  s.p = (uint8_t *)t; s.n = k;
+  CHECK(pem_each_cert(s, stop_cb, &calls) == -1);
+  CHECK(calls == 1);
+  k = sprintf(t, "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n"); s.n = k;
+  c.n = 0;
+  CHECK(pem_each_cert(s, count_cb, &c) == -1 && c.n == 0);
+  k = sprintf(t, "-----BEGIN CERTIFICATE-----\n  \r\n-----END CERTIFICATE-----\n"); s.n = k;
+  CHECK(pem_each_cert(s, count_cb, &c) == -1 && c.n == 0);
+  free(t); free(a); return 1;
+}
 
 /* --- entries --- */
 static char casedir[1024];
@@ -289,6 +331,64 @@ static int t_parse_domain_fails(void) {
   entries_free(&e);
   CHECK(parse_text("domain-fails=nobody\n", &e, err, sizeof err) == -1);
   entries_free(&e); return 1;
+}
+
+/* entries_parse_file on raw bytes (NULs included), as entries.txt in casedir */
+static int parse_bytes(const char *b, size_t n, entries *e, char *err, size_t el) {
+  char path[1100];
+  if (!put("entries.txt", b, n)) return -2;
+  snprintf(path, sizeof path, "%s/entries.txt", casedir);
+  return entries_parse_file(path, casedir, e, err, el);
+}
+
+/* Tabs separate fields as spaces do, and CRLF ends a line as LF does. */
+static int t_parse_tabs_and_crlf(void) {
+  entries e; char err[200];
+  CHECK(parse_text("entry=admin\tcerts/root.der\tpolicy:ssl,result:Deny\r\n\t entry=user certs/inter.der []\r\n# c\r\n\r\n",
+                   &e, err, sizeof err) == 0);
+  CHECK(e.n == 2 && e.e[0].dom == D_ADMIN && e.e[0].ndicts == 1 && e.e[0].dicts[0].result == R_DENY);
+  CHECK(e.e[1].dom == D_USER && e.e[1].empty_array);
+  entries_free(&e); return 1;
+}
+
+/* A bad entry after good ones, its own first dict parsed: -1 naming its line, the good entries
+ * kept and freeable, the bad one's dicts not leaked into them. */
+static int t_parse_failure_after_dicts(void) {
+  entries e; char err[200];
+  CHECK(parse_text("entry=admin certs/root.der policy:ssl,result:Deny;result:TrustRoot\n"
+                   "entry=user certs/inter.der result:Deny;colour:red\n", &e, err, sizeof err) == -1);
+  CHECK(strstr(err, "line 2") != NULL);
+  CHECK(e.n == 1 && e.e[0].ndicts == 2);
+  entries_free(&e); return 1;
+}
+
+/* A line holds at most 8191 bytes, its newline aside, last line or not; a NUL byte anywhere
+ * makes the file bad rather than ending the line early. */
+static int t_parse_line_limits(void) {
+  entries e; char err[200], *b; const char *head = "entry=admin certs/root.der policystring:", *tail = ",result:Deny";
+  size_t hl = strlen(head), tl = strlen(tail), pad = 8191 - hl - tl;
+  CHECK((b = malloc(8192 + 64)) != NULL);
+  memcpy(b, head, hl); memset(b + hl, 'x', pad); memcpy(b + hl + pad, tail, tl);
+  CHECK(parse_bytes(b, 8191, &e, err, sizeof err) == 0);
+  CHECK(e.n == 1);
+  entries_free(&e);
+  b[8191] = '\n';
+  CHECK(parse_bytes(b, 8192, &e, err, sizeof err) == 0);
+  CHECK(e.n == 1);
+  entries_free(&e);
+  memmove(b + 1, b, 8192); b[0] = ' ';
+  CHECK(parse_bytes(b, 8193, &e, err, sizeof err) == -1);
+  CHECK(strstr(err, "line 1") != NULL && strstr(err, "too long") != NULL);
+  entries_free(&e);
+  CHECK(parse_bytes(b, 8192, &e, err, sizeof err) == -1);
+  entries_free(&e);
+  free(b);
+  CHECK(parse_bytes("entry=admin certs/root.der result:Deny\0junk\n", 44, &e, err, sizeof err) == -1);
+  CHECK(strstr(err, "line 1") != NULL && strstr(err, "NUL") != NULL);
+  entries_free(&e);
+  CHECK(parse_bytes("# a comment\0\nentry=admin certs/root.der []\n", 43, &e, err, sizeof err) == -1);
+  entries_free(&e);
+  return 1;
 }
 
 static int t_parse_rejects_unknown_key(void) {
@@ -1947,7 +2047,9 @@ int main(int argc, char **argv) {
   RUN(der_fields_intermediate);
   RUN(der_garbage);
   RUN(der_rejects_malformed);
+  RUN(der_rejects_nonminimal_length);
   RUN(pem_crlf_and_trailer);
+  RUN(pem_callback_stop_and_empty_block);
   if (!setup_case()) { fprintf(stderr, "cannot set up case dir\n"); teardown_case(); return 2; }
   RUN(parse_minimal);
   RUN(parse_empty_array);
@@ -1956,6 +2058,9 @@ int main(int argc, char **argv) {
   RUN(parse_signed_allowederror);
   RUN(parse_domain_fails);
   RUN(parse_rejects_unknown_key);
+  RUN(parse_tabs_and_crlf);
+  RUN(parse_failure_after_dicts);
+  RUN(parse_line_limits);
   RUN(ssl_result_rules);
   teardown_case();
   if (!load_fixtures()) { fprintf(stderr, "cannot load fixtures\n"); return 2; }

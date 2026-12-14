@@ -79,6 +79,7 @@ static int parse_dict(char *s, tsdict *d) {
     } else if (!strcmp(k, "application")) {
       /* ignored by resolution */
     } else if (!strcmp(k, "keyusage") || !strcmp(k, "allowederror")) {
+      /* validated, not stored: resolution ignores both */
       if (!is_number(v)) return -1;
     } else return -1;
     s = next;
@@ -102,7 +103,7 @@ static int parse_settings(char *s, entry *e) {
 }
 
 static int parse_entry(char *rest, const char *casedir, entry *e, const char **why) {
-  char *dom, *cert, *settings, *p;
+  char *dom, *cert, *settings;
   memset(e, 0, sizeof *e);
   dom = strtok(rest, " \t");
   cert = strtok(NULL, " \t");
@@ -124,7 +125,8 @@ static int parse_entry(char *rest, const char *casedir, entry *e, const char **w
     if (unp) rel = cert + 12;
     else if (strncmp(cert, "certs/", 6) && cert[0] != '/') { *why = "bad cert"; return -1; }
     if (!*rel) { *why = "bad cert"; return -1; }
-    /* an absolute path (the shared runner's) stands as it is; anything else is from casedir */
+    /* an absolute path (the shared runner's) stands as it is; anything else is from casedir. A
+     * test's own file names what it reads, so "certs/../x" is not refused: it is no boundary. */
     path = malloc(strlen(casedir) + strlen(rel) + 2);
     if (!path) { *why = "out of memory"; return -1; }
     if (rel[0] == '/') strcpy(path, rel);
@@ -135,8 +137,7 @@ static int parse_entry(char *rest, const char *casedir, entry *e, const char **w
     s.p = buf; s.n = n;
     e->der_parseable = der_cert_fields(s, &i1, &s1, &s2) == 0;
   }
-  p = settings;
-  if (parse_settings(p, e) < 0) { *why = "bad settings"; return -1; }
+  if (parse_settings(settings, e) < 0) { *why = "bad settings"; return -1; }
   return 0;
 }
 
@@ -177,17 +178,37 @@ tsdict *entry_add_dict(entry *e) {
   return &nd[e->ndicts++];
 }
 
+/* The next line of f into line (cap bytes), its newline dropped and NUL-terminated: 1, 0 at the
+ * end of the file, -1 when it holds more than cap - 1 bytes, -2 when it holds a NUL byte, -3 on a
+ * read error. Either of -1 and -2 still reads the whole line. */
+static int get_line(FILE *f, char *line, size_t cap, size_t *len) {
+  size_t l = 0; int c, any = 0, over = 0, nul = 0;
+  while ((c = getc(f)) != EOF) {
+    any = 1;
+    if (c == '\n') break;
+    if (c == '\0') nul = 1;
+    if (l + 1 < cap) line[l++] = (char)c;
+    else over = 1;
+  }
+  if (ferror(f)) return -3;
+  line[l] = '\0'; *len = l;
+  if (!any) return 0;
+  return over ? -1 : nul ? -2 : 1;
+}
+
 int entries_parse_file(const char *path, const char *casedir, entries *out, char *err, size_t errlen) {
   FILE *f = fopen(path, "r");
-  char line[8192]; int ln = 0;
+  char line[8192]; int ln = 0, got; size_t l;
   memset(out, 0, sizeof *out);
   if (err && errlen) err[0] = 0;
   if (!f) { if (err && errlen) snprintf(err, errlen, "cannot open %s", path); return -1; }
-  while (fgets(line, sizeof line, f)) {
-    size_t l = strlen(line); char *s = line; const char *why = "bad line";
+  while ((got = get_line(f, line, sizeof line, &l)) != 0) {
+    char *s = line; const char *why = "bad line";
     ln++;
-    if (l == sizeof line - 1 && line[l - 1] != '\n' && !feof(f)) { seterr(err, errlen, ln, "line too long"); goto bad; }
-    while (l && (line[l - 1] == '\n' || line[l - 1] == '\r' || line[l - 1] == ' ' || line[l - 1] == '\t')) line[--l] = 0;
+    if (got == -1) { seterr(err, errlen, ln, "line too long (more than 8191 bytes)"); goto bad; }
+    if (got == -2) { seterr(err, errlen, ln, "a NUL byte"); goto bad; }
+    if (got == -3) { seterr(err, errlen, ln, "read error"); goto bad; }
+    while (l && (line[l - 1] == '\r' || line[l - 1] == ' ' || line[l - 1] == '\t')) line[--l] = 0;
     while (*s == ' ' || *s == '\t') s++;
     if (!*s || *s == '#') continue;
     if (!strncmp(s, "entry=", 6)) {

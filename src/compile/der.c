@@ -10,7 +10,9 @@ static int tlv(span *in, uint8_t *tag, span *val, span *whole) {
   else {
     size_t k = p[1] & 0x7f;
     if (k == 0 || k > 4 || n < 2 + k) return -1;
+    if (p[2] == 0) return -1;                 /* DER: no leading zero length byte */
     for (i = 0; i < k; i++) len = (len << 8) | p[2 + i];
+    if (len < 0x80) return -1;                /* DER: the short form, when it fits */
     hl = 2 + k;
   }
   if (len > n - hl) return -1;

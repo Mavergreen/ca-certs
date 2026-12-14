@@ -35,8 +35,10 @@ typedef struct {
 
 typedef struct { entry *e; int n; int domain_fails[D_NDOMAINS]; } entries;
 
-/* Parses an --entries file; cert paths are relative to casedir. 0 on success, -1 on error with a
- * message (naming the 1-based line) in err. Free with entries_free, also after failure. */
+/* Parses an --entries file; cert paths are relative to casedir. A line holds at most 8191 bytes,
+ * its newline aside, and no NUL byte; LF or CRLF ends it, and spaces or tabs separate its fields.
+ * 0 on success, -1 on error with a message (naming the 1-based line) in err. Free with
+ * entries_free, also after failure. */
 int entries_parse_file(const char *path, const char *casedir, entries *out, char *err, size_t errlen);
 void entries_free(entries *e);
 /* Frees every entry from index n on, leaving the first n (and the array) as they were. */
