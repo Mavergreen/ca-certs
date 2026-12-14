@@ -58,7 +58,8 @@ tsdict *entry_add_dict(entry *e);
  * first that applies sets the result (TrustRoot when it has no Result), and while that result is
  * still Invalid (0) or Unspecified (4) a later one may replace it; any other value, in range or
  * not, is final. No applicable dict: Unspecified. (A non-numeric Result, the --entries seam's
- * "bogus", is Invalid and ends the scan.) */
+ * "bogus", is Invalid, exactly as a Result 0: a later applicable dict replaces it. A real plist
+ * never gets here with one: validation voids its domain.) */
 enum result tsdicts_ssl_result(const entry *e);
 /* The same result into *r; and 1 when some dict applied (Apple's foundSettings), 0 when none did
  * (then *r is Unspecified). A record that applies with Result Invalid is not the same as no

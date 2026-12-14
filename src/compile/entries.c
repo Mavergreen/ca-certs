@@ -242,7 +242,7 @@ int tsdicts_ssl_match(const entry *e, enum result *out) {
     if (d->has_policystring) continue;
     found = 1;
     if (!d->result_present) r = R_TRUST_ROOT;
-    else if (!d->result_numeric) { r = R_INVALID; break; }
+    else if (!d->result_numeric) r = R_INVALID;
     else r = d->result;
   }
   *out = found ? (enum result)r : R_UNSPECIFIED;

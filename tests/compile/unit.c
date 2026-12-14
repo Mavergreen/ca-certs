@@ -465,6 +465,12 @@ static int t_ssl_result_rules(void) {
   CHECK(ssl_of("application:x,result:Deny") == R_DENY);
   CHECK(ssl_of("policy:ssl") == R_TRUST_ROOT);
   CHECK(ssl_of("result:bogus") == R_INVALID);
+  /* the seam's bogus is a Result 0 within the record: a later applicable setting replaces it,
+   * as TrustSettings.cpp:726-742 has it */
+  CHECK(ssl_of("result:bogus;result:Deny") == R_DENY);
+  CHECK(ssl_of("result:bogus;policy:other,result:Deny") == R_INVALID);
+  CHECK(ssl_of("result:Unspecified;result:bogus") == R_INVALID);
+  CHECK(ssl_of("result:bogus;result:Unspecified") == R_UNSPECIFIED);
   CHECK(ssl_of("result:Unspecified;result:Deny") == R_DENY);
   CHECK(ssl_of("keyusage:1,result:TrustAsRoot") == R_TRUST_AS_ROOT);
   CHECK(ssl_of("allowederror:1,result:Deny") == R_DENY);
