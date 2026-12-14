@@ -108,8 +108,14 @@ printf '%s\n' "$SMOKE" | grep -q 'openssl x509' || fail "modern-smoke must parse
 if printf '%s\n' "$SMOKE" | grep -q 'build-[01]'; then fail "modern-smoke must not assume which build is current: the postinstall and RunAtLoad compile before it does"; fi
 printf '%s\n' "$SMOKE" | grep -qF 'build-[0-9]*' || fail "modern-smoke must check that current names a build-<n>"
 printf '%s\n' "$SMOKE" | grep -qF '[ -d "$b" ]' || fail "modern-smoke must check that the build current names exists"
-printf '%s\n' "$SMOKE" | tail -n 2 | head -n 1 | grep -qxF 'sudo /usr/local/bin/mavergreen uninstall ca-certs' \
+printf '%s\n' "$SMOKE" | tail -n 2 | head -n 1 | grep -q '^sudo /usr/local/bin/mavergreen uninstall ca-certs' \
   || fail "modern-smoke must uninstall after the checks, whatever they found, so the runner is left as it was"
+# platform: a subshell on the left of || runs with set -e off, so each of its commands must check its own status
+printf '%s\n' "$SMOKE" | awk '/^\($/ { s = 1 } /^\) \|\| status=\$\?$/ { s = 0 } s && /installer -pkg/ { found = 1 } END { exit !found }' \
+  || fail "modern-smoke must install inside the checks' subshell, so a failed install still reaches the uninstall"
+if printf '%s\n' "$SMOKE" | awk '/^\($/ { s = 1 } /^\) \|\| status=\$\?$/ { s = 0 } s && /^ *set -e/ { found = 1 } END { exit !found }'; then
+  fail "modern-smoke's checks subshell sits left of ||, where set -e does nothing; each command must check its own status"
+fi
 
 ONB="$(mktemp -d "${TMPDIR:-/tmp}/release-onmavericks.XXXXXX")"
 trap 'rm -rf "$ONB"' EXIT

@@ -124,8 +124,10 @@ fi
 nb="$(wc -l < "$T/bundle" | tr -d ' ')"
 nbd="$(LC_ALL=C comm -12 "$T/bundle" "$T/denied" | wc -l | tr -d ' ')"
 na="$(wc -l < "$T/anchors" | tr -d ' ')"
-[ "$na" = "$((nb - nbd))" ] \
-  || fail "build-0's bundle-anchors.pem must hold each of the bundle's $nb certificates but the $nbd it denies ($((nb - nbd))), holds $na"
+LC_ALL=C sort "$T/anchors" > "$T/anchors.sorted"
+LC_ALL=C comm -23 "$T/bundle" "$T/denied" > "$T/anchors.want"
+cmp -s "$T/anchors.sorted" "$T/anchors.want" \
+  || fail "build-0's bundle-anchors.pem must hold each of the bundle's $nb distinct certificates once, but the $nbd it denies ($((nb - nbd))); holds $na, and these differ: $(LC_ALL=C diff "$T/anchors.want" "$T/anchors.sorted" | grep '^[<>]' | head -3 | tr '\n' ' ')"
 awk -F '\t' '$1 ~ /^\.\/usr\/local\/mavergreen\/ca-certs\/var\/trust\// && $2 ~ /^100/ && $2 != "100644" { bad = 1 } END { exit bad }' "$T/list" \
   || fail "every file under var/trust must be mode 0644, as the compiler writes them"
 
@@ -160,7 +162,7 @@ cmp -s "$T/root/$ld" "$R/payload/$ld" || fail "$ld must ship as committed in pay
 grep -q '<string>dev.mavergreen.ca-certs.compile</string>' "$T/root/$ld" || fail "$ld has the wrong Label"
 grep -q '<string>/usr/local/mavergreen/ca-certs/libexec/ca-certs-compile</string>' "$T/root/$ld" \
   || fail "$ld must run libexec/ca-certs-compile by its installed path"
-# spec: final review minors -- the daemon's stderr (a voided domain, a watchdog expiry) goes to var/log, which the pkg ships
+# spec: payload/Library/LaunchDaemons/dev.mavergreen.ca-certs.compile.plist StandardErrorPath -- the daemon's stderr (a voided domain, a watchdog expiry) goes to var/log, which the pkg ships
 grep -A1 '<key>StandardErrorPath</key>' "$T/root/$ld" | grep -q '<string>/usr/local/mavergreen/ca-certs/var/log/ca-certs-compile.log</string>' \
   || fail "$ld must send stderr to var/log/ca-certs-compile.log"
 [ "$(awk -F '\t' '$1 == "./usr/local/mavergreen/ca-certs/var/log" { print $2 " " $3 "/" $4 }' "$T/list")" = "40755 0/0" ] \

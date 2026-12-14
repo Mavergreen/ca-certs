@@ -16,7 +16,7 @@ CA_ROOT="${MAVERGREEN_ROOT:-/}"; CA_ROOT="${CA_ROOT%/}"
 CA_COMPILE_JOB=dev.mavergreen.ca-certs.compile
 CA_COMPILE_PLIST="$CA_ROOT/Library/LaunchDaemons/$CA_COMPILE_JOB.plist"
 # spec: tests/pre-uninstall.sh uninstall_failed_undo_reloads_daemon -- a hook that stopped the daemon and
-#       then fails starts it again (final review I5), so a failed uninstall leaves trust compiled as before
+#       then fails starts it again, so a failed uninstall leaves trust compiled as before
 unloaded=no; work=""
 on_exit() {
   rc=$?

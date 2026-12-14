@@ -21,6 +21,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 
 static const char *fixdir;
@@ -113,6 +114,77 @@ static int t_der_rejects_malformed(void) {
   return 1;
 }
 
+/* DER (X.690 10.1) has one length encoding: the short form below 128, and otherwise the long
+ * form in as few bytes as hold it. root.der starts 30 82 03 45 30 82 02 2d a0 03 02 01 02. */
+static int t_der_rejects_nonminimal_length(void) {
+  size_t n; uint8_t *b = slurp("root.der", &n), *t; span c, i, s, ser;
+  CHECK(b && n == 0x345 + 4 && b[0] == 0x30 && b[1] == 0x82 && b[4] == 0x30 && b[8] == 0xa0 && b[9] == 0x03);
+  CHECK((t = malloc(n + 1)) != NULL);
+  /* the outer length with a leading zero byte: 30 83 00 03 45 */
+  t[0] = 0x30; t[1] = 0x83; t[2] = 0x00; memcpy(t + 3, b + 2, n - 2);
+  c.p = t; c.n = n + 1;
+  CHECK(der_cert_fields(c, &i, &s, &ser) == -1);
+  /* the version's length, 3, in the long form: a0 81 03, its enclosing lengths one more */
+  memcpy(t, b, 8); t[8] = 0xa0; t[9] = 0x81; memcpy(t + 10, b + 9, n - 9);
+  t[3] = 0x46; t[7] = 0x2e;
+  c.p = t; c.n = n + 1;
+  CHECK(der_cert_fields(c, &i, &s, &ser) == -1);
+  /* the same bytes with the version minimal again parse: only the encoding was at fault */
+  c.p = b; c.n = n;
+  CHECK(der_cert_fields(c, &i, &s, &ser) == 0);
+  free(t); free(b);
+  return 1;
+}
+
+/* A Name of one RDN holding one commonName of the given string tag, into o; its length. */
+static size_t cn_name(uint8_t *o, uint8_t tag, const char *v, size_t vn) {
+  o[0] = 0x30; o[1] = (uint8_t)(vn + 11);
+  o[2] = 0x31; o[3] = (uint8_t)(vn + 9);
+  o[4] = 0x30; o[5] = (uint8_t)(vn + 7);
+  o[6] = 0x06; o[7] = 0x03; o[8] = 0x55; o[9] = 0x04; o[10] = 0x03;
+  o[11] = tag; o[12] = (uint8_t)vn; memcpy(o + 13, v, vn);
+  return vn + 13;
+}
+static int names_eq(uint8_t ta, const char *a, size_t an, uint8_t tb, const char *b, size_t bn) {
+  uint8_t x[128], y[128]; span sa, sb;
+  sa.p = x; sa.n = cn_name(x, ta, a, an); sb.p = y; sb.n = cn_name(y, tb, b, bn);
+  return der_names_equal_normalized(sa, sb);
+}
+#define NEQ(ta, a, tb, b) names_eq(ta, a, sizeof a - 1, tb, b, sizeof b - 1)
+
+/* Apple's isRootCert (TPCertInfo.cpp's names match, on the CL's normalized names: clNameUtils.cpp
+ * CL_normalizeX509NameNSS): a PrintableString value is compared upper-cased, its leading and
+ * trailing whitespace (and trailing NULs) gone and each run of whitespace cut to its first
+ * character; any other string type, and everything else, byte for byte. */
+static int t_is_root_cert_normalizes(void) {
+  size_t n; uint8_t *b = slurp("root.der", &n); span c;
+  CHECK(NEQ(0x13, "  Fixture   Root ", 0x13, "FIXTURE ROOT") == 1);
+  CHECK(NEQ(0x13, "A\t\t B", 0x13, "a\tb") == 1);
+  CHECK(NEQ(0x13, "A\tB", 0x13, "A B") == 0);
+  CHECK(NEQ(0x13, "ABC\0\0", 0x13, "abc") == 1);
+  CHECK(NEQ(0x0c, "Fixture Root", 0x0c, "FIXTURE ROOT") == 0);
+  CHECK(NEQ(0x0c, "Fixture Root", 0x0c, "Fixture Root") == 1);
+  CHECK(NEQ(0x13, "Fixture Root", 0x0c, "Fixture Root") == 0);
+  CHECK(NEQ(0x13, "Fixture Root", 0x13, "Fixture Roots") == 0);
+  /* root.der's names are UTF8Strings, the tags of their values at 61 (O) and 87 (CN) in the
+   * issuer, 146 and 172 in the subject: with the subject's CN upper-cased, they no longer
+   * match ... */
+  CHECK(b && n == 841 && b[61] == 0x0c && b[87] == 0x0c && b[146] == 0x0c && b[172] == 0x0c
+        && memcmp(b + 174, "Fixture Root", 12) == 0);
+  c.p = b; c.n = n;
+  CHECK(der_is_root_cert(c) == 1 && der_self_signed(c) == 1);
+  memcpy(b + 174, "FIXTURE ROOT", 12);
+  CHECK(der_is_root_cert(c) == 0 && der_self_signed(c) == 0);
+  /* ... unless they are PrintableStrings, which Apple compares case aside; the raw bytes still
+   * differ, so the spec's self-signed test (issuer bytes equal subject bytes) still says no */
+  b[61] = b[87] = b[146] = b[172] = 0x13;
+  CHECK(der_is_root_cert(c) == 1 && der_self_signed(c) == 0);
+  c.n = 10;
+  CHECK(der_is_root_cert(c) == -1);
+  free(b);
+  return 1;
+}
+
 static size_t b64(const uint8_t *p, size_t n, char *o, const char *eol) {
   static const char A[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   size_t i, k = 0, col = 0, el = strlen(eol);
@@ -162,8 +234,8 @@ static int t_pem_crlf_and_trailer(void) {
   /* LF endings work too */
   k = block(t, a, an, "\n"); s.n = k; c.n = 0;
   CHECK(pem_each_cert(s, count_cb, &c) == 1);
-  /* a truncated block (no END) is -1 */
-  k = block(t, a, an, "\r\n"); k -= 28; s.n = k;
+  /* a truncated block (no END) is -1: the END line and its CRLF cut off */
+  k = block(t, a, an, "\r\n"); k -= strlen("-----END CERTIFICATE-----\r\n"); s.n = k;
   CHECK(pem_each_cert(s, count_cb, &c) == -1);
   /* bad base64 is -1 */
   k = sprintf(t, "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n"); s.n = k;
@@ -174,6 +246,26 @@ static int t_pem_crlf_and_trailer(void) {
   free(t); free(a); free(b); return 1;
 }
 
+static int stop_cb(span der, void *ctx) { (void)der; ++*(int *)ctx; return 1; }
+
+/* A callback's nonzero return stops the walk at that block and gives -1; a block with nothing
+ * between BEGIN and END is -1 too, as pem.h says. */
+static int t_pem_callback_stop_and_empty_block(void) {
+  size_t an, k = 0; uint8_t *a = slurp("root.der", &an); char *t; span s; int calls = 0; struct cnt c;
+  CHECK(a);
+  CHECK((t = malloc(an * 4 + 256)) != NULL);
+  k += block(t + k, a, an, "\n");
+  k += block(t + k, a, an, "\n");
+  s.p = (uint8_t *)t; s.n = k;
+  CHECK(pem_each_cert(s, stop_cb, &calls) == -1);
+  CHECK(calls == 1);
+  k = sprintf(t, "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n"); s.n = k;
+  c.n = 0;
+  CHECK(pem_each_cert(s, count_cb, &c) == -1 && c.n == 0);
+  k = sprintf(t, "-----BEGIN CERTIFICATE-----\n  \r\n-----END CERTIFICATE-----\n"); s.n = k;
+  CHECK(pem_each_cert(s, count_cb, &c) == -1 && c.n == 0);
+  free(t); free(a); return 1;
+}
 
 /* --- entries --- */
 static char casedir[1024];
@@ -291,6 +383,64 @@ static int t_parse_domain_fails(void) {
   entries_free(&e); return 1;
 }
 
+/* entries_parse_file on raw bytes (NULs included), as entries.txt in casedir */
+static int parse_bytes(const char *b, size_t n, entries *e, char *err, size_t el) {
+  char path[1100];
+  if (!put("entries.txt", b, n)) return -2;
+  snprintf(path, sizeof path, "%s/entries.txt", casedir);
+  return entries_parse_file(path, casedir, e, err, el);
+}
+
+/* Tabs separate fields as spaces do, and CRLF ends a line as LF does. */
+static int t_parse_tabs_and_crlf(void) {
+  entries e; char err[200];
+  CHECK(parse_text("entry=admin\tcerts/root.der\tpolicy:ssl,result:Deny\r\n\t entry=user certs/inter.der []\r\n# c\r\n\r\n",
+                   &e, err, sizeof err) == 0);
+  CHECK(e.n == 2 && e.e[0].dom == D_ADMIN && e.e[0].ndicts == 1 && e.e[0].dicts[0].result == R_DENY);
+  CHECK(e.e[1].dom == D_USER && e.e[1].empty_array);
+  entries_free(&e); return 1;
+}
+
+/* A bad entry after good ones, its own first dict parsed: -1 naming its line, the good entries
+ * kept and freeable, the bad one's dicts not leaked into them. */
+static int t_parse_failure_after_dicts(void) {
+  entries e; char err[200];
+  CHECK(parse_text("entry=admin certs/root.der policy:ssl,result:Deny;result:TrustRoot\n"
+                   "entry=user certs/inter.der result:Deny;colour:red\n", &e, err, sizeof err) == -1);
+  CHECK(strstr(err, "line 2") != NULL);
+  CHECK(e.n == 1 && e.e[0].ndicts == 2);
+  entries_free(&e); return 1;
+}
+
+/* A line holds at most 8191 bytes, its newline aside, last line or not; a NUL byte anywhere
+ * makes the file bad rather than ending the line early. */
+static int t_parse_line_limits(void) {
+  entries e; char err[200], *b; const char *head = "entry=admin certs/root.der policystring:", *tail = ",result:Deny";
+  size_t hl = strlen(head), tl = strlen(tail), pad = 8191 - hl - tl;
+  CHECK((b = malloc(8192 + 64)) != NULL);
+  memcpy(b, head, hl); memset(b + hl, 'x', pad); memcpy(b + hl + pad, tail, tl);
+  CHECK(parse_bytes(b, 8191, &e, err, sizeof err) == 0);
+  CHECK(e.n == 1);
+  entries_free(&e);
+  b[8191] = '\n';
+  CHECK(parse_bytes(b, 8192, &e, err, sizeof err) == 0);
+  CHECK(e.n == 1);
+  entries_free(&e);
+  memmove(b + 1, b, 8192); b[0] = ' ';
+  CHECK(parse_bytes(b, 8193, &e, err, sizeof err) == -1);
+  CHECK(strstr(err, "line 1") != NULL && strstr(err, "too long") != NULL);
+  entries_free(&e);
+  CHECK(parse_bytes(b, 8192, &e, err, sizeof err) == -1);
+  entries_free(&e);
+  free(b);
+  CHECK(parse_bytes("entry=admin certs/root.der result:Deny\0junk\n", 44, &e, err, sizeof err) == -1);
+  CHECK(strstr(err, "line 1") != NULL && strstr(err, "NUL") != NULL);
+  entries_free(&e);
+  CHECK(parse_bytes("# a comment\0\nentry=admin certs/root.der []\n", 43, &e, err, sizeof err) == -1);
+  entries_free(&e);
+  return 1;
+}
+
 static int t_parse_rejects_unknown_key(void) {
   entries e; char err[200];
   CHECK(parse_text("# c\nentry=user certs/root.der []\nfrobnicate=1\n", &e, err, sizeof err) == -1);
@@ -316,6 +466,12 @@ static int t_ssl_result_rules(void) {
   CHECK(ssl_of("application:x,result:Deny") == R_DENY);
   CHECK(ssl_of("policy:ssl") == R_TRUST_ROOT);
   CHECK(ssl_of("result:bogus") == R_INVALID);
+  /* the seam's bogus is a Result 0 within the record: a later applicable setting replaces it,
+   * as TrustSettings.cpp:726-742 has it */
+  CHECK(ssl_of("result:bogus;result:Deny") == R_DENY);
+  CHECK(ssl_of("result:bogus;policy:other,result:Deny") == R_INVALID);
+  CHECK(ssl_of("result:Unspecified;result:bogus") == R_INVALID);
+  CHECK(ssl_of("result:bogus;result:Unspecified") == R_UNSPECIFIED);
   CHECK(ssl_of("result:Unspecified;result:Deny") == R_DENY);
   CHECK(ssl_of("keyusage:1,result:TrustAsRoot") == R_TRUST_AS_ROOT);
   CHECK(ssl_of("allowederror:1,result:Deny") == R_DENY);
@@ -423,12 +579,13 @@ static int t_user_unspecified_falls_through(void) {
   CHECK(r.nd == 2 && denies_both(&r, F_root));
   CHECK(r.nk == 0 && r.nb == 0);
   resolved_free(&r);
-  /* an Invalid user result is not definitive either */
+  /* an applicable Invalid user result ends the search, and 10.9 trusts the certificate: the admin
+   * Deny is never reached (see t_invalid_record_anchors) */
   rc_init(&c);
   rc_add(&c, D_USER, F_root, R_INVALID);
   rc_add(&c, D_ADMIN, F_root, R_DENY);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_root));
   resolved_free(&r); return 1;
 }
 
@@ -444,23 +601,26 @@ static int t_system_is_trustroot(void) {
   resolved_free(&r); return 1;
 }
 
-static int t_trustroot_needs_selfsigned(void) {
+/* A TrustRoot setting anchors any certificate, self-signed or not (TPCertInfo.cpp:1562-1565). */
+static int t_trustroot_anchors_any(void) {
   rcase c; resolved r;
   rc_init(&c);
   rc_add(&c, D_ADMIN, F_inter, R_TRUST_ROOT);
   rc_add(&c, D_USER, F_root, R_TRUST_ROOT);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_root) && r.nd == 0);
+  CHECK(r.nk == 2 && in_list(r.keychain, r.nk, F_root) && in_list(r.keychain, r.nk, F_inter) && r.nd == 0);
   resolved_free(&r); return 1;
 }
 
-static int t_trustasroot_needs_not_selfsigned(void) {
+/* 10.9's TP ends the chain at a certificate its trust settings trust, TrustRoot or TrustAsRoot
+ * alike, and never asks whether it is self-signed (TPCertInfo.cpp:1555-1588): both anchor. */
+static int t_trustasroot_anchors_either(void) {
   rcase c; resolved r;
   rc_init(&c);
   rc_add(&c, D_ADMIN, F_root, R_TRUST_AS_ROOT);
   rc_add(&c, D_USER, F_inter, R_TRUST_AS_ROOT);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_inter));
+  CHECK(r.nk == 2 && in_list(r.keychain, r.nk, F_inter) && in_list(r.keychain, r.nk, F_root));
   CHECK(r.nd == 0);
   resolved_free(&r); return 1;
 }
@@ -609,7 +769,7 @@ static int t_dup_entries_first_definitive(void) {
   resolved_free(&r);
   /* the same within admin, under a non-definitive user */
   rc_init(&c);
-  rc_add(&c, D_USER, F_root, R_INVALID);
+  rc_add(&c, D_USER, F_root, R_UNSPECIFIED);
   rc_add(&c, D_ADMIN, F_root, R_UNSPECIFIED);
   rc_add(&c, D_ADMIN, F_root, R_TRUST_ROOT);
   rc_add(&c, D_ADMIN, F_root, R_DENY);
@@ -663,7 +823,7 @@ static int t_system_deny_dict_still_trustroot(void) {
   resolved_free(&r); return 1;
 }
 
-/* --- the final review's resolution rules: system records, the default-root record, Result range --- */
+/* --- resolution rules: system records, the default-root record, Result range --- */
 
 /* A default-root record (kSecTrustRecordDefaultRootCert) in dom: no bytes, no fingerprint. */
 static void rc_add_default(rcase *c, enum domain dom, int result) {
@@ -815,9 +975,107 @@ static int t_default_root_record(void) {
   return 1;
 }
 
+/* A record that names a certificate by SHA-1 alone (its issuer or serial disagreed with every
+ * candidate) is still that certificate's own record in its domain, as Apple's lookup by hash has
+ * it; when it decides nothing, the next domain's default-root record reaches the certificate's
+ * bytes, a keychain candidate's or the bundle's, which show it self-signed. What the record
+ * itself decides still never takes those bytes. */
+static int t_default_root_after_key_only_record(void) {
+  rcase c; resolved r;
+  /* an admin record by SHA-1 alone, for SSL nothing; a system default Deny: the candidate's
+   * bytes are denied by both hashes */
+  rc_init(&c);
+  rc_add_missing(&c, D_ADMIN, F_root, R_DENY);
+  c.d[0].policy_present = 1; c.d[0].policy_ssl = 0;
+  rc_add_cand(&c, F_root);
+  rc_add_default(&c, D_SYSREC, R_DENY);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  resolved_free(&r);
+  /* the same with the certificate in the bundle alone: denied there too */
+  rc_init(&c);
+  rc_add_missing(&c, D_ADMIN, F_root, R_DENY);
+  c.d[0].policy_present = 1; c.d[0].policy_ssl = 0;
+  rc_add_default(&c, D_SYSREC, R_DENY);
+  CHECK(resolve(&c.es, bundle_of(F_root, F_root2, NONE), 1, NULL, 0, 0, &r) == 0);
+  CHECK(denies_both(&r, F_root) && denies_both(&r, F_root2) && r.nd == 4 && r.nb == 0);
+  resolved_free(&r);
+  /* a system default TrustRoot anchors the candidate */
+  rc_init(&c);
+  rc_add_missing(&c, D_ADMIN, F_root, R_DENY);
+  c.d[0].policy_present = 1; c.d[0].policy_ssl = 0;
+  rc_add_cand(&c, F_root);
+  rc_add_default(&c, D_SYSREC, R_TRUST_ROOT);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_root));
+  resolved_free(&r);
+  /* the record's own Deny stays sha1 alone, a candidate and a default notwithstanding */
+  rc_init(&c);
+  rc_add_missing(&c, D_ADMIN, F_root, R_DENY);
+  rc_add_cand(&c, F_root);
+  rc_add_default(&c, D_SYSREC, R_TRUST_ROOT);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 1 && has_deny(&r, "sha1", F_root) && r.nk == 0);
+  resolved_free(&r);
+  /* the record's own TrustRoot anchors nothing: no bytes matched it */
+  rc_init(&c);
+  rc_add_missing(&c, D_ADMIN, F_root, R_TRUST_ROOT);
+  rc_add_cand(&c, F_root);
+  rc_add_default(&c, D_SYSREC, R_DENY);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 0);
+  resolved_free(&r);
+  return 1;
+}
+
+/* A root whose DER uses a longer length than it needs (BER, which Apple's CL decodes) is no
+ * certificate to der_cert_fields, but still a root to isRootCert: a default-root Deny reaches its
+ * bundle copy, failing closed. */
+static int t_default_root_reaches_ber_root(void) {
+  rcase c; resolved r; uint8_t *b; span p;
+  CHECK(F_root.n > 4 && F_root.p[0] == 0x30 && F_root.p[1] == 0x82);
+  CHECK((b = malloc(F_root.n + 1)) != NULL);
+  b[0] = 0x30; b[1] = 0x83; b[2] = 0x00;                  /* 30 82 hh ll -> 30 83 00 hh ll */
+  memcpy(b + 3, F_root.p + 2, F_root.n - 2);
+  p.p = b; p.n = F_root.n + 1;
+  CHECK(der_cert_fields(p, &(span){0}, &(span){0}, &(span){0}) == -1);
+  CHECK(der_is_root_cert(p) == 1);
+  rc_init(&c);
+  rc_add_default(&c, D_ADMIN, R_DENY);
+  CHECK(resolve(&c.es, bundle_of(p, F_root2, NONE), 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 4 && denies_both(&r, p) && denies_both(&r, F_root2) && r.nb == 0);
+  resolved_free(&r);
+  free(b);
+  return 1;
+}
+
+/* A default-root record reaches every certificate Apple calls a root (isRootCert: its issuer and
+ * subject names match once normalized), not only one whose name bytes are equal; what it trusts
+ * anchors, as any trusting result does. */
+static int t_default_root_uses_is_root_cert(void) {
+  rcase c; resolved r; uint8_t *b; span p;
+  CHECK((b = malloc(F_root.n)) != NULL);
+  memcpy(b, F_root.p, F_root.n);
+  memcpy(b + 174, "FIXTURE ROOT", 12);
+  b[61] = b[87] = b[146] = b[172] = 0x13;
+  p.p = b; p.n = F_root.n;
+  CHECK(der_is_root_cert(p) == 1 && der_self_signed(p) == 0);
+  rc_init(&c);
+  rc_add_cand(&c, p);
+  rc_add_default(&c, D_ADMIN, R_DENY);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, p));
+  resolved_free(&r);
+  c.d[1].result = R_TRUST_ROOT;
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, p));
+  resolved_free(&r);
+  free(b);
+  return 1;
+}
+
 /* A Result other than 0 (Invalid) and 4 (Unspecified) stops the search, within the record and
- * across domains (TrustSettings.cpp:735-751, SecTrustSettings.cpp:513), and anchors and denies
- * nothing unless it is 1, 2 or 3. */
+ * across domains (TrustSettings.cpp:735-751, SecTrustSettings.cpp:513). Any but 3 (Deny) anchors. */
 static int t_result_out_of_range_decides(void) {
   rcase c; resolved r; entries es; entry *e; tsdict *d; int i;
   static const int first[] = { 5, -1, 99, 2147483647 };
@@ -836,18 +1094,20 @@ static int t_result_out_of_range_decides(void) {
   es.e[0].dicts[0].result = R_UNSPECIFIED;
   CHECK(tsdicts_ssl_result(&es.e[0]) == R_DENY);
   entries_free(&es);
-  /* a user 5 stops the search: the admin Deny and the root store's TrustRoot never count */
+  /* a user 5 stops the search, so the admin Deny never counts, and 10.9's TP, meeting a result it
+   * has no case for, still ends the chain there trusted (TPCertInfo.cpp:1581-1588,
+   * tpCertGroup.cpp:705-707): anchored */
   rc_init(&c);
   rc_add(&c, D_SYSTEM, F_root, -1);
   rc_add(&c, D_USER, F_root, 5);
   rc_add(&c, D_ADMIN, F_root, R_DENY);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 0 && r.nk == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_root));
   resolved_free(&r);
-  /* a user 0 does not */
+  /* a user 0 ends it too, the same way (see t_invalid_record_anchors) */
   c.d[1].result = R_INVALID;
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  CHECK(r.nd == 0 && r.nk == 1);
   resolved_free(&r);
   /* nor does an admin 4 over a system 3 */
   rc_init(&c);
@@ -855,6 +1115,120 @@ static int t_result_out_of_range_decides(void) {
   rc_add(&c, D_SYSREC, F_root, R_DENY);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
   CHECK(r.nd == 2);
+  resolved_free(&r);
+  return 1;
+}
+
+/* A record found for the certificate whose applicable settings all leave the Result Invalid (0)
+ * ends Apple's search there, unless an earlier domain left it Unspecified: TrustSettings.cpp:759
+ * writes no result, and SecTrustSettingsEvaluateCert (SecTrustSettings.cpp:513) stops on a found
+ * entry whose result isn't Unspecified. 10.9's TP then takes Invalid as CSSMERR_TP_INTERNAL_ERROR
+ * but marks the chain verified by trust settings (TPCertInfo.cpp:1555-1560, 1586-1587), and
+ * CertGroupVerify, finding that error in none of the cases it keeps, reports success
+ * (tpCertGroup.cpp:696-707). So the certificate is trusted where it sits: anchored, never denied,
+ * and no lower domain, root-store TrustRoot or default-root record counts. */
+static int t_invalid_record_anchors(void) {
+  rcase c; resolved r; entries es; entry *e; tsdict *d; int i;
+  /* a user 0 over an admin Deny */
+  rc_init(&c);
+  rc_add(&c, D_USER, F_root, R_INVALID);
+  rc_add(&c, D_ADMIN, F_root, R_DENY);
+  CHECK(resolve(&c.es, bundle_of(F_root, NONE, NONE), 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_root) && r.nb == 1);
+  resolved_free(&r);
+  /* the system output passes the user over: the admin Deny decides */
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  resolved_free(&r);
+  /* an admin 0 on an intermediate, which the root store's TrustRoot would never anchor */
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_inter, -1);
+  rc_add(&c, D_ADMIN, F_inter, R_INVALID);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_inter));
+  resolved_free(&r);
+  /* an admin 0 over a system record's Deny */
+  rc_init(&c);
+  rc_add(&c, D_ADMIN, F_root, R_INVALID);
+  rc_add(&c, D_SYSREC, F_root, R_DENY);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1);
+  resolved_free(&r);
+  /* after a user 4 the search goes on past an admin 0, to a system record's Deny */
+  rc_init(&c);
+  rc_add(&c, D_USER, F_root, R_UNSPECIFIED);
+  rc_add(&c, D_ADMIN, F_root, R_INVALID);
+  rc_add(&c, D_SYSREC, F_root, R_DENY);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  resolved_free(&r);
+  /* ... and, with no record there, on to the root store: the intermediate isn't self-signed, so
+   * nothing anchors */
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_inter, -1);
+  rc_add(&c, D_USER, F_inter, R_UNSPECIFIED);
+  rc_add(&c, D_ADMIN, F_inter, R_INVALID);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 0);
+  resolved_free(&r);
+  /* a missing:<sha1> record 0: no bytes to anchor, nothing denied */
+  rc_init(&c);
+  rc_add_missing(&c, D_ADMIN, F_inter, R_INVALID);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 0);
+  resolved_free(&r);
+  /* a default-root record 0 anchors a root with no record of its own; the bundle keeps its own */
+  rc_init(&c);
+  rc_add_cand(&c, F_root);
+  rc_add_default(&c, D_ADMIN, R_INVALID);
+  CHECK(resolve(&c.es, bundle_of(F_root2, NONE, NONE), 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_root) && r.nb == 1);
+  resolved_free(&r);
+  /* within a record a later 0 or 4 replaces an earlier one: on an intermediate in the root store,
+   * 0 then 4 is Unspecified, which falls through to nothing; 4 then 0 is Invalid, which anchors;
+   * a setting for another policy alone is no match, and falls through too */
+  for (i = 0; i < 3; i++) {
+    memset(&es, 0, sizeof es);
+    CHECK(entries_add_der(&es, D_SYSTEM, F_inter.p, F_inter.n) != NULL);
+    CHECK((e = entries_add_der(&es, D_ADMIN, F_inter.p, F_inter.n)) != NULL);
+    CHECK((d = entry_add_dict(e)) != NULL);
+    d->result_present = 1; d->result_numeric = 1; d->result = i == 1 ? R_UNSPECIFIED : R_INVALID;
+    if (i == 2) { d->policy_present = 1; d->policy_ssl = 0; }
+    else {
+      CHECK((d = entry_add_dict(e)) != NULL);
+      d->result_present = 1; d->result_numeric = 1; d->result = i == 1 ? R_INVALID : R_UNSPECIFIED;
+    }
+    CHECK(resolve(&es, NONE, 1, NULL, 0, 0, &r) == 0);
+    CHECK(r.nd == 0 && r.nk == (i == 1));
+    resolved_free(&r);
+    entries_free(&es);
+  }
+  return 1;
+}
+
+/* Whatever trusts a certificate in its trust settings anchors it, self-signed or not; only the
+ * root store's own TrustRoot, which is no trust setting at all, keeps the spec's self-signed test,
+ * and unparseable bytes anchor nothing. */
+static int t_trusted_result_anchors_any(void) {
+  rcase c; resolved r;
+  rc_init(&c);
+  rc_add(&c, D_ADMIN, F_inter, R_TRUST_ROOT);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_inter));
+  resolved_free(&r);
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_inter, -1);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 0);
+  resolved_free(&r);
+  rc_add(&c, D_SYSREC, F_inter, -1);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1);
+  resolved_free(&r);
+  rc_init(&c);
+  rc_add(&c, D_ADMIN, F_junk, R_TRUST_ROOT);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 0);
   resolved_free(&r);
   return 1;
 }
@@ -995,7 +1369,7 @@ static int t_plist_xml_subset(void) {
   CHECK(root->type == PL_DICT && root->n == 9);
   CHECK((v = plist_dict_get(root, "a&b<c>d\"e'f")) && v->type == PL_STRING && v->len == 5
         && memcmp(v->bytes, "x & y", 5) == 0);
-  CHECK((v = plist_dict_get(root, "empty")) && v->type == PL_STRING && v->len == 0);
+  CHECK((v = plist_dict_get(root, "empty")) && v->type == PL_STRING && v->len == 0 && v->bytes == NULL);
   CHECK((v = plist_dict_get(root, "data")) && v->type == PL_DATA && v->len == 4 && memcmp(v->bytes, "abcd", 4) == 0);
   CHECK((v = plist_dict_get(root, "n")) && v->type == PL_INTEGER && v->ival == -42);
   CHECK((v = plist_dict_get(root, "r")) && v->type == PL_REAL);
@@ -1004,7 +1378,8 @@ static int t_plist_xml_subset(void) {
   CHECK((v = plist_dict_get(root, "f")) && v->type == PL_FALSE);
   CHECK((v = plist_dict_get(root, "arr")) && v->type == PL_ARRAY && v->n == 3);
   CHECK(v->kids[0]->type == PL_DICT && v->kids[0]->n == 0 && v->kids[1]->type == PL_ARRAY && v->kids[1]->n == 0);
-  CHECK(v->kids[2]->type == PL_STRING && v->kids[2]->len == 0);
+  CHECK(v->kids[2]->type == PL_STRING && v->kids[2]->len == 0
+        && (v->kids[2]->bytes == NULL || v->kids[2]->bytes[0] == 0));
   CHECK(plist_dict_get(root, "nope") == NULL && plist_dict_get(v, "x") == NULL);
   plist_free(root);
   /* no prolog at all is fine too */
@@ -1263,7 +1638,7 @@ static int t_plist_nonhex_key_ignored(void) {
 
 /* Parses body for domain dom with candidates; 0 and es set, or -1. */
 static int ts_parse(const char *body, enum domain dom, span *cand, int nc, entries *es);
-/* C3: Apple looks a certificate up by its uppercase hex SHA-1, exactly (CFDictionaryGetValue on
+/* Apple looks a certificate up by its uppercase hex SHA-1, exactly (CFDictionaryGetValue on
  * SecTrustSettingsCertHashStrFromData's string). A lowercase or mixed-case key never matches:
  * it adds nothing and is not malformed. */
 static int t_plist_lowercase_key_ignored(void) {
@@ -1297,7 +1672,7 @@ static const char DEFAULT_REC[] =
   "<key>kSecTrustRecordDefaultRootCert</key>\n<dict>\n<key>issuerName</key><data></data>"
   "<key>modDate</key><date>2026-12-13T00:00:00Z</date><key>serialNumber</key><data></data>%s</dict>\n";
 
-/* I2: the trustList key kSecTrustRecordDefaultRootCert is the domain's default-root record. */
+/* The trustList key kSecTrustRecordDefaultRootCert is the domain's default-root record. */
 static int t_plist_default_root_record(void) {
   char body[16384], t[512]; entries es; resolved r; span cand[1];
   snprintf(t, sizeof t, "<key>trustSettings</key><array><dict>%s<key>kSecTrustSettingsResult</key>"
@@ -1677,8 +2052,9 @@ static int t_user_plist_filename_filter(void) {
 /* stub_fail: every lookup is an error (EIO), as when opendirectoryd times out at boot.
  * stub_late: 0x55... names no user for the first stub_late lookups of it, then uid 502 (whose own
  * GeneratedUID it is): a plist that becomes a user's between a listing and a removal. */
-static int stub_fail, stub_late;
+static int stub_fail, stub_late, stub_calls;
 static int stub_to_uid(const uint8_t uuid[16], long *uid) {
+  stub_calls++;
   if (stub_fail) { errno = EIO; return -1; }
   if (uuid[0] == 0x11 || uuid[0] == 0x44) { *uid = 501; return 0; }
   if (uuid[0] == 0x33) { *uid = 0; return 0; }
@@ -1819,11 +2195,55 @@ static int t_prune_keeps_on_error_and_late_plist(void) {
   return ok;
 }
 
+/* out/uid/NAME as a directory holding one file */
+static int stray(const char *out, const char *name) {
+  char p[1300]; FILE *f;
+  snprintf(p, sizeof p, "%s/uid/%s", out, name);
+  if (mkdir(p, 0755) != 0) return 0;
+  snprintf(p, sizeof p, "%s/uid/%s/x", out, name);
+  if (!(f = fopen(p, "w"))) return 0;
+  return fclose(f) == 0;
+}
+static int exists_uid(const char *out, const char *name) {
+  char p[1300]; struct stat st;
+  snprintf(p, sizeof p, "%s/uid/%s", out, name);
+  return lstat(p, &st) == 0;
+}
+
+/* uid/<n> is written only as the uid's decimal, no leading zero: a uid/0501 (or uid/00) is no
+ * user's output, which no consumer reads, and pruning removes it, as it does a <name>.tmp a
+ * crash left; with --uid, only that uid is considered. With no uid/ at all there is nothing to
+ * prune, and the user files are not even listed. */
+static int t_prune_strays_and_no_needless_listing(void) {
+  const char *t = getenv("TMPDIR"); char base[1024], ts[1100], out[1100], cmd[1300];
+  static const char *names[] = { "11111111-2222-3333-4444-555555555555.plist", NULL };
+  static const long uids[] = { 501 };
+  int ok;
+  snprintf(base, sizeof base, "%s/ps.XXXXXX", t && *t ? t : "/tmp");
+  CHECK(mkdtemp(base) != NULL);
+  snprintf(ts, sizeof ts, "%s/ts", base); snprintf(out, sizeof out, "%s/out", base);
+  ok = mkdir(ts, 0755) == 0 && touch_all(ts, names);
+  /* no out/ at all, then an out/ with no uid/: no listing */
+  stub_calls = 0;
+  ok = ok && user_outputs_prune(out, ts, &stub_map, -1) == 0 && stub_calls == 0;
+  ok = ok && mkdir(out, 0755) == 0 && user_outputs_prune(out, ts, &stub_map, -1) == 0 && stub_calls == 0;
+  ok = ok && seed_uids(out, uids, 1) && stray(out, "0501") && stray(out, "00") && stray(out, "503.tmp");
+  /* --uid 501: the strays are no uid's, so they stay */
+  ok = ok && user_outputs_prune(out, ts, &stub_map, 501) == 0;
+  ok = ok && has_uid(out, 501) && exists_uid(out, "0501") && exists_uid(out, "00") && exists_uid(out, "503.tmp");
+  ok = ok && user_outputs_prune(out, ts, &stub_map, -1) == 0;
+  ok = ok && has_uid(out, 501) && !exists_uid(out, "0501") && !exists_uid(out, "00") && !exists_uid(out, "503.tmp")
+       && !exists_uid(out, "0501.tmp");
+  snprintf(cmd, sizeof cmd, "rm -rf '%s'", base);
+  if (system(cmd)) {}
+  return ok;
+}
+
 /* A user file that can't be opened or read: as root, the domain is void (one stderr line, uid/N
  * still written); not as root, EACCES is skipped silently (it is not this user's to read), and
  * any other failure voids. */
 static int t_unreadable_user_plist_decision(void) {
-  /* final review C2: ENOENT is no plist; EACCES not as root is another user's file; anything
+  /* ENOENT is no plist; EACCES not as root is another user's file; anything
    * else fails the run (fail closed) */
   CHECK(user_unreadable_fails(1, EACCES) == 1);
   CHECK(user_unreadable_fails(1, EIO) == 1);
@@ -1859,28 +2279,222 @@ static int t_remove_uid_removes_dir(void) {
   return ok;
 }
 
-/* I3: a user's keychain is read (as root) only when lstat shows a regular file that user owns:
+/* A user's keychain is read (as root) only when its status shows a regular file that user owns:
  * not a symlink, a FIFO or a directory, and not another user's file. */
 static int t_keychain_file_owned_regular(void) {
-  char d[] = "/tmp/cakc.XXXXXX", f[256], l[256], sub[256]; struct stat st; FILE *fp; int ok = 0;
+  char d[] = "/tmp/cakc.XXXXXX", f[256], l[256], sub[256], fifo[256]; struct stat st; FILE *fp; int ok = 0;
   if (!mkdtemp(d)) return 0;
   snprintf(f, sizeof f, "%s/login.keychain", d);
   snprintf(l, sizeof l, "%s/link.keychain", d);
   snprintf(sub, sizeof sub, "%s/dir.keychain", d);
+  snprintf(fifo, sizeof fifo, "%s/fifo.keychain", d);
   if (!(fp = fopen(f, "w"))) goto out;
   fclose(fp);
-  if (symlink(f, l) != 0 || mkdir(sub, 0755) != 0) goto out;
+  if (symlink(f, l) != 0 || mkdir(sub, 0755) != 0 || mkfifo(fifo, 0600) != 0) goto out;
   if (lstat(f, &st) != 0 || user_keychain_ok(&st, (long)getuid()) != 1) goto out;
   if (user_keychain_ok(&st, (long)getuid() + 1) != 0) goto out;
   if (lstat(l, &st) != 0 || user_keychain_ok(&st, (long)getuid()) != 0) goto out;
   if (lstat(sub, &st) != 0 || user_keychain_ok(&st, (long)getuid()) != 0) goto out;
+  /* a FIFO, which root's open would block on, is refused by its status alone, never opened */
+  if (lstat(fifo, &st) != 0 || user_keychain_ok(&st, (long)getuid()) != 0) goto out;
   ok = 1;
 out:
-  unlink(l); unlink(f); rmdir(sub); rmdir(d);
+  unlink(l); unlink(f); unlink(fifo); rmdir(sub); rmdir(d);
   return ok;
 }
 
-/* I3: production's watchdog: once armed, a run that outlives it exits 1 with one stderr line. */
+/* The directories on the way to a user's keychains, below their home, must be real directories that
+ * user owns: a symlink there could send root's reads anywhere. Each is opened without following a
+ * symlink and checked by its descriptor, and the run then stands in Keychains, so a swap after the
+ * check sends it nowhere else. */
+static int enters(const char *home, long uid, const char *want) {
+  struct stat here, w; int cwd = open(".", O_RDONLY), r, ok;
+  if (cwd < 0) return -1;
+  r = user_keychain_dir_enter(home, uid);
+  ok = r == 1 ? stat(".", &here) == 0 && lstat(want, &w) == 0 && here.st_dev == w.st_dev && here.st_ino == w.st_ino
+              : r == 0;
+  if (fchdir(cwd) != 0) ok = 0;
+  close(cwd);
+  return ok ? r : -1;
+}
+
+static int t_keychain_dir_owned_real(void) {
+  char d[] = "/tmp/cakd.XXXXXX", p[256], q[256], o[] = "/tmp/cako.XXXXXX"; int ok = 0; long me = (long)getuid();
+  if (!mkdtemp(d) || !mkdtemp(o)) return 0;
+  snprintf(p, sizeof p, "%s/Library", d);
+  snprintf(q, sizeof q, "%s/Library/Keychains", d);
+  if (enters(d, me, q) != 0) goto out;                             /* no Library */
+  if (mkdir(p, 0700) != 0) goto out;
+  if (enters(d, me, q) != 0) goto out;                             /* no Keychains */
+  if (symlink(o, q) != 0) goto out;
+  if (enters(d, me, q) != 0) goto out;                             /* Keychains a symlink */
+  if (unlink(q) != 0 || mkdir(q, 0700) != 0) goto out;
+  if (enters(d, me, q) != 1) goto out;
+  if (enters(d, me + 1, q) != 0) goto out;                         /* someone else's */
+  if (rmdir(q) != 0 || rmdir(p) != 0 || symlink(o, p) != 0 || mkdir(q, 0700) != 0) goto out;
+  if (enters(d, me, q) != 0) goto out;                             /* Library a symlink */
+  ok = 1;
+out:
+  rmdir(q); unlink(p); rmdir(p); snprintf(q, sizeof q, "%s/Keychains", o); rmdir(q); rmdir(o); rmdir(d);
+  return ok;
+}
+
+/* A user's keychain is copied for root only up to the size fstat gave when it was checked, so a
+ * file that grows while it is copied copies no more; one over KEYCHAIN_MAX is never copied. */
+static int t_keychain_copy_bounded(void) {
+  char d[] = "/tmp/cakc.XXXXXX", src[256], out[512], buf[200]; int fd = -1, ok = 0, i; struct stat st;
+  if (!mkdtemp(d)) return 0;
+  snprintf(src, sizeof src, "%s/src", d);
+  if ((fd = open(src, O_RDWR | O_CREAT | O_EXCL, 0600)) < 0) goto out;
+  for (i = 0; i < 100; i++) buf[i] = (char)i;
+  if (write(fd, buf, 100) != 100 || lseek(fd, 0, SEEK_SET) != 0) goto out;
+  if (keychain_copy(fd, 10, d, out, sizeof out) != 0) goto out;          /* fstat said 10 */
+  if (stat(out, &st) != 0 || st.st_size != 10 || (st.st_mode & 07777) != 0600) goto out;
+  unlink(out);
+  if (lseek(fd, 0, SEEK_SET) != 0 || keychain_copy(fd, 100, d, out, sizeof out) != 0) goto out;
+  if (stat(out, &st) != 0 || st.st_size != 100) goto out;
+  unlink(out);
+  if (keychain_too_big(KEYCHAIN_MAX) || !keychain_too_big((off_t)KEYCHAIN_MAX + 1)) goto out;
+  if (KEYCHAIN_MAX != 64L * 1024 * 1024) goto out;
+  ok = 1;
+out:
+  if (fd >= 0) close(fd);
+  unlink(src); rmdir(d);
+  return ok;
+}
+
+/* OUTROOT/.tmp-keychains, where root copies a user's keychains, is made afresh (0700, empty) under
+ * the writer's lock and removed after; whatever a killed run left there goes at the next run's
+ * start (keychain_tmp_clear) or the next use. */
+static int t_keychain_tmp_cleared(void) {
+  char d[] = "/tmp/cakt.XXXXXX", k[256], f[300]; int ok = 0, lk = -1; struct stat st;
+  if (!mkdtemp(d)) return 0;
+  snprintf(k, sizeof k, "%s/.tmp-keychains", d);
+  snprintf(f, sizeof f, "%s/0.keychain", k);
+  if (mkdir(k, 0755) != 0 || close(open(f, O_WRONLY | O_CREAT, 0600)) != 0) goto out;
+  if (keychain_tmp_clear(d) != 0 || lstat(k, &st) == 0) goto out;          /* stale: gone */
+  if (keychain_tmp_clear(d) != 0) goto out;                               /* none: fine */
+  if (mkdir(k, 0755) != 0 || close(open(f, O_WRONLY | O_CREAT, 0600)) != 0) goto out;
+  if ((lk = keychain_tmp_open(d, f, sizeof f)) < 0 || strcmp(f, k) != 0) goto out;
+  if (lstat(k, &st) != 0 || !S_ISDIR(st.st_mode) || (st.st_mode & 07777) != 0700) goto out;
+  snprintf(f, sizeof f, "%s/0.keychain", k);
+  if (lstat(f, &st) == 0) goto out;                                       /* stale copy gone */
+  if (close(open(f, O_WRONLY | O_CREAT, 0600)) != 0) goto out;
+  keychain_tmp_close(k, lk); lk = -1;
+  if (lstat(k, &st) == 0) goto out;
+  ok = 1;
+out:
+  if (lk >= 0) close(lk);
+  unlink(f); rmdir(k); snprintf(f, sizeof f, "%s/.lock", d); unlink(f); rmdir(d);
+  return ok;
+}
+
+/* Each user's keychains share one budget: KEYCHAIN_FILES_MAX files and KEYCHAIN_MAX bytes in all,
+ * and a file already taken (same dev and inode: a hard link) is never taken again. */
+static int t_keychain_budget(void) {
+  keychain_budget b; struct stat st; int i;
+  if (KEYCHAIN_FILES_MAX != 32) return 0;
+  memset(&st, 0, sizeof st);
+  keychain_budget_init(&b);
+  st.st_dev = 1; st.st_ino = 7; st.st_size = 1000;
+  if (keychain_budget_take(&b, &st) != KB_TAKE) return 0;
+  for (i = 0; i < 100; i++) if (keychain_budget_take(&b, &st) != KB_SEEN) return 0;   /* links */
+  st.st_dev = 2;                                                                  /* same inode, other device */
+  if (keychain_budget_take(&b, &st) != KB_TAKE) return 0;
+  for (i = 0; i < KEYCHAIN_FILES_MAX - 2; i++) {
+    st.st_ino = 100 + i;
+    if (keychain_budget_take(&b, &st) != KB_TAKE) return 0;
+  }
+  st.st_ino = 99999;
+  if (keychain_budget_take(&b, &st) != KB_SPENT) return 0;                        /* the 33rd file */
+  keychain_budget_init(&b);
+  st.st_ino = 1; st.st_size = KEYCHAIN_MAX / 2;
+  if (keychain_budget_take(&b, &st) != KB_TAKE) return 0;
+  st.st_ino = 2;
+  if (keychain_budget_take(&b, &st) != KB_TAKE) return 0;                         /* exactly KEYCHAIN_MAX */
+  st.st_ino = 3; st.st_size = 1;
+  if (keychain_budget_take(&b, &st) != KB_SPENT) return 0;                        /* one byte over, in all */
+  /* a file over KEYCHAIN_MAX is never read; it counts as a file, and once seen is seen */
+  keychain_budget_init(&b);
+  st.st_ino = 1; st.st_size = (off_t)KEYCHAIN_MAX + 1;
+  if (keychain_budget_take(&b, &st) != KB_TOOBIG || b.n != 1 || b.bytes != 0) return 0;
+  if (keychain_budget_take(&b, &st) != KB_SEEN) return 0;
+  for (i = 0; i < KEYCHAIN_FILES_MAX - 1; i++) {
+    st.st_ino = 10 + i;
+    if (keychain_budget_take(&b, &st) != KB_TOOBIG) return 0;
+  }
+  st.st_ino = 99; st.st_size = 1;
+  if (keychain_budget_take(&b, &st) != KB_SPENT) return 0;                        /* 32 files, all too big */
+  /* at most KEYCHAIN_CERTS_MAX certificates in all */
+  if (KEYCHAIN_CERTS_MAX != 1024) return 0;
+  keychain_budget_init(&b);
+  for (i = 0; i < KEYCHAIN_CERTS_MAX; i++) if (!keychain_budget_cert(&b)) return 0;
+  if (keychain_budget_cert(&b) || keychain_budget_cert(&b)) return 0;
+  /* at most KEYCHAIN_NAMES_MAX names considered */
+  if (KEYCHAIN_NAMES_MAX != 256) return 0;
+  return 1;
+}
+
+/* keychain_tmp_open fails silently, leaving errno saying why, so its caller's line is the only one. */
+static int t_keychain_tmp_open_quiet(void) {
+  char d[] = "/tmp/cakq.XXXXXX", f[256], dir[512], e[] = "/tmp/cakqe.XXXXXX", got[200];
+  int ok = 0, efd, save, r, en; ssize_t n;
+  if (!mkdtemp(d) || (efd = mkstemp(e)) < 0) return 0;
+  snprintf(f, sizeof f, "%s/file", d);
+  if (close(open(f, O_WRONLY | O_CREAT, 0600)) != 0) goto out;
+  fflush(stderr); save = dup(2); dup2(efd, 2);
+  errno = 0;
+  r = keychain_tmp_open(f, dir, sizeof dir);                          /* OUTROOT is a file */
+  en = errno;
+  fflush(stderr); dup2(save, 2); close(save);
+  if (r != -1 || en != ENOTDIR) goto out;
+  if ((n = pread(efd, got, sizeof got, 0)) != 0) goto out;
+  ok = 1;
+out:
+  close(efd); unlink(e); unlink(f); rmdir(d);
+  return ok;
+}
+
+/* Resolution is near-linear in the candidates: 20,000 distinct roots under a user's default-root
+ * TrustRoot record (writable through security trust-settings-import), each anchored, resolve in
+ * well under the per-user time limit. */
+static double now_s(void) {
+  struct timeval t; gettimeofday(&t, NULL);
+  return (double)t.tv_sec + (double)t.tv_usec / 1e6;
+}
+
+static int t_resolve_many_candidates_fast(void) {
+  enum { N = 20000 };
+  entries es; entry *e; tsdict d; uint8_t *blob; span is, su, ser; resolved r; int i, ok = 0; size_t off;
+  double t0, dt;
+  if (der_cert_fields(F_root, &is, &su, &ser) != 0 || ser.n < 3) return 0;
+  off = (size_t)(ser.p - F_root.p);
+  e = calloc(N + 1, sizeof *e); blob = malloc((size_t)N * F_root.n);
+  if (!e || !blob) { free(e); free(blob); return 0; }
+  memset(&es, 0, sizeof es); es.e = e;
+  memset(&d, 0, sizeof d); d.result_present = 1; d.result_numeric = 1; d.result = R_TRUST_ROOT;
+  e[0].dom = D_USER; e[0].default_root = 1; e[0].dicts = &d; e[0].ndicts = 1;
+  for (i = 0; i < N; i++) {
+    uint8_t *c = blob + (size_t)i * F_root.n;
+    memcpy(c, F_root.p, F_root.n);
+    c[off + ser.n - 2] = (uint8_t)(i >> 8); c[off + ser.n - 1] = (uint8_t)i;
+    c[off + ser.n - 3] = (uint8_t)(0x10 + (i >> 16));
+    e[i + 1].dom = D_CAND; e[i + 1].der.p = c; e[i + 1].der.n = F_root.n; e[i + 1].der_parseable = 1;
+  }
+  es.n = N + 1;
+  t0 = now_s();
+  if (resolve(&es, NONE, 0, NULL, 0, 1, &r) != 0) goto out;
+  dt = now_s() - t0;
+  if (r.nk != N || r.nd != 0) { fprintf(stderr, "nk %d nd %d\n", r.nk, r.nd); resolved_free(&r); goto out; }
+  resolved_free(&r);
+  if (dt > 3.0) { fprintf(stderr, "resolve of %d candidates took %.2f s\n", N, dt); goto out; }
+  ok = 1;
+out:
+  free(e); free(blob);
+  return ok;
+}
+
+/* Production's watchdog: once armed, a run that outlives it exits 1 with one stderr line. */
 static int t_watchdog_exits(void) {
   pid_t p; int st = 0, i;
   fflush(NULL);
@@ -1898,6 +2512,137 @@ static int t_watchdog_exits(void) {
   if (i == 100) { kill(p, SIGKILL); waitpid(p, &st, 0); return 0; }
   CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 1);
   return 1;
+}
+
+/* run_limited: a child that ends in time gives its status; one that outruns the limit is killed,
+ * with 1, near the limit; one that can't be run exits 127. */
+static int t_run_limited(void) {
+  char *const quick[] = { "sh", "-c", "exit 3", NULL };
+  char *const slow[] = { "sleep", "30", NULL };
+  char *const none[] = { "none", NULL };
+  int st; double t0, dt;
+  CHECK(run_limited("/bin/sh", quick, 5, &st) == 0 && WIFEXITED(st) && WEXITSTATUS(st) == 3);
+  t0 = now_s();
+  CHECK(run_limited("/bin/sleep", slow, 1, &st) == 1);
+  dt = now_s() - t0;
+  CHECK(dt >= 0.9 && dt < 5.0);
+  CHECK(run_limited("/nonexistent/ca-certs-none", none, 5, &st) == 0 && WIFEXITED(st) && WEXITSTATUS(st) == 127);
+  return 1;
+}
+
+/* The watchdog, firing while run_limited waits, kills the child before the run exits. */
+static int t_watchdog_kills_child(void) {
+  char f[] = "/tmp/cawk.XXXXXX", buf[32], cmd[200]; char *sh[4];
+  pid_t p, kid; int st = 0, fd, i; ssize_t n;
+  if ((fd = mkstemp(f)) < 0) return 0;
+  close(fd);
+  snprintf(cmd, sizeof cmd, "echo $$ > %s; exec sleep 30", f);
+  sh[0] = "sh"; sh[1] = "-c"; sh[2] = cmd; sh[3] = NULL;
+  fflush(NULL);
+  if ((p = fork()) < 0) { unlink(f); return 0; }
+  if (p == 0) {
+    int dn = open("/dev/null", O_WRONLY);
+    if (dn >= 0) { dup2(dn, 2); close(dn); }
+    watchdog_arm(1);
+    (void)run_limited("/bin/sh", sh, 60, &st);
+    _exit(0);
+  }
+  for (i = 0; i < 100; i++) {
+    if (waitpid(p, &st, WNOHANG) == p) break;
+    { struct timespec ts = { 0, 100000000L }; nanosleep(&ts, NULL); }
+  }
+  if (i == 100) { kill(p, SIGKILL); waitpid(p, &st, 0); unlink(f); return 0; }
+  CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 1);
+  fd = open(f, O_RDONLY); n = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;
+  if (fd >= 0) close(fd);
+  unlink(f);
+  CHECK(n > 0);
+  buf[n] = '\0'; kid = (pid_t)atol(buf);
+  CHECK(kid > 0);
+  for (i = 0; i < 50 && kill(kid, 0) == 0; i++) { struct timespec ts = { 0, 100000000L }; nanosleep(&ts, NULL); }
+  CHECK(kill(kid, 0) != 0);
+  return 1;
+}
+
+/* discard_partial removes what a killed writer left in OUTROOT/SUB (its *.tmp), under the lock,
+ * and keeps the published builds and current. */
+static int t_discard_partial(void) {
+  char d[] = "/tmp/cadp.XXXXXX", p[300]; struct stat st; int ok = 0;
+  if (!mkdtemp(d)) return 0;
+  snprintf(p, sizeof p, "%s/uid", d); mkdir(p, 0755);
+  snprintf(p, sizeof p, "%s/uid/5", d); mkdir(p, 0755);
+  snprintf(p, sizeof p, "%s/uid/5/build-1", d); mkdir(p, 0755);
+  snprintf(p, sizeof p, "%s/uid/5/current", d); if (symlink("build-1", p) != 0) goto out;
+  snprintf(p, sizeof p, "%s/uid/5/build-2.tmp", d); mkdir(p, 0755);
+  snprintf(p, sizeof p, "%s/uid/5/build-2.tmp/format", d); close(open(p, O_WRONLY | O_CREAT, 0644));
+  snprintf(p, sizeof p, "%s/uid/5/current.tmp", d); if (symlink("build-2", p) != 0) goto out;
+  if (discard_partial(d, "uid/5") != 0) goto out;
+  snprintf(p, sizeof p, "%s/uid/5/build-2.tmp", d); if (lstat(p, &st) == 0) goto out;
+  snprintf(p, sizeof p, "%s/uid/5/current.tmp", d); if (lstat(p, &st) == 0) goto out;
+  snprintf(p, sizeof p, "%s/uid/5/build-1", d); if (lstat(p, &st) != 0) goto out;
+  snprintf(p, sizeof p, "%s/uid/5/current", d); if (lstat(p, &st) != 0) goto out;
+  if (discard_partial(d, "uid/6") != 0) goto out;                            /* none: fine */
+  ok = 1;
+out:
+  snprintf(p, sizeof p, "rm -rf '%s'", d); if (system(p) != 0) ok = 0;
+  return ok;
+}
+
+/* A user's child's wait status, as the parent reads it: published (0), failed (1), "stop the run"
+ * (its exit status 3 only), or rejected its arguments (2: usage), which is no reason to stop. */
+static int t_child_result(void) {
+  int st;
+  pid_t p;
+  CHECK(CHILD_STOP_RUN == 3);
+  for (st = 0; st < 5; st++) {
+    int got;
+    fflush(NULL);
+    if ((p = fork()) == 0) _exit(st);
+    if (p < 0 || waitpid(p, &got, 0) != p) return 0;
+    CHECK(child_result(got) == (st == 0 ? CR_OK : st == 2 ? CR_USAGE : st == 3 ? CR_STOP : CR_FAILED));
+  }
+  fflush(NULL);
+  if ((p = fork()) == 0) _exit(127);                 /* run_limited's child whose exec failed */
+  if (p < 0 || waitpid(p, &st, 0) != p) return 0;
+  CHECK(child_result(st) == CR_NOEXEC);
+  fflush(NULL);
+  if ((p = fork()) == 0) { raise(SIGKILL); _exit(0); }
+  if (p < 0 || waitpid(p, &st, 0) != p) return 0;
+  CHECK(child_result(st) == CR_DIED);
+  return 1;
+}
+
+/* The watchdog's time left; unarmed, none is counted. */
+static int t_watchdog_left(void) {
+  pid_t p; int st;
+  CHECK(watchdog_left() < 0);
+  fflush(NULL);
+  if ((p = fork()) == 0) {
+    long l;
+    watchdog_arm(30);
+    l = watchdog_left();
+    alarm(0);
+    _exit(l >= 29 && l <= 30 ? 0 : 1);
+  }
+  if (p < 0 || waitpid(p, &st, 0) != p) return 0;
+  CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+  return 1;
+}
+
+/* current_build: the number of the build OUTROOT/SUB/current names, else 0. */
+static int t_current_build(void) {
+  char d[] = "/tmp/cacb.XXXXXX", p[300]; int ok = 0;
+  if (!mkdtemp(d)) return 0;
+  if (current_build(d, "system") != 0) goto out;
+  snprintf(p, sizeof p, "%s/system", d); mkdir(p, 0755);
+  snprintf(p, sizeof p, "%s/system/current", d); if (symlink("build-17", p) != 0) goto out;
+  if (current_build(d, "system") != 17) goto out;
+  unlink(p); if (symlink("junk", p) != 0) goto out;
+  if (current_build(d, "system") != 0) goto out;
+  ok = 1;
+out:
+  snprintf(p, sizeof p, "rm -rf '%s'", d); if (system(p) != 0) ok = 0;
+  return ok;
 }
 
 /* Runs f with stderr into a file; the number of lines it wrote, with the text in buf. */
@@ -1947,7 +2692,10 @@ int main(int argc, char **argv) {
   RUN(der_fields_intermediate);
   RUN(der_garbage);
   RUN(der_rejects_malformed);
+  RUN(der_rejects_nonminimal_length);
+  RUN(is_root_cert_normalizes);
   RUN(pem_crlf_and_trailer);
+  RUN(pem_callback_stop_and_empty_block);
   if (!setup_case()) { fprintf(stderr, "cannot set up case dir\n"); teardown_case(); return 2; }
   RUN(parse_minimal);
   RUN(parse_empty_array);
@@ -1956,14 +2704,17 @@ int main(int argc, char **argv) {
   RUN(parse_signed_allowederror);
   RUN(parse_domain_fails);
   RUN(parse_rejects_unknown_key);
+  RUN(parse_tabs_and_crlf);
+  RUN(parse_failure_after_dicts);
+  RUN(parse_line_limits);
   RUN(ssl_result_rules);
   teardown_case();
   if (!load_fixtures()) { fprintf(stderr, "cannot load fixtures\n"); return 2; }
   RUN(user_definitive_beats_admin);
   RUN(user_unspecified_falls_through);
   RUN(system_is_trustroot);
-  RUN(trustroot_needs_selfsigned);
-  RUN(trustasroot_needs_not_selfsigned);
+  RUN(trustroot_anchors_any);
+  RUN(trustasroot_anchors_either);
   RUN(deny_unparseable_by_sha256);
   RUN(deny_missing_by_sha1);
   RUN(deny_removes_from_both);
@@ -1979,6 +2730,11 @@ int main(int argc, char **argv) {
   RUN(system_deny_dict_still_trustroot);
   RUN(system_record_rules);
   RUN(default_root_record);
+  RUN(default_root_after_key_only_record);
+  RUN(default_root_uses_is_root_cert);
+  RUN(default_root_reaches_ber_root);
+  RUN(invalid_record_anchors);
+  RUN(trusted_result_anchors_any);
   RUN(result_out_of_range_decides);
   RUN(entries_add_in_memory);
   RUN(unread_settings_unspecified);
@@ -2015,9 +2771,22 @@ int main(int argc, char **argv) {
   RUN(alias_uuid_ignored);
   RUN(mapper_error_fails_listing);
   RUN(prune_keeps_on_error_and_late_plist);
+  RUN(prune_strays_and_no_needless_listing);
   RUN(unreadable_user_plist_decision);
   RUN(remove_uid_removes_dir);
   RUN(keychain_file_owned_regular);
+  RUN(keychain_dir_owned_real);
+  RUN(keychain_copy_bounded);
+  RUN(keychain_tmp_cleared);
+  RUN(keychain_budget);
+  RUN(keychain_tmp_open_quiet);
+  RUN(resolve_many_candidates_fast);
+  RUN(run_limited);
+  RUN(watchdog_kills_child);
+  RUN(discard_partial);
+  RUN(child_result);
+  RUN(watchdog_left);
+  RUN(current_build);
   RUN(watchdog_exits);
   RUN(remove_uid_if_error_one_line);
   return failures ? 1 : 0;

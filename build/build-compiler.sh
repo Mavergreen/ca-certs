@@ -35,20 +35,24 @@ for s in $slices; do
   (
     if [ "$host" = darwin ]; then
       # platform: off Linux the toolchain file names no compiler, so cc-env.sh's CC (clang22) does
-      eval "$(sh "$SHIPYARD/cc-env.sh" --sh --arch "$a")"
+      env="$(sh "$SHIPYARD/cc-env.sh" --sh --arch "$a")" || exit 1
+      eval "$env" || exit 1
+      [ -n "${CC:-}" ] || exit 1
       OBJC="$CC"; export OBJC
     fi
     "$SC" -S "$MAVERICKS_ROOT" -B "$CA_BUILD/compiler-$a" -DCMAKE_OSX_ARCHITECTURES="$a" \
-      -DCMAKE_OSX_DEPLOYMENT_TARGET="$floor" -DCMAKE_TOOLCHAIN_FILE="$tc" >&2
-    "$SC" --build "$CA_BUILD/compiler-$a" --target ca-certs-compile >&2
+      -DCMAKE_OSX_DEPLOYMENT_TARGET="$floor" -DCMAKE_TOOLCHAIN_FILE="$tc" >&2 || exit 1
+    "$SC" --build "$CA_BUILD/compiler-$a" --target ca-certs-compile >&2 || exit 1
   ) || build_die "the $a slice did not build"
 done
 out="$CA_BUILD/ca-certs-compile"
 rm -f "$out" "$CA_BUILD/compile-host"
 if [ "$universal" = yes ]; then
   if [ -z "${LIPO:-}" ]; then
-    LIPO="$(sh "$SHIPYARD/cc-env.sh" --arch x86_64 | sed -n 's/^LIPO=//p')"
+    lenv="$(sh "$SHIPYARD/cc-env.sh" --arch x86_64)" || build_die "cc-env.sh failed"
+    LIPO="$(printf '%s\n' "$lenv" | sed -n 's/^LIPO=//p')"
   fi
+  [ -n "$LIPO" ] || build_die "no lipo to merge the slices"
   "$LIPO" -create "$CA_BUILD/compiler-x86_64/ca-certs-compile" "$CA_BUILD/compiler-arm64/ca-certs-compile" -output "$out" \
     || build_die "could not merge the slices"
 else

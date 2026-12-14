@@ -11,6 +11,7 @@
  *   wrote them: a line that still holds stays where it is, a stale one goes, a new one is appended,
  *   every other line is kept as it is. It is replaced by rename, only when it changes, and never
  *   created to say nothing. With no var/ca-certs directory there is no receipt to keep.
+ * First, under the lock, a ca-certificates.crt.tmp or receipt.compile.tmp a dying run left goes.
  * No bundle anchors at all (a bad shipped bundle, or every root denied) leaves both as they are,
  * as the shell filter did: the contract bundle is never emptied.
  * 0, or -1 with a message on stderr. */

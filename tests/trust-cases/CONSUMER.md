@@ -8,17 +8,26 @@ compiles. It ships as `share/ca-certs/trust-cases/CONSUMER.md`, with the consume
    file from that build, so a build published mid-read can't mix with the last.
 2. **Read `format` first.** Refuse any first line other than `mavergreen-trust 1`.
 3. **Read `deny` before the anchors.** Missing, unreadable or malformed means: trust nothing, write one stderr line
-   naming the path, and fail verification.
+   naming the path, and fail verification. The same goes for an anchor file that is missing or unreadable, or
+   that holds a certificate block that does not parse (text between blocks is fine). A broken store fails every
+   verification, including one where the caller names its own anchors.
 4. **Anchors:** `keychain-anchors.pem` ∪ `bundle-anchors.pem`. A non-self-signed anchor is trusted where it sits
    (OpenSSL: trusted-at-depth, without `-partial_chain`).
-5. **Veto:** reject any verification where any certificate's SHA-256 or SHA-1 is in `deny`. This includes the
-   leaf, intermediates, the anchor, DANE-EE matches and pinned keys.
+5. **Veto:** reject any verification where a certificate in the chain the consumer builds, or the anchor it
+   reaches, has its SHA-256 or SHA-1 in `deny`, even when the chain does not verify: denied beats untrusted. This
+   includes the leaf, intermediates, the anchor, DANE-EE matches and pinned keys. A certificate the server sends
+   that is not in that chain is ignored: it passes no trust, and 10.9's own trust evaluation ignores it too.
+   Stacks may build different chains from the same certificates; the table's rows use only chains every stack
+   builds the same way.
 6. **Without ca-certs** (no `var/trust/`): the product's upstream behaviour, with one stderr line saying that
    ca-certs is missing.
 7. **Optional freshness check.** A consumer may compare `inputs` with the file status of the inputs and
    report that the build is stale. It never runs the compiler: that needs root, and the LaunchDaemon does it.
 
-The contract is versioned by `format`. Any change to the rules above bumps it.
+The contract is versioned by `format`. It is bumped when the output files' syntax or meaning
+changes, or when a consumer rule changes so that a conforming consumer would accept a build it
+used to refuse. A change to what the compiler decides does not bump it, and neither does a rule
+that refuses more of the builds no producer writes.
 
 All paths above are under `/usr/local/mavergreen/ca-certs`.
 

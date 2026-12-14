@@ -26,6 +26,9 @@
 #include "macos_user.h"
 #include "sha.h"
 #include "userplist.h"
+#include <mach-o/dyld.h>
+#include <signal.h>
+#include <sys/wait.h>
 #endif
 
 static const char usage_text[] =
@@ -167,10 +170,20 @@ static int ends_with(const char *name, const char *ext) {
   return l > e && strcmp(name + l - e, ext) == 0;
 }
 
+/* Collects one directory's certificates: with strict, each must parse (der_cert_fields). */
+typedef struct { spans *l; int strict, oom; } dir_ctx;
+static int dir_cb(span der, void *ctx) {
+  dir_ctx *c = ctx; span is, su, se;
+  if (c->strict && der_cert_fields(der, &is, &su, &se) != 0) return 1;
+  if (spans_cb(der, c->l)) { c->oom = 1; return 1; }
+  return 0;
+}
+
 /* Every *.pem in DIR, each holding one or more certificates, into certs; with der, also every
  * *.der, each holding one certificate's bytes. A missing directory, an unreadable file or a
  * *.pem without certificates is an error; with strict (ca-certs' distrust and blocked, which are
- * hashed as they are), so is a *.der that is not a certificate. An empty directory is fine. */
+ * hashed as they are), so is a *.der, or a *.pem's block, that is not a certificate. An empty
+ * directory is fine. */
 static int read_cert_dir(const char *flag, const char *dir, int der, int strict, spans *certs, strs *inputs) {
   DIR *d; struct dirent *de; strs names = { NULL, 0, 0 }; int i, rc = -1;
   if (!(d = opendir(dir))) {
@@ -187,7 +200,7 @@ static int read_cert_dir(const char *flag, const char *dir, int der, int strict,
   if (names.n) qsort(names.v, (size_t)names.n, sizeof *names.v, cmp_str);
   for (i = 0; i < names.n; i++) {
     size_t pn = strlen(dir) + strlen(names.v[i]) + 2, len; char *path = malloc(pn);
-    uint8_t *text; int fd, got; struct stat st; span t;
+    uint8_t *text; int fd, got; struct stat st; span t; dir_ctx dc;
     if (!path) { fprintf(stderr, "ca-certs-compile: out of memory\n"); goto out; }
     snprintf(path, pn, "%s/%s", dir, names.v[i]);
     if ((fd = open(path, O_RDONLY)) < 0 || fstat(fd, &st) != 0 || slurp_fd(fd, &text, &len) != 0) {
@@ -197,13 +210,11 @@ static int read_cert_dir(const char *flag, const char *dir, int der, int strict,
     }
     close(fd);
     t.p = text; t.n = len;
-    if (ends_with(names.v[i], ".der")) {
-      span is, su, se;
-      if (strict && der_cert_fields(t, &is, &su, &se) != 0) got = 0;
-      else got = spans_cb(t, certs) ? -1 : 1;
-    }
-    else got = pem_each_cert(t, spans_cb, certs);
+    dc.l = certs; dc.strict = strict; dc.oom = 0;
+    if (ends_with(names.v[i], ".der")) got = dir_cb(t, &dc) ? -1 : 1;
+    else got = pem_each_cert(t, dir_cb, &dc);
     free(text);
+    if (dc.oom) { fprintf(stderr, "ca-certs-compile: out of memory\n"); free(path); goto out; }
     if (got <= 0) {
       fprintf(stderr, "ca-certs-compile: %s: no readable certificate\n", path);
       free(path); goto out;
@@ -301,6 +312,44 @@ static char *joinpath(const char *a, const char *b) {
   return s;
 }
 
+/* The daemon's stderr (its plist's StandardErrorPath) is tree's var/log/ca-certs-compile.log, which
+ * nothing rotates: when stderr is that very file and it has grown past 1 MiB, cut it to its last
+ * 64 KiB, from the first whole line in them, before this run writes. Any other stderr is left
+ * alone. launchd opens the file anew, appending, for every run. */
+#define DAEMON_LOG_MAX (1024L * 1024L)
+#define DAEMON_LOG_KEEP 65536
+static void trim_daemon_log(const char *tree) {
+  struct stat fs, ls; char *log = joinpath(tree, "var/log/ca-certs-compile.log");
+  static char keep[DAEMON_LOG_KEEP + 1];
+  int fd = -1; ssize_t got = 0; size_t from = 0;
+  if (!log || fstat(2, &fs) != 0 || !S_ISREG(fs.st_mode) || fs.st_size <= DAEMON_LOG_MAX) goto out;
+  if ((fd = open(log, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)) < 0 || fstat(fd, &ls) != 0) goto out;
+  if (!S_ISREG(ls.st_mode) || ls.st_dev != fs.st_dev || ls.st_ino != fs.st_ino) goto out;
+  /* one byte more than kept, to tell whether the kept part starts a line */
+  if (lseek(fd, fs.st_size - (DAEMON_LOG_KEEP + 1), SEEK_SET) < 0) goto out;
+  while (got < DAEMON_LOG_KEEP + 1) {
+    ssize_t r = read(fd, keep + got, (size_t)(DAEMON_LOG_KEEP + 1 - got));
+    if (r <= 0) break;
+    got += r;
+  }
+  if (got != DAEMON_LOG_KEEP + 1) goto out;
+  from = 1;
+  if (keep[0] != '\n') {
+    while (from < (size_t)got && keep[from] != '\n') from++;
+    from++;
+  }
+  if (ftruncate(2, 0) != 0) goto out;
+  (void)lseek(2, 0, SEEK_SET);
+  while (from < (size_t)got) {
+    ssize_t w = write(2, keep + from, (size_t)got - from);
+    if (w <= 0) break;
+    from += (size_t)w;
+  }
+out:
+  if (fd >= 0) close(fd);
+  free(log);
+}
+
 /* Every file in DIR whose name passes want() (NULL: all), stat'ed, into inputs. A directory
  * that can't be listed, or a file that can't be stat'ed, is skipped: some are root-only. */
 static int add_dir_inputs(strs *inputs, const char *dir, int (*want)(const char *)) {
@@ -368,10 +417,10 @@ static span *all_candidates(const spans *first, const spans *sc, const entries *
   return all;
 }
 
-/* The admin domain (the spec's "Amendment (2026-12-13)") or the system domain's own records (the
- * final review's I1): its external representation, through the plist path, as domain d, with
- * candidates from Security.framework (sc: the admin certificates, then the System keychain), the
- * system roots already in es, and then cands (the bundle, distrust and blocked). An export that
+/* The admin domain (the spec's "Amendment (2026-12-13)") or the system domain's own records: its
+ * external representation, through the plist path, as domain d, with candidates from
+ * Security.framework (sc: the admin certificates, then the System keychain), the system roots
+ * already in es, and then cands (the bundle, distrust and blocked). An export that
  * fails, or that Apple would refuse to load, contributes nothing and gets one stderr line. 0, or
  * -1 when memory ran out. */
 static int read_export(int system, entries *es, const spans *sc, span *cands, int ncands) {
@@ -409,16 +458,50 @@ typedef struct {
   span bt; int bok; const spans *ca;
 } users_ctx;
 
-/* One user's output, uid/<uid>, from the file at path (Task 6b rule 5: written whenever the file
+#define USER_CHILD "CA_CERTS_COMPILE_USER_CHILD"
+#define USER_SECONDS 20
+/* what is kept of the watchdog's time for the removal of users' outputs after the users */
+#define PRUNE_SECONDS 10
+
+/* Is uid in list, a comma-separated list of uids? */
+static int uid_listed(const char *list, long uid) {
+  const char *p = list;
+  while (*p) {
+    char *e; long v = strtol(p, &e, 10);
+    if (e != p && v == uid && (*e == ',' || !*e)) return 1;
+    p = strchr(p, ',');
+    if (!p) break;
+    p++;
+  }
+  return 0;
+}
+
+static int user_child_mode(void) {
+  const char *v = getenv(USER_CHILD);
+  return v && strcmp(v, "1") == 0;
+}
+
+/* One user's output, uid/<uid>, from the file at path (written whenever the file
  * exists and maps to a uid, voided or not). A file that can't be opened or read is skipped or
  * fails the run (user_unreadable_fails). es gets the user's entries, and loses them again. 0
- * (published or skipped), 1 when the write failed, 2 when the file's read failed the run (one
- * stderr line; nothing written), -1 when memory ran out. */
+ * (published or skipped), 1 when the write failed, 2 when the file's read, or the return to the
+ * current directory after the user's keychains, failed the run (one stderr line; nothing written),
+ * -1 when memory ran out. */
 static int one_user(const users_ctx *c, long uid, const char *path) {
   strs uin = { NULL, 0, 0 }; spans kc = { NULL, 0, 0 }; span *all = NULL, x; uint8_t *xml = NULL;
   size_t xn; struct stat st; char err[512], sub[64], *text = NULL; resolved r;
   int base = c->es->n, n, oom, rc = -1, got, errnum;
+  const char *slow = getenv("CA_CERTS_COMPILE_SLOW_UID");
   memset(&r, 0, sizeof r);
+  /* CA_CERTS_COMPILE_SLOW_UID (a test hook), a comma-separated list of uids, makes each one's child
+   * hang holding a keychain copy, as a user whose keychains take too long would. */
+  if (slow && *slow && user_child_mode() && uid_listed(slow, uid)) {
+    char kd[4096], kf[4200];
+    if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: CA_CERTS_COMPILE_SLOW_UID=%s (a test hook): uid %ld hangs\n", slow, uid);
+    if (keychain_tmp_open(c->out, kd, sizeof kd) >= 0 && snprintf(kf, sizeof kf, "%s/hang.keychain", kd) < (int)sizeof kf)
+      close(open(kf, O_WRONLY | O_CREAT | O_EXCL, 0600));
+    for (;;) pause();
+  }
   got = user_plist_xml(path, &xml, &xn, &st, &errnum, err, sizeof err);
   if (got == -2) goto out;
   if (got == 0) {
@@ -434,7 +517,11 @@ static int one_user(const users_ctx *c, long uid, const char *path) {
     fprintf(stderr, "ca-certs-compile: %s: domain void: %s\n", path, err);
   } else {
     /* candidates: the user's keychains first, then the admin domain's */
-    if (user_keychain_candidates(uid, spans_cb, &kc)) goto out;
+    switch (user_keychain_candidates(uid, c->out, spans_cb, &kc)) {
+    case 0: break;
+    case 1: rc = 2; goto out;
+    default: goto out;
+    }
     all = all_candidates(&kc, c->sc, c->es, c->cands, c->ncands, &n, &oom);
     if (oom) goto out;
     x.p = xml; x.n = xn;
@@ -458,16 +545,22 @@ out:
   return rc;
 }
 
-/* The uids that have an output under out/uid, into *v (*n long; free it). 0, or -1 (no memory). */
-static int output_uids(const char *out, long **v, int *n) {
-  char *dir = joinpath(out, "uid"); DIR *d; struct dirent *de; long *l = NULL, *nl, u; int cnt = 0, cap = 0;
-  *v = NULL; *n = 0;
+/* The uids that have an output under out/uid, into *v (*n long; free it); a stray there
+ * (uid_dir_name 0) is removed instead, unless only is set (*failed then 1 when that failed). 0,
+ * or -1 (no memory). */
+static int output_uids(const char *out, long only, long **v, int *n, int *failed) {
+  char *dir = joinpath(out, "uid"); DIR *d; struct dirent *de; long *l = NULL, *nl, u; int cnt = 0, cap = 0, k;
+  *v = NULL; *n = 0; *failed = 0;
   if (!dir) return -1;
   d = opendir(dir);
   free(dir);
   if (!d) return 0;
   while ((de = readdir(d))) {
-    if (parse_uid(de->d_name, &u)) continue;   /* ".", "..", "<n>.tmp" */
+    if ((k = uid_dir_name(de->d_name, &u)) < 0) continue;   /* ".", ".." */
+    if (k == 0) {
+      if (only < 0 && remove_uid_stray(out, de->d_name)) *failed = 1;
+      continue;
+    }
     if (cnt == cap) {
       int nc = cap ? cap * 2 : 8;
       if (!(nl = realloc(l, (size_t)nc * sizeof *nl))) { free(l); closedir(d); return -1; }
@@ -480,16 +573,83 @@ static int output_uids(const char *out, long **v, int *n) {
   return 0;
 }
 
-/* Production's per-user outputs (Task 6b): for every user file in tsdir that maps to a uid (only
+/* Each user's output is compiled in a child of its own: this program again, with --out and --uid,
+ * and USER_CHILD in its environment. A child exec's afresh, since Security.framework can't be used
+ * in a forked child that doesn't. It gets USER_SECONDS, so one user's keychains or records can't
+ * hold back the users after it: never more than the watchdog's time left, less PRUNE_SECONDS. */
+/* uid's output, in a child given secs: one_user's 0, 1 or 2 (from the child's exit status: 2 from
+ * CHILD_STOP_RUN), or 1 with one stderr line when it overran, died, rejected its arguments or
+ * couldn't be run. After a kill or a death, what it left (an unfinished build, its keychain
+ * copies) is removed. */
+static int user_child(const users_ctx *c, long uid, unsigned secs) {
+  char self[4096], ub[32], sub[64]; uint32_t sz = sizeof self; char *argv[6]; int st = 0, r; long before, after;
+  if (_NSGetExecutablePath(self, &sz) != 0) {
+    fprintf(stderr, "ca-certs-compile: uid %ld: can't find this program to run its output; uid/%ld kept as it was\n", uid, uid);
+    return 1;
+  }
+  snprintf(ub, sizeof ub, "%ld", uid);
+  snprintf(sub, sizeof sub, "uid/%ld", uid);
+  argv[0] = self; argv[1] = "--out"; argv[2] = (char *)c->out; argv[3] = "--uid"; argv[4] = ub; argv[5] = NULL;
+  before = current_build(c->out, sub);
+  if (setenv(USER_CHILD, "1", 1) != 0) return -1;
+  r = run_limited(self, argv, secs, &st);
+  unsetenv(USER_CHILD);
+  if (r < 0) {
+    fprintf(stderr, "ca-certs-compile: uid %ld: can't run its output: %s; uid/%ld kept as it was\n", uid, strerror(errno), uid);
+    return 1;
+  }
+  if (r == 0) {
+    switch (child_result(st)) {
+    case CR_OK: return 0;
+    case CR_STOP: return 2;
+    case CR_FAILED: return 1;   /* it said why */
+    case CR_USAGE:
+      fprintf(stderr, "ca-certs-compile: uid %ld: its run rejected its arguments; uid/%ld kept as it was\n", uid, uid);
+      return 1;
+    case CR_NOEXEC:
+      fprintf(stderr, "ca-certs-compile: uid %ld: its run could not start; uid/%ld kept as it was\n", uid, uid);
+      return 1;
+    default: break;
+    }
+  }
+  (void)discard_partial(c->out, sub);
+  (void)keychain_tmp_clear(c->out);
+  after = current_build(c->out, sub);
+  if (r == 1)
+    fprintf(stderr, "ca-certs-compile: uid %ld: took over %u s; stopped", uid, secs);
+  else
+    fprintf(stderr, "ca-certs-compile: uid %ld: its run died (signal %d)", uid, WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+  if (after != before) fprintf(stderr, " after publishing build-%ld\n", after);
+  else fprintf(stderr, ", its unfinished build discarded, uid/%ld kept as it was\n", uid);
+  return 1;
+}
+
+/* One stderr line naming the users from the j-th on (in the loop's order from start) that get no
+ * run for want of time. */
+static void skip_users(const user_plist *l, int n, int start, int j, long only) {
+  int k, any = 0;
+  fprintf(stderr, "ca-certs-compile: out of time; not compiled, kept as they were:");
+  for (k = j; k < n; k++) {
+    const user_plist *u = &l[(start + k) % n];
+    if (only >= 0 && u->uid != only) continue;
+    fprintf(stderr, "%s uid %ld", any ? "," : "", u->uid);
+    any = 1;
+  }
+  fprintf(stderr, "\n");
+}
+
+/* Production's per-user outputs: for every user file in tsdir that maps to a uid (only
  * uid only, when that is not -1), uid/<uid>/; and every uid/<n>/ with no such file goes
  * (user_outputs_prune, which decides each removal under the lock). A failed lookup or listing
- * writes and removes nothing. 0, 1 when a write or a removal failed, -1 when memory ran out. */
+ * writes and removes nothing. 0, 1 when a write or a removal failed (or a user's child did), 2 when
+ * a user's file couldn't be read (the run stops there), -1 when memory ran out. */
 static int production_users(const users_ctx *c, const char *tsdir, long only) {
-  user_plist *l = NULL; long *have = NULL; int n = 0, nh = 0, i, rc = 0, one, failed = 0;
+  user_plist *l = NULL; long *have = NULL; int n = 0, nh = 0, i, j, start, rc = 0, one, failed = 0;
   if (!user_outputs_supported()) {
-    if (output_uids(c->out, &have, &nh)) return -1;
-    /* Outcome (b) of the Task 0 spike (the spec's "Spike first: user trust on current macOS", run
-     * https://github.com/Mavergreen/ca-certs/actions/runs/49113517588): on macOS 11 and later the
+    if (output_uids(c->out, only, &have, &nh, &failed)) return -1;
+    rc = failed;
+    /* The spec's "Spike first: user trust on current macOS", outcome (b), from run
+     * https://github.com/Mavergreen/ca-certs/actions/runs/49113517588: on macOS 11 and later the
      * user-domain layout is unconfirmed, so those Macs get no per-user outputs, and their users
      * get the system output. Any uid/ left from an earlier OS goes. */
     for (i = 0; i < nh; i++)
@@ -504,16 +664,27 @@ static int production_users(const users_ctx *c, const char *tsdir, long only) {
     if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: %s: %s; no per-user outputs\n", tsdir, strerror(e));
     return 0;
   }
-  for (i = 0; i < n && rc >= 0 && !failed; i++) {
+  /* The loop starts at a place that moves with every system build, so that no user is always
+   * last when time runs short. */
+  start = n ? (int)(current_build(c->out, "system") % n) : 0;
+  for (j = 0; j < n && rc >= 0 && !failed; j++) {
+    i = (start + j) % n;
     if (only >= 0 && l[i].uid != only) continue;
-    if ((one = one_user(c, l[i].uid, l[i].path)) < 0) rc = -1;
+    if (user_child_mode()) one = one_user(c, l[i].uid, l[i].path);
+    else {
+      long left = watchdog_left(); unsigned secs = USER_SECONDS;
+      if (left >= 0 && left - PRUNE_SECONDS < 1) { skip_users(l, n, start, j, only); rc = 1; break; }
+      if (left >= 0 && left - PRUNE_SECONDS < (long)secs) secs = (unsigned)(left - PRUNE_SECONDS);
+      one = user_child(c, l[i].uid, secs);
+    }
+    if (one < 0) rc = -1;
     else if (one == 2) failed = 1;
     else if (one) rc = 1;
   }
   user_plists_free(l, n);
   if (rc < 0) return rc;
   /* a failed read stops the run: no more users, nothing removed */
-  if (failed) return 1;
+  if (failed) return 2;
   /* every uid/<n> without a file goes, each decided again under the lock */
   switch (user_outputs_prune(c->out, tsdir, &user_mapper, only)) {
   case 0: break;
@@ -542,7 +713,7 @@ int main(int argc, char **argv) {
   const int nopts = (int)(sizeof opts / sizeof opts[0]);
   entries ents; resolved r; spans ca = { NULL, 0, 0 }, bcerts = { NULL, 0, 0 }; strs inputs = { NULL, 0, 0 };
   span *cands = NULL;
-  uint8_t *btext = NULL; size_t blen = 0; int bok = 0, i, k, rc = 1, wrc = 0;
+  uint8_t *btext = NULL; size_t blen = 0; int bok = 0, i, k, rc = 1, wrc = 0, child_rc = 0;
   char err[512], *casedir = NULL, *slash, sub[64], *itext = NULL;
   long uid = -1; span bt; int production = 0;
   /* the tree whose contract bundle and receipt follow the system build, or NULL */
@@ -580,7 +751,16 @@ int main(int argc, char **argv) {
     production = 1;
     /* The whole run, Security.framework calls and the users' keychains included, is bounded: a
      * hang dies with nothing more published, and launchd's next run starts clean. */
-    watchdog_arm(120);
+    {
+      /* CA_CERTS_COMPILE_WATCHDOG (a test hook): fewer seconds than 120 for the watchdog */
+      const char *w = getenv("CA_CERTS_COMPILE_WATCHDOG"); long ws = w && *w ? atol(w) : 0;
+      if (ws > 0 && ws < 120) {
+        if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: CA_CERTS_COMPILE_WATCHDOG=%ld (a test hook) stands in for 120\n", ws);
+        watchdog_arm((unsigned)ws);
+      } else {
+        watchdog_arm(120);
+      }
+    }
 #else
     return usage("production mode (no --entries, --admin-plist, --system-plist or --user-plist) is not available in this build", NULL);
 #endif
@@ -598,7 +778,20 @@ int main(int argc, char **argv) {
   if (production) {
     /* CA_CERTS_TREE (a test hook) stands in for the installed tree. */
     const char *tree = getenv("CA_CERTS_TREE");
-    if (!tree || !*tree) tree = default_tree;
+    int hooked = tree && *tree;
+    if (!hooked) tree = default_tree;
+    /* Paths are used after the run has changed directory (into a user's Keychains), so only
+     * absolute ones are taken. */
+    if (tree[0] != '/') {
+      fprintf(stderr, "ca-certs-compile: CA_CERTS_TREE must be an absolute path in production mode: %s\n", tree);
+      goto out;
+    }
+    if (o_out && o_out[0] != '/') {
+      fprintf(stderr, "ca-certs-compile: --out must be an absolute path in production mode: %s\n", o_out);
+      goto out;
+    }
+    trim_daemon_log(tree);
+    if (hooked && debug_on()) fprintf(stderr, "ca-certs-compile: debug: CA_CERTS_TREE=%s (a test hook) stands in for %s\n", tree, default_tree);
     if (!(p_bundle = joinpath(tree, "share/ca-certs/ca-certificates.crt"))
         || !(p_distrust = joinpath(tree, "share/ca-certs/distrust"))
         || !(p_blocked = joinpath(tree, "share/ca-certs/blocked"))
@@ -609,6 +802,9 @@ int main(int argc, char **argv) {
     /* CA_CERTS_TRUST_SETTINGS_DIR (a test hook) stands in for the Trust Settings directory. */
     tsdir = getenv("CA_CERTS_TRUST_SETTINGS_DIR");
     if (!tsdir || !*tsdir) tsdir = "/Library/Security/Trust Settings";
+    else if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: CA_CERTS_TRUST_SETTINGS_DIR=%s (a test hook) stands in for /Library/Security/Trust Settings\n", tsdir);
+    /* a killed run's keychain copies go, whatever this run reads */
+    (void)keychain_tmp_clear(o_out);
     if (sec_read_system(&ents)) goto oom;
     if (add_system_inputs(&inputs, tsdir)) goto oom;
   }
@@ -682,11 +878,13 @@ int main(int argc, char **argv) {
     switch (production_users(&uc, tsdir, uid)) {
     case 0: break;
     case 1: wrc = -1; break;
+    case 2: wrc = -1; if (user_child_mode()) child_rc = CHILD_STOP_RUN; break;
     default: goto oom;
     }
   }
 #endif
   if (wrc == 0) rc = 0;
+  else if (child_rc) rc = child_rc;
   goto out;
 
 oom:

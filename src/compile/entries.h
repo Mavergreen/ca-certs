@@ -35,8 +35,10 @@ typedef struct {
 
 typedef struct { entry *e; int n; int domain_fails[D_NDOMAINS]; } entries;
 
-/* Parses an --entries file; cert paths are relative to casedir. 0 on success, -1 on error with a
- * message (naming the 1-based line) in err. Free with entries_free, also after failure. */
+/* Parses an --entries file; cert paths are relative to casedir. A line holds at most 8191 bytes,
+ * its newline aside, and no NUL byte; LF or CRLF ends it, and spaces or tabs separate its fields.
+ * 0 on success, -1 on error with a message (naming the 1-based line) in err. Free with
+ * entries_free, also after failure. */
 int entries_parse_file(const char *path, const char *casedir, entries *out, char *err, size_t errlen);
 void entries_free(entries *e);
 /* Frees every entry from index n on, leaving the first n (and the array) as they were. */
@@ -56,6 +58,11 @@ tsdict *entry_add_dict(entry *e);
  * first that applies sets the result (TrustRoot when it has no Result), and while that result is
  * still Invalid (0) or Unspecified (4) a later one may replace it; any other value, in range or
  * not, is final. No applicable dict: Unspecified. (A non-numeric Result, the --entries seam's
- * "bogus", is Invalid and ends the scan.) */
+ * "bogus", is Invalid, exactly as a Result 0: a later applicable dict replaces it. A real plist
+ * never gets here with one: validation voids its domain.) */
 enum result tsdicts_ssl_result(const entry *e);
+/* The same result into *r; and 1 when some dict applied (Apple's foundSettings), 0 when none did
+ * (then *r is Unspecified). A record that applies with Result Invalid is not the same as no
+ * match: it ends the search (resolve.c cert_result). */
+int tsdicts_ssl_match(const entry *e, enum result *r);
 #endif

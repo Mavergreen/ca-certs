@@ -3,9 +3,13 @@
 #   usage: sh tests/trust-cases/certs/make-certs.sh [--plists-only] [OUTDIR]
 #          Regenerates the trust case tables' certificates into OUTDIR (default: this directory) with an
 #          OpenSSL 3.4 or later (tc_openssl): roots r1 and r2; i1, a CA under r1; leaves leaf-r1, leaf-i1
-#          and leaf-r2 (SAN DNS:trust-case.test, serverAuth); each as .der and .pem, valid 2020-01-01
-#          to 2099-12-31, on throwaway EC P-256 keys that are discarded. Also junk.der (the bytes
-#          "not a certificate\n"), SUMS ("<name> sha256 <hex> sha1 <hex> self-signed|issued-by:<name>")
+#          and leaf-r2 (SAN DNS:trust-case.test, serverAuth); r3 and r4, signed by their own keys with
+#          an issuer name that differs from the subject's in its bytes (r3: PrintableString CNs equal
+#          once upper-cased and their whitespace collapsed, a root to 10.9's isRootCert; r4: UTF8String
+#          CNs differing in case, which 10.9 does not normalize); root r5 and leaf-r5-expired under it,
+#          valid only 2020-01-01 to 2020-01-31; each as .der and .pem, valid 2020-01-01 to 2099-12-31
+#          unless said otherwise, on throwaway EC P-256 keys that are discarded. Also junk.der (the bytes
+#          "not a certificate\n"), SUMS ("<name> sha256 <hex> sha1 <hex> self-signed|own-key|issued-by:<name>")
 #          and the user and admin trust-settings plists, shaped like a 10.9 `security trust-settings-export`.
 #          Keys are random, so a rerun changes every certificate: the tables' cases then need their
 #          digests updated, which tests/trust-cases.sh catches. --plists-only keeps the certificates
@@ -26,8 +30,19 @@ root() { # name cn
   "$OPENSSL" req -x509 -new -key "$K/$1.key" -subj "/O=Mavergreen trust cases/CN=$2" $V -sha256 \
     -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -out "$O/$1.pem"
 }
-issue() { # name cn issuer ca|leaf
+named_root() { # name issuer-cn subject-cn default|utf8only: signed by its own key, issued by issuer-cn
   key "$1"
+  printf '[req]\ndistinguished_name=dn\nstring_mask=%s\n[dn]\n' "$4" > "$K/$1.cnf"
+  printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n' > "$K/$1.ext"
+  "$OPENSSL" req -config "$K/$1.cnf" -x509 -new -key "$K/$1.key" -subj "/O=Mavergreen trust cases/CN=$2" $V -sha256 \
+    -out "$K/$1-issuer.pem"
+  "$OPENSSL" req -config "$K/$1.cnf" -new -key "$K/$1.key" -subj "/O=Mavergreen trust cases/CN=$3" -out "$K/$1.csr"
+  "$OPENSSL" x509 -req -in "$K/$1.csr" -CA "$K/$1-issuer.pem" -CAkey "$K/$1.key" -CAcreateserial \
+    $V -sha256 -extfile "$K/$1.ext" -out "$O/$1.pem" 2> /dev/null
+}
+issue() { # name cn issuer ca|leaf [validity options, default $V]
+  key "$1"
+  v="${5:-$V}"
   if [ "$4" = ca ]; then
     ext="basicConstraints=critical,CA:TRUE
 keyUsage=critical,keyCertSign,cRLSign"
@@ -40,7 +55,7 @@ subjectAltName=DNS:trust-case.test"
   printf '%s\n' "$ext" > "$K/$1.ext"
   "$OPENSSL" req -new -key "$K/$1.key" -subj "/O=Mavergreen trust cases/CN=$2" -out "$K/$1.csr"
   "$OPENSSL" x509 -req -in "$K/$1.csr" -CA "$O/$3.pem" -CAkey "$K/$3.key" -CAcreateserial \
-    $V -sha256 -extfile "$K/$1.ext" -out "$O/$1.pem" 2> /dev/null
+    $v -sha256 -extfile "$K/$1.ext" -out "$O/$1.pem" 2> /dev/null
 }
 
 if [ -z "$PLISTS_ONLY" ]; then
@@ -50,13 +65,17 @@ issue i1 "Trust case intermediate 1" r1 ca
 issue leaf-r1 "trust-case.test (r1)" r1 leaf
 issue leaf-i1 "trust-case.test (i1)" i1 leaf
 issue leaf-r2 "trust-case.test (r2)" r2 leaf
+named_root r3 "TRUST CASE  ROOT 3" "Trust case root 3" default
+named_root r4 "TRUST CASE ROOT 4" "Trust case root 4" utf8only
+root r5 "Trust case root 5"
+issue leaf-r5-expired "trust-case.test (r5, expired)" r5 leaf "-not_before 20200101000000Z -not_after 20200131235959Z"
 rm -f "$O"/*.srl
 printf 'not a certificate\n' > "$O/junk.der"
 
 : > "$O/SUMS"
-for n in r1 r2 i1 leaf-r1 leaf-i1 leaf-r2; do
+for n in r1 r2 i1 leaf-r1 leaf-i1 leaf-r2 r3 r4 r5 leaf-r5-expired; do
   "$OPENSSL" x509 -in "$O/$n.pem" -outform DER -out "$O/$n.der"
-  case "$n" in r1|r2) by=self-signed ;; i1|leaf-r1) by=issued-by:r1 ;; leaf-i1) by=issued-by:i1 ;; leaf-r2) by=issued-by:r2 ;; esac
+  case "$n" in r1|r2|r5) by=self-signed ;; leaf-r5-expired) by=issued-by:r5 ;; r3|r4) by=own-key ;; i1|leaf-r1) by=issued-by:r1 ;; leaf-i1) by=issued-by:i1 ;; leaf-r2) by=issued-by:r2 ;; esac
   printf '%s sha256 %s sha1 %s %s\n' "$n" \
     "$("$OPENSSL" dgst -sha256 -r "$O/$n.der" | cut -d' ' -f1)" \
     "$("$OPENSSL" dgst -sha1 -r "$O/$n.der" | cut -d' ' -f1)" "$by" >> "$O/SUMS"
@@ -167,5 +186,21 @@ write("admin-i1-deny.xml", sha1(i1), i1_iss, i1_ser,
       [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 3}])
 write("user-missing-deny.xml", sha1(junk), r2_iss, b"\x01",
       [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 3}])
+# Result 0 (Invalid): `security trust-settings-import` writes it (SecTrustSettings.cpp:865-890)
+write("admin-r1-result0.xml", sha1(r1), r1_iss, r1_ser,
+      [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 0}])
+write("user-r1-result0.xml", sha1(r1), r1_iss, r1_ser,
+      [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 0}])
+write("admin-i1-result4-then-0.xml", sha1(i1), i1_iss, i1_ser,
+      [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 4},
+       {"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 0}])
+write("admin-i1-result0-then-4.xml", sha1(i1), i1_iss, i1_ser,
+      [{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 0},
+       {"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": 4}])
+for name, result in (("admin-default-root-result0.xml", 0), ("admin-default-root-trustroot.xml", 1)):
+    with open(f"{d}/{name}", "wb") as f:
+        plistlib.dump({"trustList": {"kSecTrustRecordDefaultRootCert": dict(DEFAULT_DENY,
+            trustSettings=[{"kSecTrustSettingsPolicy": SSL, "kSecTrustSettingsResult": result}])},
+            "trustVersion": 1}, f, fmt=plistlib.FMT_XML)
 EOF
 python3 -I "$K/plists.py" "$O"

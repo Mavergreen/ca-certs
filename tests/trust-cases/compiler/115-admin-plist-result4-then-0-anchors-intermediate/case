@@ -1,0 +1,10 @@
+desc=Within a record a later Result 0 replaces an earlier 4, and a Result 0 ending the search anchors the certificate where it sits, self-signed or not: here intermediate i1.
+entry=system certs/i1.der []
+admin-plist=certs/admin-i1-result4-then-0.xml
+admin-cert=certs/i1.der
+bundle=certs/r2.pem
+expect-output=system
+expect-keychain-anchors=553ea19431dd6c0a4541156541e2a8a0c9e17d80cc8cc546196c0d86995b8496
+expect-bundle-anchors=24e6c1a006ce32e2febb5fad6222b78b7f44087c1b34445dc983bc5b04f38131
+expect-deny=none
+expect-stderr=empty

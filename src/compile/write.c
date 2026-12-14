@@ -13,23 +13,35 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <sys/types.h>
 #include <unistd.h>
 #include "write.h"
 
 #define PATHLEN 4096
 
+/* While quiet (keychain_tmp_open, whose caller says the one line), a failure is not printed:
+ * quiet_errno keeps the first one's errno. */
+static int quiet, quiet_errno;
+
+static void say(int err, const char *fmt, ...) {
+  va_list ap;
+  if (quiet) { if (!quiet_errno) quiet_errno = err; return; }
+  va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap);
+}
+
 static void complain(const char *what, const char *path) {
-  fprintf(stderr, "ca-certs-compile: %s %s: %s\n", what, path, strerror(errno));
+  say(errno, "ca-certs-compile: %s %s: %s\n", what, path, strerror(errno));
 }
 
 /* snprintf into a PATHLEN buffer; -1 (with a message) when it doesn't fit */
 static int pj(char *b, const char *fmt, ...) {
   va_list ap; int n;
   va_start(ap, fmt); n = vsnprintf(b, PATHLEN, fmt, ap); va_end(ap);
-  if (n < 0 || n >= PATHLEN) { fprintf(stderr, "ca-certs-compile: path too long\n"); return -1; }
+  if (n < 0 || n >= PATHLEN) { say(ENAMETOOLONG, "ca-certs-compile: path too long\n"); return -1; }
   return 0;
 }
 
@@ -83,7 +95,7 @@ static int mkdir755(const char *path, int force) {
   if (mkdir(path, 0755) != 0) {
     if (errno != EEXIST) { complain("cannot create", path); return -1; }
     if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
-      fprintf(stderr, "ca-certs-compile: %s is not a directory\n", path); return -1;
+      say(ENOTDIR, "ca-certs-compile: %s is not a directory\n", path); return -1;
     }
     if (!force) return 0;
   }
@@ -165,7 +177,7 @@ static int make_root(const char *outroot) {
     return mkdir755(outroot, 1);
   }
   if (!S_ISDIR(st.st_mode)) {
-    fprintf(stderr, "ca-certs-compile: %s is not a directory\n", outroot); return -1;
+    say(ENOTDIR, "ca-certs-compile: %s is not a directory\n", outroot); return -1;
   }
   return 0;
 }
@@ -268,13 +280,85 @@ out:
   return rc;
 }
 
+/* run_limited's child while it runs, which the watchdog kills before the run exits */
+static volatile pid_t running_child;
+/* when the watchdog fires (time(NULL)), or 0 while it isn't armed */
+static time_t watchdog_deadline;
+
 static void watchdog_fire(int sig) {
   static const char m[] = "ca-certs-compile: watchdog: the run took too long; exiting, nothing more published\n";
   ssize_t w;
   (void)sig;
+  if (running_child > 0) kill(running_child, SIGKILL);
   w = write(2, m, sizeof m - 1);
   (void)w;
   _exit(1);
+}
+
+long watchdog_left(void) {
+  return watchdog_deadline ? (long)(watchdog_deadline - time(NULL)) : -1;
+}
+
+int child_result(int st) {
+  if (!WIFEXITED(st)) return CR_DIED;
+  switch (WEXITSTATUS(st)) {
+  case 0: return CR_OK;
+  case 2: return CR_USAGE;
+  case CHILD_STOP_RUN: return CR_STOP;
+  case 127: return CR_NOEXEC;
+  default: return CR_FAILED;
+  }
+}
+
+long current_build(const char *outroot, const char *sub) {
+  char p[PATHLEN], t[64]; ssize_t n; long b;
+  if (snprintf(p, sizeof p, "%s/%s/current", outroot, sub) >= (int)sizeof p) return 0;
+  if ((n = readlink(p, t, sizeof t - 1)) <= 0) return 0;
+  t[n] = '\0';
+  return (b = build_number(t)) > 0 ? b : 0;
+}
+
+int run_limited(const char *path, char *const argv[], unsigned secs, int *status) {
+  pid_t p; unsigned long waited = 0, limit = (unsigned long)secs * 1000UL; sigset_t alrm, old;
+  fflush(NULL);
+  /* the watchdog can't fire between the fork and the child's pid being noted */
+  sigemptyset(&alrm); sigaddset(&alrm, SIGALRM);
+  sigprocmask(SIG_BLOCK, &alrm, &old);
+  if ((p = fork()) < 0) { sigprocmask(SIG_SETMASK, &old, NULL); return -1; }
+  if (p == 0) {
+    sigprocmask(SIG_SETMASK, &old, NULL);
+    execv(path, argv);
+    _exit(127);
+  }
+  running_child = p;
+  sigprocmask(SIG_SETMASK, &old, NULL);
+  for (;;) {
+    pid_t w = waitpid(p, status, WNOHANG);
+    if (w == p) { running_child = 0; return 0; }
+    if (w < 0 && errno != EINTR) { running_child = 0; kill(p, SIGKILL); return -1; }
+    if (waited >= limit) break;
+    { struct timespec ts = { 0, 10000000L }; nanosleep(&ts, NULL); }
+    waited += 10;
+  }
+  kill(p, SIGKILL);
+  while (waitpid(p, status, 0) < 0 && errno == EINTR) {}
+  running_child = 0;
+  return 1;
+}
+
+int discard_partial(const char *outroot, const char *sub) {
+  char dir[PATHLEN], p[PATHLEN]; DIR *d; struct dirent *de; int lock, rc = 0;
+  if (pj(dir, "%s/%s", outroot, sub)) return -1;
+  if (!(d = opendir(dir))) return errno == ENOENT ? 0 : (complain("cannot open", dir), -1);
+  closedir(d);
+  if ((lock = take_lock(outroot)) < 0) return -1;
+  if ((d = opendir(dir))) {
+    while ((de = readdir(d)))
+      if (ends_tmp(de->d_name) && (pj(p, "%s/%s", dir, de->d_name) || rm_tree(p))) { rc = -1; break; }
+    closedir(d);
+  }
+  close(lock);
+  return rc;
 }
 
 void watchdog_arm(unsigned secs) {
@@ -283,6 +367,7 @@ void watchdog_arm(unsigned secs) {
   sa.sa_handler = watchdog_fire;
   sigemptyset(&sa.sa_mask);
   sigaction(SIGALRM, &sa, NULL);
+  watchdog_deadline = time(NULL) + (time_t)secs;
   alarm(secs);
 }
 
@@ -290,8 +375,66 @@ int write_lock(const char *outroot) {
   return take_lock(outroot);
 }
 
+int keychain_tmp_open(const char *outroot, char *dir, size_t n) {
+  int lk = -1, e = 0;
+  if (snprintf(dir, n, "%s/.tmp-keychains", outroot) >= (int)n) { errno = ENAMETOOLONG; return -1; }
+  quiet = 1; quiet_errno = 0;
+  if (make_root(outroot) || (lk = take_lock(outroot)) < 0) e = quiet_errno ? quiet_errno : EIO;
+  else if (rm_tree(dir) != 0) e = quiet_errno ? quiet_errno : EIO;
+  else if (mkdir(dir, 0700) != 0 || chmod(dir, 0700) != 0) { e = errno; rmdir(dir); }
+  quiet = 0;
+  if (e) { if (lk >= 0) close(lk); errno = e; return -1; }
+  return lk;
+}
+
+void keychain_tmp_close(const char *dir, int lockfd) {
+  (void)rm_tree(dir);
+  close(lockfd);
+}
+
+int keychain_tmp_clear(const char *outroot) {
+  char p[PATHLEN]; struct stat st; int lk, rc;
+  if (pj(p, "%s/.tmp-keychains", outroot)) return -1;
+  if (lstat(p, &st) != 0 && errno == ENOENT) return 0;   /* nothing to clear: no lock, no OUTROOT made */
+  if ((lk = take_lock(outroot)) < 0) return -1;
+  rc = rm_tree(p);
+  close(lk);
+  return rc;
+}
+
 int remove_uid(const char *outroot, int uid) {
   return remove_uid_if(outroot, uid, NULL, NULL);
+}
+
+int uid_dir_name(const char *name, long *uid) {
+  const char *s; long v = 0; size_t l = strlen(name);
+  if (l > 4 && strcmp(name + l - 4, ".tmp") == 0) return 0;
+  if (!*name) return -1;
+  for (s = name; *s; s++) if (*s < '0' || *s > '9') return -1;
+  if ((name[0] == '0' && name[1]) || l > 10) return 0;
+  for (s = name; *s; s++) v = v * 10 + (*s - '0');
+  if (v > 2147483647L) return 0;
+  *uid = v;
+  return 1;
+}
+
+int remove_uid_stray(const char *outroot, const char *name) {
+  char p[PATHLEN], tmp[PATHLEN]; struct stat st; int lock, rc = -1; long u;
+  if (uid_dir_name(name, &u) != 0 || strchr(name, '/')) { errno = EINVAL; return -1; }
+  if (stat(outroot, &st) != 0 && errno == ENOENT) return 0;
+  if ((lock = take_lock(outroot)) < 0) return -1;
+  if (pj(p, "%s/uid/%s", outroot, name)) goto out;
+  if (ends_tmp(name)) { rc = rm_tree(p); goto out; }
+  if (pj(tmp, "%s/uid/%s.tmp", outroot, name) || rm_tree(tmp)) goto out;
+  if (rename(p, tmp) != 0) {
+    if (errno == ENOENT) rc = 0;
+    else complain("cannot rename", p);
+    goto out;
+  }
+  rc = rm_tree(tmp);
+out:
+  close(lock);
+  return rc;
 }
 
 int remove_uid_if(const char *outroot, int uid, int (*still_gone)(long uid, void *ctx), void *ctx) {

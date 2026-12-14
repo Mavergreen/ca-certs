@@ -5,7 +5,8 @@
 #          to prove the consumer table. STORE is a compiled build (format, deny, keychain-anchors.pem,
 #          bundle-anchors.pem); CHAIN is the PEM chain a server sends for trust-case.test, leaf first.
 #          Prints "accept" (exit 0) or "refuse untrusted|denied|store-broken" (exit 1). Silent on
-#          stderr, but for a broken store: one line naming STORE/format or STORE/deny.
+#          stderr, but for a broken store: one line naming STORE/format, STORE/deny, or the anchor
+#          file that is missing, unreadable or holds a certificate block that does not parse.
 #          Its mechanism is not a real consumer's: -partial_chain stands in for anchoring a
 #          non-self-signed keychain anchor at its depth. Only its verdicts are the contract.
 set -eu
@@ -34,9 +35,13 @@ split "$CH" "$W/chain"
 [ -f "$W/chain.1.pem" ] || refuse untrusted
 : > "$W/anchors.pem"
 for a in keychain-anchors.pem bundle-anchors.pem; do
-  [ -f "$S/$a" ] || continue
+  [ -f "$S/$a" ] && [ -r "$S/$a" ] || broken "$S/$a"
   split "$S/$a" "$W/$a"
-  for c in "$W/$a".*.pem; do [ -f "$c" ] && cat "$c" >> "$W/anchors.pem"; done
+  for c in "$W/$a".*.pem; do
+    [ -f "$c" ] || continue
+    "$OPENSSL" x509 -in "$c" -noout 2> /dev/null || broken "$S/$a"
+    cat "$c" >> "$W/anchors.pem"
+  done
 done
 
 denied() { # cert.pem
@@ -52,13 +57,17 @@ for c in "$W"/chain.*.pem; do denied "$c" && refuse denied; done
 [ -s "$W/anchors.pem" ] || refuse untrusted
 : > "$W/untrusted.pem"
 for c in "$W"/chain.*.pem; do [ "$c" = "$W/chain.1.pem" ] || cat "$c" >> "$W/untrusted.pem"; done
-set -- -partial_chain -purpose sslserver -verify_hostname trust-case.test
+set -- -partial_chain
 [ ! -s "$W/untrusted.pem" ] || set -- "$@" -untrusted "$W/untrusted.pem"
-"$OPENSSL" verify "$@" -CAfile "$W/anchors.pem" "$W/chain.1.pem" > "$W/verify.out" 2>&1 || refuse untrusted
 
+# spec: CONSUMER.md rule 5 -- denied beats untrusted: a denied anchor the chain reaches vetoes it
+#       even when the chain fails for another reason (expiry, purpose, name), so reaching ignores those.
 for a in "$W"/keychain-anchors.pem.*.pem "$W"/bundle-anchors.pem.*.pem; do
   [ -f "$a" ] || continue
-  "$OPENSSL" verify "$@" -CAfile "$a" "$W/chain.1.pem" > /dev/null 2>&1 || continue
-  denied "$a" && refuse denied
+  denied "$a" || continue
+  "$OPENSSL" verify "$@" -no_check_time -CAfile "$a" "$W/chain.1.pem" > /dev/null 2>&1 && refuse denied
 done
+
+"$OPENSSL" verify "$@" -purpose sslserver -verify_hostname trust-case.test -CAfile "$W/anchors.pem" "$W/chain.1.pem" \
+  > "$W/verify.out" 2>&1 || refuse untrusted
 echo accept

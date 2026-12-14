@@ -258,7 +258,7 @@ cmp -s "$O/system/current/deny" "$T/want-der-deny" || fail "deny_dirs_take_der: 
 grep -qF "$T/ddist/root2.der " "$O/system/current/inputs" || fail "deny_dirs_take_der: inputs lacks root2.der"
 echo "ok deny_dirs_take_der"
 
-scenario "deny_dir_junk_der_fails: a *.der in --distrust or --blocked that is not a certificate is the same hard error as a *.pem with none (final review I6): exit 1, one line naming it, nothing published"
+scenario "deny_dir_junk_der_fails: a *.der in --distrust or --blocked that is not a certificate is the same hard error as a *.pem with none: exit 1, one line naming it, nothing published"
 # spec: src/compile/main.c read_cert_dir
 for k in distrust blocked; do
   O="$T/o12j-$k"; rm -rf "$T/jd" "$T/jb"; mkdir -p "$T/jd" "$T/jb"
@@ -271,6 +271,26 @@ for k in distrust blocked; do
   [ ! -e "$O/system/current" ] || fail "deny_dir_junk_der_fails: $k: published"
 done
 echo "ok deny_dir_junk_der_fails"
+
+scenario "deny_dir_junk_pem_block_fails: in --distrust or --blocked, a *.pem whose CERTIFICATE block decodes to something other than a certificate is the same hard error, alone or after a good block"
+# spec: src/compile/main.c read_cert_dir
+junk_block() { printf -- '-----BEGIN CERTIFICATE-----\n%s\n-----END CERTIFICATE-----\n' "$(printf 'not a certificate' | openssl base64 -A)"; }
+for k in distrust blocked; do
+  for shape in alone after-good; do
+    O="$T/o12p-$k-$shape"; rm -rf "$T/jd" "$T/jb"; mkdir -p "$T/jd" "$T/jb"
+    f="$T/j$(echo $k | cut -c1)/junk.pem"
+    : > "$f"
+    [ "$shape" = alone ] || pem "$FX/root2.der" >> "$f"
+    junk_block >> "$f"
+    rc=0; bounded "$T/stdout" "$T/err" --entries "$T/case/entries" --bundle "$T/bundle.pem" \
+      --distrust "$T/jd" --blocked "$T/jb" --out "$O" || rc=$?
+    [ "$rc" = 1 ] || fail "deny_dir_junk_pem_block_fails: $k $shape: exit $rc"
+    [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "junk.pem: no readable certificate" "$T/err" \
+      || fail "deny_dir_junk_pem_block_fails: $k $shape: stderr: $(cat "$T/err")"
+    [ ! -e "$O/system/current" ] || fail "deny_dir_junk_pem_block_fails: $k $shape: published"
+  done
+done
+echo "ok deny_dir_junk_pem_block_fails"
 
 scenario "the trust-settings plist path (--admin-plist/--user-plist)"
 # spec: src/compile/tsplist.c, src/compile/userplist.c -- the admin and user domains read from trust-settings plists
@@ -449,7 +469,7 @@ for args in "--admin-plist $T/bad.plist --admin-certs $T/nocerts" \
 done
 echo "ok plist_void_one_stderr_line"
 
-scenario "system_plist_records: --system-plist/--system-certs are the system domain's own records (final review I1), below admin, above the root store's TrustRoot"
+scenario "system_plist_records: --system-plist/--system-certs are the system domain's own records, below admin, above the root store's TrustRoot"
 # spec: src/compile/resolve.c cert_result -- user, then admin, then the system records, then the root store
 mkdir "$T/sys" "$T/scerts"
 cp "$FX/root.der" "$T/scerts/root.der"
@@ -490,7 +510,7 @@ for args in "--system-plist $T/sys/deny.plist" "--system-certs $T/scerts"; do
 done
 echo "ok system_plist_records"
 
-scenario "default_root_record_cli: kSecTrustRecordDefaultRootCert in a plist reaches every self-signed certificate with no record of its own in that domain (final review I2)"
+scenario "default_root_record_cli: kSecTrustRecordDefaultRootCert in a plist reaches every root (as Apple's isRootCert has it) with no record of its own in that domain"
 # spec: src/compile/tsplist.c default_key, src/compile/resolve.c domain_result
 DEFREC='		<key>kSecTrustRecordDefaultRootCert</key>
 		<dict>
@@ -523,7 +543,7 @@ cmp -s "$O/system/current/deny" "$T/want-deny" || fail "default_root_record_cli:
 cmp -s "$O/system/current/keychain-anchors.pem" "$T/root.pem" || fail "default_root_record_cli: own: root not anchored"
 echo "ok default_root_record_cli"
 
-scenario "plist_key_and_result_rules_cli: a lowercase key never matches; a Result outside 0..4 stops the search (final review C3 and the Result ruling)"
+scenario "plist_key_and_result_rules_cli: a lowercase key never matches; a Result outside 0..4 stops the search"
 O="$T/k1"
 tsentry "$FX/root.der" "$DENY" > "$T/sys/e"
 k="$(fp sha1 "$FX/root.der" | tr 'a-f' 'A-F')"
@@ -535,7 +555,7 @@ pcompile "$O" "$T/bundle.pem" "$T/noblocked" --entries "$T/sys/entries" --admin-
 deny_lines "$INTER_DENY"
 cmp -s "$O/system/current/deny" "$T/want-deny" || fail "plist_key_and_result_rules_cli: lower: deny: $(cat "$O/system/current/deny")"
 cmp -s "$O/system/current/keychain-anchors.pem" "$T/root.pem" || fail "plist_key_and_result_rules_cli: lower: root not anchored"
-scenario "admin Result 7 then Deny: 7 is final and decides; the system Deny never counts, and nothing anchors"
+scenario "admin Result 7 then Deny: 7 is final and decides; the system Deny never counts, and 10.9's TP trusts the root where it sits"
 O="$T/k2"
 R7='<array><dict><key>kSecTrustSettingsResult</key><integer>7</integer></dict><dict><key>kSecTrustSettingsResult</key><integer>3</integer></dict></array>'
 tsplist "$T/sys/r7.plist" "$(tsentry "$FX/root.der" "$R7")"
@@ -544,10 +564,10 @@ pcompile "$O" "$T/bundle.pem" "$T/noblocked" --entries "$T/sys/entries" --admin-
   || fail "plist_key_and_result_rules_cli: r7: exit $?: $(cat "$T/err")"
 [ ! -s "$T/err" ] || fail "plist_key_and_result_rules_cli: r7: stderr: $(cat "$T/err")"
 cmp -s "$O/system/current/deny" "$T/want-deny" || fail "plist_key_and_result_rules_cli: r7: deny: $(cat "$O/system/current/deny")"
-[ ! -s "$O/system/current/keychain-anchors.pem" ] || fail "plist_key_and_result_rules_cli: r7: root anchored"
+cmp -s "$O/system/current/keychain-anchors.pem" "$T/root.pem" || fail "plist_key_and_result_rules_cli: r7: root not anchored"
 echo "ok plist_key_and_result_rules_cli"
 
-scenario "uid_dir_written_when_voided (portable): a malformed user plist voids the user domain, and uid/N is still published, with one stderr line; exit 0 (Task 6b rule 5)"
+scenario "uid_dir_written_when_voided (portable): a malformed user plist voids the user domain, and uid/N is still published, with one stderr line; exit 0"
 O="$T/u1"
 rc=0; pcompile "$O" "$T/bundle.pem" "$T/noblocked" --uid 501 --user-plist "$T/bad.plist" --user-certs "$T/nocerts" || rc=$?
 [ "$rc" = 0 ] || fail "uid_dir_written_when_voided: exit $rc: $(cat "$T/err")"
@@ -556,7 +576,7 @@ rc=0; pcompile "$O" "$T/bundle.pem" "$T/noblocked" --uid 501 --user-plist "$T/ba
 complete "$O/uid/501/current"
 echo "ok uid_dir_written_when_voided"
 
-scenario "compile_and_remove_uid_race: uid/N removed while a compile of N waits for the lock (Task 4 review). A stand-in remover takes .lock as remove_uid does, waits until the compile has started (and, before the fix, made uid/N's directories outside the lock), then renames uid/N away and deletes it, as remove_uid does, and lets go. The compile must still publish uid/N."
+scenario "compile_and_remove_uid_race: uid/N removed while a compile of N waits for the lock. A stand-in remover takes .lock as remove_uid does, waits until the compile has started (and, before the fix, made uid/N's directories outside the lock), then renames uid/N away and deletes it, as remove_uid does, and lets go. The compile must still publish uid/N."
 O="$T/r1"
 compile "$O" "$T/bundle.pem" --uid 501 || fail "compile_and_remove_uid_race: first run: $(cat "$T/err")"
 rm -f "$T/held" "$T/started"
@@ -675,6 +695,27 @@ rc=0; ( CA_CERTS_COMPILE_DEBUG=1; export CA_CERTS_COMPILE_DEBUG
 [ "$rc" = 0 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -q 'contract bundle kept' "$T/err" \
   || fail "contract_kept_debug_line: exit $rc: $(cat "$T/err")"
 echo "ok contract_kept_debug_line"
+
+scenario "contract_debris_cleared: a .tmp left beside the contract bundle or the receipt by a run that died is removed under the lock, even when nothing is replaced; the named files stay"
+for b in "$T/empty.pem" "$T/both.pem"; do
+  ctree k6; O="$T/k6/out"
+  printf 'nss 3.130.0\nkeychain yes\nbundle-omitted %s\n' "$ROOT2" > "$CR"
+  [ "$b" = "$T/both.pem" ] || cp "$CR" "$T/k6-receipt"
+  cp "$CT/etc/openssl/certs/ca-certificates.crt" "$T/k6-bundle"
+  printf 'half\n' > "$CT/etc/openssl/certs/ca-certificates.crt.tmp"
+  printf 'half\n' > "${CR%/*}/receipt.compile.tmp"
+  kcompile "$O" "$b" --contract-tree "$CT" || fail "contract_debris_cleared: $b: exit $?: $(cat "$T/err")"
+  [ "$(cd "$CT/etc/openssl/certs" && echo *)" = ca-certificates.crt ] \
+    || fail "contract_debris_cleared: $b: left: $(cd "$CT/etc/openssl/certs" && echo *)"
+  [ "$(cd "${CR%/*}" && echo *)" = receipt ] || fail "contract_debris_cleared: $b: left: $(cd "${CR%/*}" && echo *)"
+  if [ "$b" = "$T/empty.pem" ]; then
+    cmp -s "$CT/etc/openssl/certs/ca-certificates.crt" "$T/k6-bundle" || fail "contract_debris_cleared: the kept contract bundle changed"
+    cmp -s "$CR" "$T/k6-receipt" || fail "contract_debris_cleared: the kept receipt changed"
+  else
+    cmp -s "$CT/etc/openssl/certs/ca-certificates.crt" "$T/root.pem" || fail "contract_debris_cleared: the contract bundle was not published"
+  fi
+done
+echo "ok contract_debris_cleared"
 
 scenario "gc_failure_after_publish: a build that can't be collected after a successful publish is one stderr line, and exit 0: the new build is current"
 # spec: src/compile/write.c write_build -- collection follows the publish; its failure leaves debris, not a failed run
@@ -800,7 +841,7 @@ if [ "$darwin" = yes ]; then
     echo "ok production_unreadable_plist_skipped"
   fi
 
-  scenario "production_unreadable_plist_fails_run: a user file that can't be read for any reason but ENOENT (here EISDIR), or EACCES not as root, fails the run (final review C2): exit 1, one stderr line naming it, uid/N kept as it was"
+  scenario "production_unreadable_plist_fails_run: a user file that can't be read for any reason but ENOENT (here EISDIR), or EACCES not as root, fails the run: exit 1, one stderr line naming it, uid/N kept as it was"
   if [ "$users" = yes ]; then
     O="$T/w4b"
     compile "$O" "$T/bundle.pem" --uid "$me" || fail "production_unreadable_plist_fails_run: seeding"
@@ -814,6 +855,275 @@ if [ "$darwin" = yes ]; then
     rm -rf "$TS"/*
     echo "ok production_unreadable_plist_fails_run"
   fi
+
+  scenario "production_user_fifo_fails_run: a FIFO named like a user's plist is not a regular file: the run fails at once, with one stderr line naming it, instead of blocking in open; uid/N kept as it was"
+  if [ "$users" = yes ]; then
+    O="$T/w4c"
+    compile "$O" "$T/bundle.pem" --uid "$me" || fail "production_user_fifo_fails_run: seeding"
+    mkfifo "$UP"
+    rc=0; prod "$O" || rc=$?
+    rm -f "$UP"
+    [ "$rc" = 1 ] || fail "production_user_fifo_fails_run: exit $rc (137: it hung): $(cat "$T/err")"
+    [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "$UP: not a regular file" "$T/err" \
+      || fail "production_user_fifo_fails_run: stderr: $(cat "$T/err")"
+    [ "$(target "$O/uid/$me/current")" = build-1 ] || fail "production_user_fifo_fails_run: uid/$me was rewritten or removed"
+    echo "ok production_user_fifo_fails_run"
+  fi
+
+  scenario "production_user_keychain_symlinks_refused: a user's keychain feeds their candidates only when ~/Library, ~/Library/Keychains and the keychain itself are no symlinks; CA_CERTS_USER_HOME (a test hook) stands in for the home"
+  # platform: /System/Library/Keychains/SystemCACertificates.keychain is a keychain of intermediates, none in the root store, on Mac OS X 10.9 to 10.15
+  SCA=/System/Library/Keychains/SystemCACertificates.keychain
+  if [ "$users" = yes ] && [ -f "$SCA" ]; then
+    O="$T/w4e"; H="$T/home"; E="$T/elsewhere"
+    # platform: guarded macOS-only call -- security find-certificate only reads the keychain named
+    security find-certificate -p "$SCA" > "$T/kc.pem" || fail "production_user_keychain_symlinks_refused: no certificate in $SCA"
+    openssl x509 -in "$T/kc.pem" -outform DER -out "$T/kc.der" || fail "production_user_keychain_symlinks_refused: openssl"
+    body="$(sed -n 2p "$T/kc.pem")"
+    tsplist "$UP" "$(tsentry "$T/kc.der" '<array/>')"
+    khome() {
+      what="$1" want="$2"
+      rc=0; ( CA_CERTS_USER_HOME="$H"; export CA_CERTS_USER_HOME; prod "$O" --uid "$me" ) || rc=$?
+      [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "production_user_keychain_symlinks_refused: $what: exit $rc: $(cat "$T/err")"
+      if grep -qF "$body" "$O/uid/$me/current/keychain-anchors.pem"; then got=yes; else got=no; fi
+      [ "$got" = "$want" ] || fail "production_user_keychain_symlinks_refused: $what: anchored $got, want $want"
+    }
+    mkdir -p "$H/Library/Keychains" "$E/Keychains"
+    cp "$SCA" "$H/Library/Keychains/ca.keychain"; cp "$SCA" "$E/Keychains/ca.keychain"; cp "$SCA" "$E/ca.keychain"
+    khome "real directories" yes
+    rm "$H/Library/Keychains/ca.keychain"; ln -s "$E/ca.keychain" "$H/Library/Keychains/ca.keychain"
+    khome "the keychain a symlink" no
+    rm -r "$H/Library/Keychains"; ln -s "$E/Keychains" "$H/Library/Keychains"
+    khome "Keychains a symlink" no
+    rm -r "$H/Library"; ln -s "$E" "$H/Library"
+    khome "Library a symlink" no
+    rm -rf "$H" "$E"
+    [ ! -e "$O/.tmp-keychains" ] || fail "production_user_keychain_symlinks_refused: $O/.tmp-keychains left behind"
+    echo "ok production_user_keychain_symlinks_refused"
+
+    scenario "production_user_keychain_capped: a user's keychain over 64 MiB is not copied or read: one stderr line naming the first, however many there are (here two, one with hard links), the run goes on and reads the user's other keychains, and its copies leave nothing behind"
+    mkdir -p "$H/Library/Keychains"
+    cp "$SCA" "$H/Library/Keychains/ca.keychain"
+    # platform: dd with count=0 and seek makes a file of that size without writing its bytes (sparse where the file system allows)
+    dd if=/dev/zero of="$H/Library/Keychains/big.keychain" bs=1 count=0 seek=67108865 2>/dev/null \
+      && dd if=/dev/zero of="$H/Library/Keychains/big2.keychain" bs=1 count=0 seek=67108865 2>/dev/null \
+      || fail "production_user_keychain_capped: dd"
+    for l in 1 2 3; do ln "$H/Library/Keychains/big.keychain" "$H/Library/Keychains/big1$l.keychain"; done
+    rc=0; ( CA_CERTS_USER_HOME="$H"; export CA_CERTS_USER_HOME; prod "$O" --uid "$me" ) || rc=$?
+    [ "$rc" = 0 ] || fail "production_user_keychain_capped: exit $rc: $(cat "$T/err")"
+    [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "$H/Library/Keychains/big.keychain: over 64 MiB; not read" "$T/err" \
+      || fail "production_user_keychain_capped: stderr: $(cat "$T/err")"
+    grep -qF "$body" "$O/uid/$me/current/keychain-anchors.pem" || fail "production_user_keychain_capped: ca.keychain not read"
+    [ ! -e "$O/.tmp-keychains" ] || fail "production_user_keychain_capped: $O/.tmp-keychains left behind"
+    echo "ok production_user_keychain_capped"
+
+    scenario "production_keychain_tmp_unmakeable: when OUTROOT/.tmp-keychains can't be made, that user's keychains are skipped with one stderr line, and the run still publishes and exits 0"
+    if [ "$(id -u)" != 0 ]; then
+      rm "$H/Library"/Keychains/big*.keychain
+      chmod 555 "$O"
+      rc=0; ( CA_CERTS_USER_HOME="$H"; export CA_CERTS_USER_HOME; prod "$O" --uid "$me" ) || rc=$?
+      chmod 755 "$O"
+      [ "$rc" = 0 ] || fail "production_keychain_tmp_unmakeable: exit $rc: $(cat "$T/err")"
+      [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "$O/.tmp-keychains: Permission denied; uid $me's keychains not read" "$T/err" \
+        || fail "production_keychain_tmp_unmakeable: stderr: $(cat "$T/err")"
+      complete "$O/uid/$me/current"
+      ! grep -qF "$body" "$O/uid/$me/current/keychain-anchors.pem" || fail "production_keychain_tmp_unmakeable: ca.keychain read anyway"
+      echo "ok production_keychain_tmp_unmakeable"
+    fi
+    rm -rf "$H"
+
+    scenario "production_keychain_copies_cleared: what a killed run left in OUTROOT/.tmp-keychains is gone after the next run, even one that reads no keychain"
+    mkdir -p "$O/.tmp-keychains/stale"; : > "$O/.tmp-keychains/0.keychain"
+    rm -f "$TS"/*
+    rc=0; prod "$O" --uid "$me" || rc=$?
+    [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "production_keychain_copies_cleared: exit $rc: $(cat "$T/err")"
+    [ ! -e "$O/.tmp-keychains" ] || fail "production_keychain_copies_cleared: $O/.tmp-keychains still there: $(ls -R "$O/.tmp-keychains")"
+    echo "ok production_keychain_copies_cleared"
+
+    scenario "production_user_keychain_budget: each user's keychains share one budget, 32 files and 64 MiB in all; a hard link to a keychain already read is not read again; past the budget, one stderr line and the rest are skipped, and the run goes on"
+    tsplist "$UP" "$(tsentry "$T/kc.der" '<array/>')"
+    kbudget() {
+      what="$1" lines="$2" grepfor="$3"
+      rc=0; ( CA_CERTS_USER_HOME="$H"; export CA_CERTS_USER_HOME; prod "$O" --uid "$me" ) || rc=$?
+      [ "$rc" = 0 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = "$lines" ] || fail "production_user_keychain_budget: $what: exit $rc: $(cat "$T/err")"
+      [ -z "$grepfor" ] || grep -qF "$grepfor" "$T/err" || fail "production_user_keychain_budget: $what: stderr: $(cat "$T/err")"
+      grep -qF "$body" "$O/uid/$me/current/keychain-anchors.pem" || fail "production_user_keychain_budget: $what: the first keychain not read"
+      [ ! -e "$O/.tmp-keychains" ] || fail "production_user_keychain_budget: $what: $O/.tmp-keychains left behind"
+    }
+    K="$H/Library/Keychains"
+    mkdir -p "$K"; cp "$SCA" "$K/a.keychain"
+    i=0; while [ "$i" -lt 40 ]; do ln "$K/a.keychain" "$K/l$i.keychain"; i=$((i + 1)); done
+    kbudget "40 hard links to one keychain" 0 ""
+    rm -f "$K"/*
+    cp "$SCA" "$K/a10.keychain"
+    i=11; while [ "$i" -lt 43 ]; do printf 'not a keychain %s\n' "$i" > "$K/a$i.keychain"; i=$((i + 1)); done
+    kbudget "33 keychains" 1 "$K/a42.keychain: past uid $me's keychain budget (32 files, 64 MiB)"
+    rm -f "$K"/*
+    cp "$SCA" "$K/a.keychain"
+    # platform: dd with count=0 and seek makes a file of that size without writing its bytes (sparse where the file system allows)
+    dd if=/dev/zero of="$K/b.keychain" bs=1 count=0 seek=34603008 2>/dev/null && dd if=/dev/zero of="$K/c.keychain" bs=1 count=0 seek=34603008 2>/dev/null \
+      || fail "production_user_keychain_budget: dd"
+    kbudget "two 33 MiB keychains" 1 "$K/c.keychain: past uid $me's keychain budget (32 files, 64 MiB)"
+    echo "ok production_user_keychain_budget"
+
+    scenario "production_keychain_budget_contained: a user whose keychains overrun the budget doesn't hold back a later user's output in the same run"
+    vu="$(dscl . -list /Users UniqueID | awk -v me="$me" '$2 > me { print $1 }' | head -n 1)"
+    if [ -n "$vu" ]; then
+      vuid="$(id -u "$vu")"
+      vguid="$(dscl . -read "/Users/$vu" GeneratedUID | sed 's/^GeneratedUID: *//')"
+      i=0; while [ "$i" -lt 40 ]; do ln "$K/a.keychain" "$K/l$i.keychain"; i=$((i + 1)); done
+      tsplist "$TS/$vguid.plist" "$(tsentry "$FX/root2.der" "$DENY")"
+      rc=0; ( CA_CERTS_USER_HOME="$H"; export CA_CERTS_USER_HOME; prod "$O" ) || rc=$?
+      [ "$rc" = 0 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "past uid $me's keychain budget" "$T/err" \
+        || fail "production_keychain_budget_contained: exit $rc: $(cat "$T/err")"
+      grep -qx "sha256 $(fp sha256 "$FX/root2.der")" "$O/uid/$vuid/current/deny" \
+        || fail "production_keychain_budget_contained: uid/$vuid lacks the Deny of its user (uid $vuid, after uid $me)"
+      echo "ok production_keychain_budget_contained"
+      rm -f "$TS/$vguid.plist"
+    fi
+
+    scenario "production_user_keychain_certs_capped: at most 1024 certificates in all from a user's keychains; past that, one stderr line naming the user, and the rest are not read"
+    rm -f "$K"/*
+    i=10; while [ "$i" -lt 22 ]; do cp "$SCA" "$K/a$i.keychain"; i=$((i + 1)); done
+    kbudget "12 keychains of 88 certificates" 1 "uid $me: past 1024 certificates in its keychains; the rest not read"
+    echo "ok production_user_keychain_certs_capped"
+
+    scenario "production_user_keychain_names_capped: at most 256 *.keychain names are considered for a user, before any is sorted or opened; past that, one stderr line"
+    rm -f "$K"/*
+    i=0; while [ "$i" -lt 300 ]; do ln -s /nonexistent "$K/s$i.keychain"; i=$((i + 1)); done
+    rc=0; ( CA_CERTS_USER_HOME="$H"; export CA_CERTS_USER_HOME; prod "$O" --uid "$me" ) || rc=$?
+    [ "$rc" = 0 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "$K: over 256 keychain names; the rest not read" "$T/err" \
+      || fail "production_user_keychain_names_capped: exit $rc: $(cat "$T/err")"
+    echo "ok production_user_keychain_names_capped"
+    rm -f "$K"/*
+
+    scenario "production_user_child_time_limit: each user's output is compiled in its own child with 20 s: a user that overruns is stopped, with one stderr line naming the uid, its unfinished build and keychain copy removed and its previous build kept, and the other user is still written in the same run, whichever goes first"
+    if [ -n "$vu" ]; then
+      O="$T/w4g"
+      tsplist "$UP" "$(tsentry "$T/kc.der" '<array/>')"
+      tsplist "$TS/$vguid.plist" "$(tsentry "$T/kc.der" '<array/>')"
+      rc=0; prod "$O" || rc=$?
+      [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "production_user_child_time_limit: seeding: exit $rc: $(cat "$T/err")"
+      before="$(target "$O/uid/$me/current")"
+      tsplist "$UP" "$(tsentry "$FX/root2.der" "$DENY")"
+      tsplist "$TS/$vguid.plist" "$(tsentry "$FX/root2.der" "$DENY")"
+      for round in 1 2; do
+        vbefore="$(target "$O/uid/$vuid/current")"
+        t0="$(date +%s)"
+        rc=0; ( CA_CERTS_COMPILE_SLOW_UID="$me"; export CA_CERTS_COMPILE_SLOW_UID; prod "$O" ) || rc=$?
+        t1="$(date +%s)"
+        [ "$rc" = 1 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] \
+          && grep -qF "uid $me: took over 20 s; stopped, its unfinished build discarded, uid/$me kept as it was" "$T/err" \
+          || fail "production_user_child_time_limit: round $round: exit $rc: $(cat "$T/err")"
+        [ $((t1 - t0)) -lt 60 ] || fail "production_user_child_time_limit: round $round: the run took $((t1 - t0)) s"
+        [ "$(target "$O/uid/$me/current")" = "$before" ] || fail "production_user_child_time_limit: round $round: uid/$me's current moved"
+        [ -z "$(ls -d "$O/uid/$me"/*.tmp 2>/dev/null)" ] || fail "production_user_child_time_limit: round $round: uid/$me holds $(ls -d "$O/uid/$me"/*.tmp)"
+        [ ! -e "$O/.tmp-keychains" ] || fail "production_user_child_time_limit: round $round: the killed child's keychain copy is left: $(ls "$O/.tmp-keychains")"
+        [ "$(target "$O/uid/$vuid/current")" != "$vbefore" ] || fail "production_user_child_time_limit: round $round: uid/$vuid not rewritten"
+        grep -qx "sha256 $(fp sha256 "$FX/root2.der")" "$O/uid/$vuid/current/deny" \
+          || fail "production_user_child_time_limit: round $round: uid/$vuid lacks its user's Deny"
+        complete "$O/system/current"
+      done
+      echo "ok production_user_child_time_limit"
+
+      scenario "production_users_out_of_time: each child gets at most the watchdog's time left less 10 s; once too little is left, the rest of the users get one stderr line naming them, the removal of users without settings still runs, and the next run starts the users elsewhere. CA_CERTS_COMPILE_WATCHDOG (a test hook) shortens the watchdog"
+      compile "$O" "$T/bundle.pem" --uid 99999 || fail "production_users_out_of_time: seeding uid/99999"
+      first1=""
+      for round in 1 2; do
+        [ "$round" = 1 ] || compile "$O" "$T/bundle.pem" --uid 99999 || fail "production_users_out_of_time: reseeding uid/99999"
+        rc=0; ( CA_CERTS_COMPILE_SLOW_UID="$me,$vuid" CA_CERTS_COMPILE_WATCHDOG=26
+                export CA_CERTS_COMPILE_SLOW_UID CA_CERTS_COMPILE_WATCHDOG; prod "$O" ) || rc=$?
+        [ "$rc" = 1 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 2 ] || fail "production_users_out_of_time: round $round: exit $rc: $(cat "$T/err")"
+        first="$(sed -n 's/^ca-certs-compile: uid \([0-9]*\): took over 1[0-9] s; stopped.*/\1/p' "$T/err")"
+        [ -n "$first" ] || fail "production_users_out_of_time: round $round: no user stopped within the time left: $(cat "$T/err")"
+        if [ "$first" = "$me" ]; then second="$vuid"; else second="$me"; fi
+        grep -qx "ca-certs-compile: out of time; not compiled, kept as they were: uid $second" "$T/err" \
+          || fail "production_users_out_of_time: round $round: stderr: $(cat "$T/err")"
+        [ ! -e "$O/uid/99999" ] || fail "production_users_out_of_time: round $round: uid/99999, without settings, kept"
+        [ ! -e "$O/.tmp-keychains" ] || fail "production_users_out_of_time: round $round: a keychain copy is left"
+        if [ "$round" = 1 ]; then first1="$first"; else [ "$first" != "$first1" ] || fail "production_users_out_of_time: uid $first went first in both runs"; fi
+      done
+      rm -f "$TS/$vguid.plist"
+      echo "ok production_users_out_of_time"
+    fi
+    rm -rf "$H"; rm -f "$TS"/*
+  fi
+
+  scenario "production_strays_removed: production removes a uid/ entry no writer makes and no consumer reads (uid/0501, a crash's uid/<n>.tmp), on every macOS"
+  O="$T/w4d"
+  mkdir -p "$O/uid/0501" "$O/uid/77.tmp"
+  : > "$O/uid/0501/format"
+  rc=0; prod "$O" || rc=$?
+  [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "production_strays_removed: exit $rc: $(cat "$T/err")"
+  [ ! -e "$O/uid/0501" ] && [ ! -e "$O/uid/0501.tmp" ] && [ ! -e "$O/uid/77.tmp" ] \
+    || fail "production_strays_removed: uid/ holds $(ls "$O/uid" | tr '\n' ' ')"
+  echo "ok production_strays_removed"
+
+  scenario "production_relative_paths_refused: production refuses a relative --out or CA_CERTS_TREE: exit 1, one stderr line naming it, nothing written"
+  O="$T/w4f"; mkdir -p "$O"
+  rc=0; ( cd "$O" && CA_CERTS_TREE="$PT" CA_CERTS_TRUST_SETTINGS_DIR="$TS" "$B" --out rel >"$T/stdout" 2>"$T/err" ) || rc=$?
+  [ "$rc" = 1 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "absolute" "$T/err" && grep -qF -- "--out" "$T/err" \
+    || fail "production_relative_paths_refused: --out rel: exit $rc: $(cat "$T/err")"
+  [ ! -e "$O/rel" ] || fail "production_relative_paths_refused: --out rel: $O/rel written"
+  ln -s "$PT" "$O/tree"
+  rc=0; ( cd "$O" && CA_CERTS_TREE=tree CA_CERTS_TRUST_SETTINGS_DIR="$TS" "$B" --out "$O/out" >"$T/stdout" 2>"$T/err" ) || rc=$?
+  [ "$rc" = 1 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "absolute" "$T/err" && grep -qF "CA_CERTS_TREE" "$T/err" \
+    || fail "production_relative_paths_refused: CA_CERTS_TREE=tree: exit $rc: $(cat "$T/err")"
+  [ ! -e "$O/out" ] || fail "production_relative_paths_refused: CA_CERTS_TREE=tree: $O/out written"
+  echo "ok production_relative_paths_refused"
+
+  scenario "production_test_hooks_debug_line: under CA_CERTS_COMPILE_DEBUG=1, CA_CERTS_TREE and CA_CERTS_TRUST_SETTINGS_DIR, when set, each say so in one line; without it, nothing"
+  rc=0; ( CA_CERTS_COMPILE_DEBUG=1; export CA_CERTS_COMPILE_DEBUG; prod "$T/w4e" ) || rc=$?
+  [ "$rc" = 0 ] || fail "production_test_hooks_debug_line: exit $rc: $(cat "$T/err")"
+  [ "$(grep -c -F "ca-certs-compile: debug: CA_CERTS_TREE=$PT " "$T/err")" = 1 ] \
+    && [ "$(grep -c -F "ca-certs-compile: debug: CA_CERTS_TRUST_SETTINGS_DIR=$TS " "$T/err")" = 1 ] \
+    || fail "production_test_hooks_debug_line: stderr: $(grep -v '^admin ' "$T/err")"
+  rc=0; prod "$T/w4e" || rc=$?
+  [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "production_test_hooks_debug_line: without debug: exit $rc: $(cat "$T/err")"
+  echo "ok production_test_hooks_debug_line"
+
+  scenario "production_daemon_log_trimmed: when stderr is the tree's var/log/ca-certs-compile.log, the daemon's log, and it has grown past 1 MiB, the run first cuts it to its last 64 KiB, whole lines; any other stderr, or a smaller log, is left alone"
+  mkdir -p "$PT/var/log"
+  L="$PT/var/log/ca-certs-compile.log"
+  plog() {  # stderr appended to $1, as launchd's StandardErrorPath is
+    ( CA_CERTS_TREE="$PT" CA_CERTS_TRUST_SETTINGS_DIR="$TS"; export CA_CERTS_TREE CA_CERTS_TRUST_SETTINGS_DIR
+      "$B" --out "$T/w6" >"$T/stdout" 2>>"$1" &
+      p=$!
+      ( watchdog "$p" >/dev/null 2>&1 </dev/null & ) || fail "could not start a watchdog"
+      wait "$p" )
+  }
+  big() {
+    : > "$1"; i=0
+    while [ "$i" -lt 1025 ]; do printf "%0${2}d\n" "$i" >> "$1"; i=$((i + 1)); done
+    [ -z "$3" ] || printf '%s\n' "$3" >> "$1"
+  }
+  # spec: src/compile/main.c trim_daemon_log -- the last 65536 bytes, all of them when the byte before them ends a line, else from just past their first newline
+  want_tail() {
+    if [ -z "$(tail -c 65537 "$1" | head -c 1 | tr -d '\n')" ]; then tail -c 65536 "$1"
+    else tail -c 65536 "$1" | sed 1d; fi
+  }
+  for shape in "1022 the-last-line mid-line" "1023 '' aligned"; do
+    eval "set -- $shape"
+    big "$L" "$1" "$2"
+    [ "$(wc -c < "$L" | tr -d ' ')" -gt 1048576 ] || fail "production_daemon_log_trimmed: $3: could not make a log past 1 MiB"
+    want_tail "$L" > "$T/want-tail"
+    case "$3" in
+      aligned) [ "$(wc -c < "$T/want-tail" | tr -d ' ')" = 65536 ] || fail "production_daemon_log_trimmed: the aligned shape does not align" ;;
+      *) [ "$(wc -c < "$T/want-tail" | tr -d ' ')" -lt 65536 ] || fail "production_daemon_log_trimmed: the mid-line shape aligns" ;;
+    esac
+    rc=0; plog "$L" || rc=$?
+    [ "$rc" = 0 ] || fail "production_daemon_log_trimmed: $3: exit $rc: $(tail -c 2000 "$L")"
+    cmp -s "$L" "$T/want-tail" || fail "production_daemon_log_trimmed: $3: the daemon's log holds $(wc -c < "$L" | tr -d ' ') bytes, not its last whole lines within 64 KiB ($(wc -c < "$T/want-tail" | tr -d ' '))"
+  done
+  big "$T/other.log" 1022 the-last-line
+  osz="$(wc -c < "$T/other.log" | tr -d ' ')"
+  rc=0; plog "$T/other.log" || rc=$?
+  [ "$rc" = 0 ] && [ "$(wc -c < "$T/other.log" | tr -d ' ')" = "$osz" ] \
+    || fail "production_daemon_log_trimmed: another file as stderr: exit $rc, $(wc -c < "$T/other.log" | tr -d ' ') bytes"
+  printf 'an earlier line\n' > "$L"
+  rc=0; plog "$L" || rc=$?
+  [ "$rc" = 0 ] && [ "$(cat "$L")" = "an earlier line" ] || fail "production_daemon_log_trimmed: a small log: exit $rc: $(cat "$L")"
+  rm -f "$T/other.log"
+  echo "ok production_daemon_log_trimmed"
 
   scenario "production_publishes_contract: production with its own output (no --out) replaces the tree's contract bundle with system/current's bundle-anchors.pem; with --out, or with --uid, it leaves it alone"
   mkdir -p "$PT/etc/openssl/certs" "$PT/var"

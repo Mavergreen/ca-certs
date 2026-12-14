@@ -147,13 +147,36 @@ static void receipt_text(const buf *old, const hexes *omitted, buf *b) {
   free(done);
 }
 
+/* TREE/../var/ca-certs, the receipt's directory, into vdir. 0, or -1 with a message. */
+static int receipt_dir(const char *tree, char *vdir) {
+  char t[PATHLEN], *slash; size_t tl;
+  if (pathf(t, tree, "")) return -1;
+  for (tl = strlen(t); tl > 1 && t[tl - 1] == '/'; tl--) t[tl - 1] = '\0';
+  if ((slash = strrchr(t, '/'))) slash[slash == t ? 1 : 0] = '\0';
+  else strcpy(t, ".");
+  return pathf(vdir, t, "/var/ca-certs");
+}
+
+/* What a run that died between writing a .tmp and renaming it left: removed under the lock, so
+ * no later reader of the directory finds it. 0, or -1 with a message. */
+static int clear_debris(const char *tree) {
+  char p[PATHLEN], vdir[PATHLEN]; int i;
+  for (i = 0; i < 2; i++) {
+    if (i == 0 ? pathf(p, tree, "/etc/openssl/certs/ca-certificates.crt.tmp")
+               : receipt_dir(tree, vdir) || pathf(p, vdir, "/receipt.compile.tmp")) return -1;
+    if (unlink(p) != 0 && errno != ENOENT && errno != ENOTDIR) { complain("cannot remove", p); return -1; }
+  }
+  return 0;
+}
+
 int publish_contract(const char *outroot, const char *tree, span shipped) {
-  char p[PATHLEN], tmp[PATHLEN], vdir[PATHLEN], *slash;
+  char p[PATHLEN], tmp[PATHLEN], vdir[PATHLEN];
   buf anchors = { NULL, 0, 0, 0 }, old = { NULL, 0, 0, 0 }, text = { NULL, 0, 0, 0 };
   hexes have = { NULL, 0, 0, 0 }, omitted = { NULL, 0, 0, 0 };
-  int lock, missing, rc = -1, got; size_t tl; struct stat st; span a; omit_ctx oc;
+  int lock, missing, rc = -1, got; struct stat st; span a; omit_ctx oc;
 
   if ((lock = write_lock(outroot)) < 0) return -1;
+  if (clear_debris(tree)) goto out;
   if (pathf(p, outroot, "/system/current/bundle-anchors.pem") || slurp(p, &anchors, &missing)) goto out;
   if (missing) { errno = ENOENT; complain("cannot open", p); goto out; }
   a.p = (const uint8_t *)anchors.p; a.n = anchors.n;
@@ -177,11 +200,7 @@ int publish_contract(const char *outroot, const char *tree, span shipped) {
     fprintf(stderr, "ca-certs-compile: out of memory\n"); goto out;
   }
   /* the receipt lives beside the tree: TREE/../var/ca-certs/receipt */
-  if (pathf(vdir, tree, "")) goto out;
-  for (tl = strlen(vdir); tl > 1 && vdir[tl - 1] == '/'; tl--) vdir[tl - 1] = '\0';
-  if ((slash = strrchr(vdir, '/'))) slash[slash == vdir ? 1 : 0] = '\0';
-  else strcpy(vdir, ".");
-  if (pathf(p, vdir, "/var/ca-certs")) goto out;
+  if (receipt_dir(tree, p)) goto out;
   if (stat(p, &st) != 0) {
     if (errno == ENOENT) { rc = 0; goto out; }
     complain("cannot stat", p); goto out;

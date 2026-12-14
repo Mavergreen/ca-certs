@@ -386,7 +386,7 @@ jobs:
       # spec: tests/compile-onbox.sh -- last, on the system acceptance-onbox.sh's uninstall restored: the
       #       pkg's compiler, thinned to this runner's slice so nothing else can stand in for it, as
       #       root against this Mac's trust settings. A skip (77) fails here. On 11 and later its
-      #       user-domain cases report SKIP and pass: outcome (b) of the Task 0 spike.
+      #       user-domain cases report SKIP and pass, as macOS 11 and later get no per-user outputs.
       - name: The shipped compiler on this runner's trust settings
         env:
           SLICE: x86_64
@@ -456,11 +456,10 @@ jobs:
           set -eu
           pkg="$(ls dist/ca-certs-*.pkg)"
           tree=/usr/local/mavergreen/ca-certs
-          sudo installer -pkg "$pkg" -target /
           status=0
           (
-            set -eu
             err() { echo "::error::$*"; exit 1; }
+            sudo installer -pkg "$pkg" -target / || err "installer could not install $pkg"
             rc=0; sudo arch -arm64 "$tree/libexec/ca-certs-compile" 2> "$RUNNER_TEMP/compile.err" || rc=$?
             cat "$RUNNER_TEMP/compile.err"
             [ "$rc" -eq 0 ] || err "the arm64 ca-certs-compile exited $rc"
@@ -477,8 +476,9 @@ jobs:
             fi
             LC_ALL=C sort -u -c "$b/deny" || err "$cur's deny is not sorted without duplicates"
             for f in keychain-anchors.pem bundle-anchors.pem; do
-              d="$RUNNER_TEMP/split-$f"; mkdir -p "$d"
-              awk -v d="$d" '/-----BEGIN CERTIFICATE-----/ { n++; o = sprintf("%s/%05d.pem", d, n) } o { print > o } /-----END CERTIFICATE-----/ { close(o); o = "" }' "$b/$f"
+              d="$RUNNER_TEMP/split-$f"; mkdir -p "$d" || err "could not make $d"
+              awk -v d="$d" '/-----BEGIN CERTIFICATE-----/ { n++; o = sprintf("%s/%05d.pem", d, n) } o { print > o } /-----END CERTIFICATE-----/ { close(o); o = "" }' "$b/$f" \
+                || err "could not split $f"
               n=0
               for p in "$d"/*.pem; do
                 [ -f "$p" ] || continue
@@ -491,7 +491,7 @@ jobs:
             [ -s "$b/bundle-anchors.pem" ] || err "$cur's bundle-anchors.pem is empty"
             [ -s "$b/inputs" ] || err "$cur's inputs is empty"
           ) || status=$?
-          sudo /usr/local/bin/mavergreen uninstall ca-certs
+          sudo /usr/local/bin/mavergreen uninstall ca-certs || { echo "::error::uninstall failed"; status=1; }
           [ "$status" -eq 0 ]
 
       - name: Install shipyard
@@ -500,7 +500,7 @@ jobs:
       # spec: tests/compile-onbox.sh -- last, on the system acceptance-onbox.sh's uninstall restored: the
       #       pkg's compiler, thinned to this runner's slice so nothing else can stand in for it, as
       #       root against this Mac's trust settings. A skip (77) fails here. On 11 and later its
-      #       user-domain cases report SKIP and pass: outcome (b) of the Task 0 spike.
+      #       user-domain cases report SKIP and pass, as macOS 11 and later get no per-user outputs.
       - name: The shipped compiler on this runner's trust settings
         env:
           SLICE: arm64

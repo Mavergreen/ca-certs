@@ -1,10 +1,10 @@
-desc=A Result outside 0..4 (here 7) is final for its record, so the record's later Deny is ignored, and it decides across domains, so the root store's TrustRoot is not reached: anchored nowhere, denied nowhere. The bundle holds only r2, so r1 is in no anchors file.
+desc=A Result outside 0..4 (here 7) is final for its record, so the record's later Deny is ignored, and it decides across domains, so the root store's TrustRoot is not reached; 10.9's TP trusts a certificate whose search ends on it, so r1 is anchored, and denied nowhere. The bundle holds only r2.
 entry=system certs/r1.der []
 admin-plist=certs/admin-r1-result7-then-deny.xml
 admin-cert=certs/r1.der
 bundle=certs/r2.pem
 expect-output=system
-expect-keychain-anchors=none
+expect-keychain-anchors=0539e22a2cd8c3138028f6a356ad4cef0b4c4b25a253a4291ea895dc97455ea8
 expect-bundle-anchors=24e6c1a006ce32e2febb5fad6222b78b7f44087c1b34445dc983bc5b04f38131
 expect-deny=none
 expect-stderr=empty
