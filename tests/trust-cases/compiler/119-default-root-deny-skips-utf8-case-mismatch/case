@@ -1,0 +1,10 @@
+desc=A default-root Deny does not reach r4: its UTF8String issuer and subject differ in case, and 10.9 normalizes only PrintableString, so r4 is not a root to isRootCert.
+admin-plist=certs/admin-default-root-deny.xml
+admin-cert=certs/r4.der
+bundle=certs/r2.pem
+expect-output=system
+expect-keychain-anchors=none
+expect-bundle-anchors=none
+expect-deny=sha1 242bcad2a9fc19a66e3da6bef1b6d036c0bc6154
+expect-deny=sha256 24e6c1a006ce32e2febb5fad6222b78b7f44087c1b34445dc983bc5b04f38131
+expect-stderr=empty

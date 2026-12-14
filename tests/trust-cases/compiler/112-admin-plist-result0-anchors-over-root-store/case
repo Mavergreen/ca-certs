@@ -1,0 +1,10 @@
+desc=An admin record whose applicable Result is 0 (Invalid, which `security trust-settings-import` can write) ends the search before the root store, and 10.9's TP trusts the certificate where it sits (TPCertInfo.cpp:1555-1588; tpCertGroup.cpp:696-707).
+entry=system certs/r1.der []
+admin-plist=certs/admin-r1-result0.xml
+admin-cert=certs/r1.der
+bundle=certs/r2.pem
+expect-output=system
+expect-keychain-anchors=0539e22a2cd8c3138028f6a356ad4cef0b4c4b25a253a4291ea895dc97455ea8
+expect-bundle-anchors=24e6c1a006ce32e2febb5fad6222b78b7f44087c1b34445dc983bc5b04f38131
+expect-deny=none
+expect-stderr=empty

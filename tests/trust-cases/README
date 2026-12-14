@@ -66,8 +66,19 @@ validateTrustSettingsArray): one malformed record (a settings element that is no
 a Result, AllowedError or KeyUsage that is not a lossless SInt32, a missing modDate, and
 so on) voids that whole domain, which then contributes nothing; the compiler still
 publishes, with one stderr line naming the plist. entry= lines are a seam into resolution
-after validation, so a bogus result there is Invalid for that entry alone, with no stderr;
-rows whose desc starts "Seam row" pin that, and the plist rows state the family rule.
+after validation, so a bogus result there is Invalid, with no stderr, exactly as a Result 0:
+a later applicable setting in the entry replaces it, and if none does it ends the search and
+the certificate is trusted where it sits; rows whose desc starts "Seam row" pin that, and the
+plist rows state the family rule.
+
+Anchoring follows 10.9's TP (TPCertInfo.cpp:1555-1588, tpCertGroup.cpp:696-707): a trust
+setting that ends the search, other than Deny (TrustRoot, TrustAsRoot, Invalid, or a Result
+outside 0..4), anchors the certificate where it sits, self-signed or not; 10.9 checks
+self-signedness only when settings are written. A default-root record reaches a certificate
+that is a root by Apple's normalized-name test (isRootCert: issuer and subject equal once
+PrintableString names are upper-cased and their whitespace collapsed). Only the root store's
+own TrustRoot (entry=system, with no record deciding) needs a certificate self-signed by its
+bytes.
 
 The runner calls:
 
@@ -112,8 +123,8 @@ The rule each consumer implements:
     So too an anchor file that is missing or unreadable, or holds a certificate block that
     does not parse; text between blocks is fine.
   - Anchors are keychain-anchors.pem plus bundle-anchors.pem. An empty file means no
-    anchors. A keychain anchor that is not self-signed (TrustAsRoot) anchors at its depth
-    with default verification flags.
+    anchors. A keychain anchor that is not self-signed (an intermediate a trust setting
+    anchors) anchors at its depth with default verification flags.
   - Any certificate in the chain, or the anchor it reaches, whose sha256 or sha1 is in deny
     vetoes the chain (denied), even when verification would also have failed.
   - No anchor reached: untrusted. Otherwise accept. Silent unless the store is broken.
