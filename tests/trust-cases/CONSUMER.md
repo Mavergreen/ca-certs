@@ -6,7 +6,10 @@ compiles. It ships as `share/ca-certs/trust-cases/CONSUMER.md`, with the consume
 1. **Which directory.** `var/trust/uid/<getuid()>/current/` if it exists, else `var/trust/system/current/`. Root,
    daemons and processes with no home directory get the system output. Resolve `current` once and read every
    file from that build, so a build published mid-read can't mix with the last.
-2. **Read `format` first.** Refuse any first line other than `mavergreen-trust 1`.
+2. **Read `format` first.** Refuse any first line other than `mavergreen-trust 1` or `mavergreen-trust 2`.
+   `deny` lines are `sha256 <64 lowercase hex>` or `sha1 <40 lowercase hex>`; a format-2 store may also hold
+   `tbs-sha256 <64 lowercase hex>`, the SHA-256 of the tbsCertificate element exactly as it appears in the
+   certificate's bytes (not re-encoded). A `tbs-sha256` line in a format-1 store is malformed.
 3. **Read `deny` before the anchors.** Missing, unreadable or malformed means: trust nothing, write one stderr line
    naming the path, and fail verification. The same goes for an anchor file that is missing or unreadable, or
    that holds a certificate block that does not parse (text between blocks is fine). A broken store fails every
@@ -14,7 +17,7 @@ compiles. It ships as `share/ca-certs/trust-cases/CONSUMER.md`, with the consume
 4. **Anchors:** `keychain-anchors.pem` ∪ `bundle-anchors.pem`. A non-self-signed anchor is trusted where it sits
    (OpenSSL: trusted-at-depth, without `-partial_chain`).
 5. **Veto:** reject any verification where a certificate in the chain the consumer builds, or the anchor it
-   reaches, has its SHA-256 or SHA-1 in `deny`, even when the chain does not verify: denied beats untrusted. This
+   reaches, has its SHA-256, SHA-1 or tbs-SHA-256 in `deny`, even when the chain does not verify: denied beats untrusted. This
    includes the leaf, intermediates, the anchor, DANE-EE matches and pinned keys. A certificate the server sends
    that is not in that chain is ignored: it passes no trust, and 10.9's own trust evaluation ignores it too.
    Stacks may build different chains from the same certificates; the table's rows use only chains every stack

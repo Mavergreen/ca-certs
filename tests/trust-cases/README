@@ -115,9 +115,12 @@ trust-case.test.
                                               mode does not stop, reports the case not run
 
 The rule each consumer implements:
-  - Read outputs/format first; its first line must be exactly `mavergreen-trust 1`.
+  - Read outputs/format first; its first line must be exactly `mavergreen-trust 1` or
+    `mavergreen-trust 2`.
   - Then read deny: every line that is not blank and not a # comment must be
-    `sha256 <64 lowercase hex>` or `sha1 <40 lowercase hex>`.
+    `sha256 <64 lowercase hex>` or `sha1 <40 lowercase hex>`, or, in a format-2 store only,
+    `tbs-sha256 <64 lowercase hex>`: the SHA-256 of the tbsCertificate element exactly as it
+    appears in the certificate's bytes. A tbs-sha256 line in a format-1 store is malformed.
   - An unknown format, or a missing or malformed deny: trust nothing, write one stderr line
     naming the file ($STORE/format or $STORE/deny), and fail verification (store-broken).
     So too an anchor file that is missing or unreadable, or holds a certificate block that
@@ -125,9 +128,9 @@ The rule each consumer implements:
   - Anchors are keychain-anchors.pem plus bundle-anchors.pem. An empty file means no
     anchors. A keychain anchor that is not self-signed (an intermediate a trust setting
     anchors) anchors at its depth with default verification flags.
-  - Any certificate in the chain the consumer builds, or the anchor it reaches, whose sha256
-    or sha1 is in deny vetoes the chain (denied), even when verification would also have
-    failed. A certificate in chain.pem outside that chain is ignored.
+  - Any certificate in the chain the consumer builds, or the anchor it reaches, whose sha256,
+    sha1 or tbs-sha256 is in deny vetoes the chain (denied), even when verification would
+    also have failed. A certificate in chain.pem outside that chain is ignored.
   - No anchor reached: untrusted. Otherwise accept. Silent unless the store is broken.
 
 
