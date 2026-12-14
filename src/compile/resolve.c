@@ -234,7 +234,7 @@ int resolve(const entries *in, span bundle_text, int bundle_ok, span *ca_deny_ce
     } else if (e->der.n) {
       id[i].has_der = 1;
       sha256(e->der.p, e->der.n, id[i].s256); sha1(e->der.p, e->der.n, id[i].s1);
-      id[i].ss = e->der_parseable ? der_is_root_cert(e->der) : -1;
+      id[i].ss = der_is_root_cert(e->der);   /* BER too, as Apple's CL reads it */
     } else if (e->have_sha1) {
       memcpy(id[i].s1, e->sha1, 20);
       id[i].ss = -1;

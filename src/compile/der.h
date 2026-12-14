@@ -11,12 +11,14 @@ int der_self_signed(span cert);
 /* Apple's isRootCert, which decides whether a domain's default-root record reaches a certificate:
  * on 10.9 the TP compares the CL's normalized issuer and subject names byte for byte
  * (TPCertInfo.cpp, CLFieldsCommon.cpp getField_normRDN_NSS, clNameUtils.cpp
- * CL_normalizeX509NameNSS). 1 if they match, 0 if not, -1 if unparseable. */
+ * CL_normalizeX509NameNSS). The CL decodes BER, so here, unlike everywhere else, a length may use
+ * more bytes than it needs. 1 if they match, 0 if not, -1 if unparseable. */
 int der_is_root_cert(span cert);
 /* Two Name TLVs, compared as that normalization has it: RDN by RDN and attribute by attribute,
  * in the order written, each type's OID and value tag byte for byte, and each value's contents
  * byte for byte, except a PrintableString's, which loses its trailing NULs and its leading and
  * trailing whitespace, is upper-cased, and has each run of whitespace cut to the run's first
- * character (ASCII, as the C locale has it). 1 equal, 0 not, -1 when either is malformed. */
+ * character (ASCII, as the C locale has it). 1 equal, 0 not, -1 when either is malformed; it allocates
+ * nothing, so it can't run out of memory. */
 int der_names_equal_normalized(span a, span b);
 #endif

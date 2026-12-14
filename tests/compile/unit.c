@@ -1027,6 +1027,27 @@ static int t_default_root_after_key_only_record(void) {
   return 1;
 }
 
+/* A root whose DER uses a longer length than it needs (BER, which Apple's CL decodes) is no
+ * certificate to der_cert_fields, but still a root to isRootCert: a default-root Deny reaches its
+ * bundle copy, failing closed. */
+static int t_default_root_reaches_ber_root(void) {
+  rcase c; resolved r; uint8_t *b; span p;
+  CHECK(F_root.n > 4 && F_root.p[0] == 0x30 && F_root.p[1] == 0x82);
+  CHECK((b = malloc(F_root.n + 1)) != NULL);
+  b[0] = 0x30; b[1] = 0x83; b[2] = 0x00;                  /* 30 82 hh ll -> 30 83 00 hh ll */
+  memcpy(b + 3, F_root.p + 2, F_root.n - 2);
+  p.p = b; p.n = F_root.n + 1;
+  CHECK(der_cert_fields(p, &(span){0}, &(span){0}, &(span){0}) == -1);
+  CHECK(der_is_root_cert(p) == 1);
+  rc_init(&c);
+  rc_add_default(&c, D_ADMIN, R_DENY);
+  CHECK(resolve(&c.es, bundle_of(p, F_root2, NONE), 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 4 && denies_both(&r, p) && denies_both(&r, F_root2) && r.nb == 0);
+  resolved_free(&r);
+  free(b);
+  return 1;
+}
+
 /* A default-root record reaches every certificate Apple calls a root (isRootCert: its issuer and
  * subject names match once normalized), not only one whose name bytes are equal; what it trusts
  * anchors, as any trusting result does. */
@@ -2411,6 +2432,7 @@ int main(int argc, char **argv) {
   RUN(default_root_record);
   RUN(default_root_after_key_only_record);
   RUN(default_root_uses_is_root_cert);
+  RUN(default_root_reaches_ber_root);
   RUN(invalid_record_anchors);
   RUN(trusted_result_anchors_any);
   RUN(result_out_of_range_decides);
