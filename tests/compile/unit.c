@@ -21,6 +21,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 
 static const char *fixdir;
@@ -2436,6 +2437,45 @@ out:
   return ok;
 }
 
+/* Resolution is near-linear in the candidates: 20,000 distinct roots under a user's default-root
+ * TrustRoot record (writable through security trust-settings-import), each anchored, resolve in
+ * well under the per-user time limit. */
+static double now_s(void) {
+  struct timeval t; gettimeofday(&t, NULL);
+  return (double)t.tv_sec + (double)t.tv_usec / 1e6;
+}
+
+static int t_resolve_many_candidates_fast(void) {
+  enum { N = 20000 };
+  entries es; entry *e; tsdict d; uint8_t *blob; span is, su, ser; resolved r; int i, ok = 0; size_t off;
+  double t0, dt;
+  if (der_cert_fields(F_root, &is, &su, &ser) != 0 || ser.n < 3) return 0;
+  off = (size_t)(ser.p - F_root.p);
+  e = calloc(N + 1, sizeof *e); blob = malloc((size_t)N * F_root.n);
+  if (!e || !blob) { free(e); free(blob); return 0; }
+  memset(&es, 0, sizeof es); es.e = e;
+  memset(&d, 0, sizeof d); d.result_present = 1; d.result_numeric = 1; d.result = R_TRUST_ROOT;
+  e[0].dom = D_USER; e[0].default_root = 1; e[0].dicts = &d; e[0].ndicts = 1;
+  for (i = 0; i < N; i++) {
+    uint8_t *c = blob + (size_t)i * F_root.n;
+    memcpy(c, F_root.p, F_root.n);
+    c[off + ser.n - 2] = (uint8_t)(i >> 8); c[off + ser.n - 1] = (uint8_t)i;
+    c[off + ser.n - 3] = (uint8_t)(0x10 + (i >> 16));
+    e[i + 1].dom = D_CAND; e[i + 1].der.p = c; e[i + 1].der.n = F_root.n; e[i + 1].der_parseable = 1;
+  }
+  es.n = N + 1;
+  t0 = now_s();
+  if (resolve(&es, NONE, 0, NULL, 0, 1, &r) != 0) goto out;
+  dt = now_s() - t0;
+  if (r.nk != N || r.nd != 0) { fprintf(stderr, "nk %d nd %d\n", r.nk, r.nd); resolved_free(&r); goto out; }
+  resolved_free(&r);
+  if (dt > 3.0) { fprintf(stderr, "resolve of %d candidates took %.2f s\n", N, dt); goto out; }
+  ok = 1;
+out:
+  free(e); free(blob);
+  return ok;
+}
+
 /* Production's watchdog: once armed, a run that outlives it exits 1 with one stderr line. */
 static int t_watchdog_exits(void) {
   pid_t p; int st = 0, i;
@@ -2591,6 +2631,7 @@ int main(int argc, char **argv) {
   RUN(keychain_tmp_cleared);
   RUN(keychain_budget);
   RUN(keychain_tmp_open_quiet);
+  RUN(resolve_many_candidates_fast);
   RUN(watchdog_exits);
   RUN(remove_uid_if_error_one_line);
   return failures ? 1 : 0;
