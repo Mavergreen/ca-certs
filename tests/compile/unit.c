@@ -2307,10 +2307,11 @@ out:
  * symlink and checked by its descriptor, and the run then stands in Keychains, so a swap after the
  * check sends it nowhere else. */
 static int enters(const char *home, long uid, const char *want) {
-  char here[1024], w[1024]; int cwd = open(".", O_RDONLY), r, ok;
+  struct stat here, w; int cwd = open(".", O_RDONLY), r, ok;
   if (cwd < 0) return -1;
   r = user_keychain_dir_enter(home, uid);
-  ok = r == 1 ? getcwd(here, sizeof here) && realpath(want, w) && strcmp(here, w) == 0 : r == 0;
+  ok = r == 1 ? stat(".", &here) == 0 && lstat(want, &w) == 0 && here.st_dev == w.st_dev && here.st_ino == w.st_ino
+              : r == 0;
   if (fchdir(cwd) != 0) ok = 0;
   close(cwd);
   return ok ? r : -1;
