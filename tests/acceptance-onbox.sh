@@ -161,7 +161,7 @@ check_blocked() {  # LABEL RELEASE: every shipped blocked intermediate is denied
     | sed -n 's/^SHA-1 hash: //p' | LC_ALL=C sort -u > "$T/blocked.kc"
   [ -s "$T/blocked.kc" ] || fail "after the $1, the keychain lookup listed no certificates at all (System.keychain always holds some), so it cannot show the blocked ones are absent"
   comm -12 "$T/blocked.sha1" "$T/blocked.kc" > "$T/blocked.inkc"
-  # spec: .superpowers/specs/2026-10-28-onecrl-feed-design.md section 4 "Migrating" -- 3.132.0-mavericks.3 imported the eMudhra ones into System.keychain and recorded them imported; they stay until uninstall, which the before/after keychain check below proves deletes them
+  # spec: docs/TRUST-POLICY.md #14 -- 3.132.0-mavericks.3 imported the eMudhra ones into System.keychain and recorded them imported; they stay until uninstall, which the before/after keychain check below proves deletes them
   sed -n 's/^imported //p' "$RECEIPT" | LC_ALL=C sort -u > "$T/blocked.receipt-imported"
   comm -12 "$T/blocked.sha1" "$T/blocked.receipt-imported" > "$T/blocked.ours"
   # spec: docs/TRUST-POLICY.md #14 -- only an upgrade from a release that imported them may leave any in a keychain; a fresh install imports none
@@ -244,7 +244,9 @@ diff "$T/receipt1.norm" "$T/receipt2.norm" \
 expect_installed reinstall new
 # spec: build/preinstall-hook.sh -- the preinstall stops the daemon, so its WatchPaths never fire it while the payload replaces its program
 log_since "$logmark" > "$T/daemon.log" || fail "could not read the system log since the install"
-if grep -i 'failed to exec' "$T/daemon.log" > "$T/daemon.exec"; then
+# platform: 10.9's launchd logs "failed to exec" when a job's program is missing; launchd on 11 and later logs a
+#           posix_spawn failure, "Could not find and/or execute program", or exit code 78 (EX_CONFIG) instead
+if grep -i -E 'failed to exec|posix_spawn|could not find and/or execute|could not spawn|(exit|abnormal) code: 78' "$T/daemon.log" > "$T/daemon.exec"; then
   fail "launchd ran dev.mavergreen.ca-certs.compile while an install was replacing it; the preinstall must stop it first: $(cat "$T/daemon.exec")"
 fi
 
