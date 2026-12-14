@@ -60,4 +60,8 @@ tsdict *entry_add_dict(entry *e);
  * not, is final. No applicable dict: Unspecified. (A non-numeric Result, the --entries seam's
  * "bogus", is Invalid and ends the scan.) */
 enum result tsdicts_ssl_result(const entry *e);
+/* The same result into *r; and 1 when some dict applied (Apple's foundSettings), 0 when none did
+ * (then *r is Unspecified). A record that applies with Result Invalid is not the same as no
+ * match: it ends the search (resolve.c cert_result). */
+int tsdicts_ssl_match(const entry *e, enum result *r);
 #endif

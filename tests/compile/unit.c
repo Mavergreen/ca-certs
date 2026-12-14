@@ -572,7 +572,7 @@ static int t_user_unspecified_falls_through(void) {
   CHECK(r.nd == 2 && denies_both(&r, F_root));
   CHECK(r.nk == 0 && r.nb == 0);
   resolved_free(&r);
-  /* an Invalid user result is not definitive either */
+  /* an Invalid user result ends the search and fails the certificate: denied all the same */
   rc_init(&c);
   rc_add(&c, D_USER, F_root, R_INVALID);
   rc_add(&c, D_ADMIN, F_root, R_DENY);
@@ -758,7 +758,7 @@ static int t_dup_entries_first_definitive(void) {
   resolved_free(&r);
   /* the same within admin, under a non-definitive user */
   rc_init(&c);
-  rc_add(&c, D_USER, F_root, R_INVALID);
+  rc_add(&c, D_USER, F_root, R_UNSPECIFIED);
   rc_add(&c, D_ADMIN, F_root, R_UNSPECIFIED);
   rc_add(&c, D_ADMIN, F_root, R_TRUST_ROOT);
   rc_add(&c, D_ADMIN, F_root, R_DENY);
@@ -1071,7 +1071,7 @@ static int t_result_out_of_range_decides(void) {
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
   CHECK(r.nd == 0 && r.nk == 0);
   resolved_free(&r);
-  /* a user 0 does not */
+  /* a user 0 ends it too, failing the certificate: denied (see t_invalid_record_fails) */
   c.d[1].result = R_INVALID;
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
   CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
@@ -1083,6 +1083,88 @@ static int t_result_out_of_range_decides(void) {
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
   CHECK(r.nd == 2);
   resolved_free(&r);
+  return 1;
+}
+
+/* A record found for the certificate whose applicable settings all leave the Result Invalid (0)
+ * ends Apple's search there, unless an earlier domain left it Unspecified: TrustSettings.cpp:759
+ * writes no result, SecTrustSettingsEvaluateCert (SecTrustSettings.cpp:513) stops on a found
+ * entry whose result isn't Unspecified, and the TP fails the chain on Invalid
+ * (TPCertInfo.cpp:1555-1560). The certificate is denied, as a Deny would be, and anchors nothing:
+ * no lower domain, no root store, no default-root record. */
+static int t_invalid_record_fails(void) {
+  rcase c; resolved r; entries es; entry *e; tsdict *d; int i;
+  /* a user 0 over an admin TrustRoot */
+  rc_init(&c);
+  rc_add(&c, D_USER, F_root, R_INVALID);
+  rc_add(&c, D_ADMIN, F_root, R_TRUST_ROOT);
+  CHECK(resolve(&c.es, bundle_of(F_root, NONE, NONE), 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0 && r.nb == 0);
+  resolved_free(&r);
+  /* the system output passes the user over: the admin TrustRoot anchors */
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1);
+  resolved_free(&r);
+  /* an admin 0 over the root store's TrustRoot */
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_root, -1);
+  rc_add(&c, D_ADMIN, F_root, R_INVALID);
+  CHECK(resolve(&c.es, bundle_of(F_root, NONE, NONE), 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0 && r.nb == 0);
+  resolved_free(&r);
+  /* a system record 0 over the root store's TrustRoot */
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_root, -1);
+  rc_add(&c, D_SYSREC, F_root, R_INVALID);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  resolved_free(&r);
+  /* after a user 4 the search goes on past an admin 0: the root store's TrustRoot anchors */
+  rc_init(&c);
+  rc_add(&c, D_SYSTEM, F_root, -1);
+  rc_add(&c, D_USER, F_root, R_UNSPECIFIED);
+  rc_add(&c, D_ADMIN, F_root, R_INVALID);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 0 && r.nk == 1 && in_list(r.keychain, r.nk, F_root));
+  resolved_free(&r);
+  /* ... and on to a system record's Deny */
+  rc_add(&c, D_SYSREC, F_root, R_DENY);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
+  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  resolved_free(&r);
+  /* a missing:<sha1> record 0: sha1 alone */
+  rc_init(&c);
+  rc_add_missing(&c, D_ADMIN, F_inter, R_INVALID);
+  CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 1 && has_deny(&r, "sha1", F_inter));
+  resolved_free(&r);
+  /* a default-root record 0 reaches a root with no record of its own, the bundle's too */
+  rc_init(&c);
+  rc_add_cand(&c, F_root);
+  rc_add_default(&c, D_ADMIN, R_INVALID);
+  CHECK(resolve(&c.es, bundle_of(F_root2, NONE, NONE), 1, NULL, 0, 0, &r) == 0);
+  CHECK(r.nd == 4 && denies_both(&r, F_root) && denies_both(&r, F_root2) && r.nb == 0);
+  resolved_free(&r);
+  /* within a record a later 0 or 4 replaces an earlier one: 0 then 4 is Unspecified, and falls
+   * through to the root store; 4 then 0 is Invalid, and fails; a setting for another policy is
+   * skipped, so a record holding only that is no match, and falls through too */
+  for (i = 0; i < 3; i++) {
+    memset(&es, 0, sizeof es);
+    CHECK(entries_add_der(&es, D_SYSTEM, F_root.p, F_root.n) != NULL);
+    CHECK((e = entries_add_der(&es, D_ADMIN, F_root.p, F_root.n)) != NULL);
+    CHECK((d = entry_add_dict(e)) != NULL);
+    d->result_present = 1; d->result_numeric = 1; d->result = i == 1 ? R_UNSPECIFIED : R_INVALID;
+    if (i == 2) { d->policy_present = 1; d->policy_ssl = 0; }
+    else {
+      CHECK((d = entry_add_dict(e)) != NULL);
+      d->result_present = 1; d->result_numeric = 1; d->result = i == 1 ? R_INVALID : R_UNSPECIFIED;
+    }
+    CHECK(resolve(&es, NONE, 1, NULL, 0, 0, &r) == 0);
+    if (i == 1) CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+    else CHECK(r.nd == 0 && r.nk == 1);
+    resolved_free(&r);
+    entries_free(&es);
+  }
   return 1;
 }
 
@@ -2286,6 +2368,7 @@ int main(int argc, char **argv) {
   RUN(default_root_record);
   RUN(default_root_after_key_only_record);
   RUN(default_root_uses_is_root_cert);
+  RUN(invalid_record_fails);
   RUN(result_out_of_range_decides);
   RUN(entries_add_in_memory);
   RUN(unread_settings_unspecified);

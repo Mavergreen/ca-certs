@@ -71,10 +71,16 @@ static int same_cert(const ident *a, const ident *b) {
   return memcmp(a->s1, b->s1, 20) == 0;
 }
 
-/* Stops Apple's search (SecTrustSettingsEvaluateCert, SecTrustSettings.cpp:513): any result but
- * Invalid (0) and Unspecified (4), in range or not. */
+/* Decides, within a record and across domains (SecTrustSettingsEvaluateCert,
+ * SecTrustSettings.cpp:513): any result but Invalid (0) and Unspecified (4), in range or not. An
+ * applicable Invalid can still end the search (cert_result). */
 static int decides(enum result r) {
   return r != R_INVALID && r != R_UNSPECIFIED;
+}
+
+/* cert_result's outcomes that deny: a Deny, and an Invalid that ended the search. */
+static int fails(enum result r) {
+  return r == R_DENY || r == R_INVALID;
 }
 
 /* A record (not a candidate, not a default-root record). */
@@ -82,35 +88,55 @@ static int is_record(const entry *e) {
   return !e->default_root && e->dom != D_CAND;
 }
 
+/* The records in dom of one kind (default-root or not) for s, as one settings array, the way
+ * TrustSettings::evaluateCert (TrustSettings.cpp:653-763) scans one: the first deciding result,
+ * else the last applicable Invalid or Unspecified. 1 with *r when some setting applied; 0 when
+ * none did. *own is set when such a record exists at all. */
+static int records_match(const entries *in, const ident *id, const ident *s, enum domain dom, int dflt_kind,
+                         int *own, enum result *r) {
+  int k, found = 0; enum result rr;
+  *own = 0;
+  for (k = 0; k < in->n; k++) {
+    if (!id[k].active || in->e[k].dom != dom) continue;
+    if (dflt_kind ? !in->e[k].default_root : !(is_record(&in->e[k]) && same_cert(&id[k], s))) continue;
+    *own = 1;
+    if (!tsdicts_ssl_match(&in->e[k], &rr)) continue;
+    found = 1; *r = rr;
+    if (decides(rr)) return 1;
+  }
+  return found;
+}
+
 /* Domain dom's result for the certificate s, as TrustSettings::evaluateCert finds it
- * (TrustSettings.cpp:624-628): its own records there (Apple looks them up by SHA-1 alone), the
- * first deciding result among them; with none, and s a root as Apple's isRootCert has it, the
- * domain's default-root record, and then *dflt is 1. */
-static enum result domain_result(const entries *in, const ident *id, const ident *s, enum domain dom, int *dflt) {
-  int k, own = 0;
-  enum result r;
+ * (TrustSettings.cpp:624-628): its own records there (Apple looks them up by SHA-1 alone); with
+ * none, and s a root as Apple's isRootCert has it, the domain's default-root record, and then *dflt
+ * is 1. 1 with *r when a setting applied (Apple's found), else 0. */
+static int domain_result(const entries *in, const ident *id, const ident *s, enum domain dom, int *dflt,
+                         enum result *r) {
+  int own;
   *dflt = 0;
-  for (k = 0; k < in->n; k++)
-    if (id[k].active && in->e[k].dom == dom && is_record(&in->e[k]) && same_cert(&id[k], s)) {
-      own = 1;
-      if (decides(r = tsdicts_ssl_result(&in->e[k]))) return r;
-    }
-  if (own || s->ss != 1) return R_UNSPECIFIED;
-  for (k = 0; k < in->n; k++)
-    if (id[k].active && in->e[k].dom == dom && in->e[k].default_root
-        && decides(r = tsdicts_ssl_result(&in->e[k]))) { *dflt = 1; return r; }
-  return R_UNSPECIFIED;
+  if (records_match(in, id, s, dom, 0, &own, r)) return 1;
+  if (own || s->ss != 1) return 0;
+  if (records_match(in, id, s, dom, 1, &own, r)) { *dflt = 1; return 1; }
+  return 0;
 }
 
 /* Step 2: the certificate's result. The user domain (in a uid output), then admin, then the
- * system records, in Apple's order (SecTrustSettings.cpp:489-523): the first that decides. When
- * none does, a certificate of the system root store is TrustRoot. *dflt is 1 when a default-root
- * record decided. */
+ * system records, in Apple's order (SecTrustSettingsEvaluateCert, SecTrustSettings.cpp:489-523):
+ * the first that decides. A domain whose setting applies but leaves the Result Invalid writes no
+ * result (TrustSettings.cpp:759), so the search ends there unless an earlier domain left it
+ * Unspecified, and the TP fails the certificate (TPCertInfo.cpp:1555-1560): then R_INVALID, which
+ * denies. When none decides, a certificate of the system root store is TrustRoot. *dflt is 1 when
+ * a default-root record decided. */
 static enum result cert_result(const entries *in, const ident *id, const ident *s, int include_user, int *dflt) {
   static const enum domain order[] = { D_USER, D_ADMIN, D_SYSREC };
-  int d, k; enum result r;
-  for (d = include_user ? 0 : 1; d < 3; d++)
-    if (decides(r = domain_result(in, id, s, order[d], dflt))) return r;
+  int d, k; enum result r, carried = R_INVALID;
+  for (d = include_user ? 0 : 1; d < 3; d++) {
+    if (!domain_result(in, id, s, order[d], dflt, &r)) continue;
+    if (decides(r)) return r;
+    if (r == R_UNSPECIFIED) carried = R_UNSPECIFIED;
+    else if (carried == R_INVALID) return R_INVALID;
+  }
   *dflt = 0;
   for (k = 0; k < in->n; k++)
     if (id[k].active && in->e[k].dom == D_SYSTEM && same_cert(&id[k], s)) return R_TRUST_ROOT;
@@ -162,8 +188,8 @@ static int bundle_cb(span der, void *ctx) {
 }
 
 /* A bundle certificate that no record holding its bytes names, nor any candidate: only a
- * default-root record can reach it. A Deny from one denies it; a TrustRoot leaves it where it is,
- * a bundle anchor. */
+ * default-root record can reach it. A Deny from one, or an Invalid that ends the search, denies
+ * it; a TrustRoot leaves it where it is, a bundle anchor. */
 struct dctx { const entries *in; const ident *id; int include_user; lines *deny; int oom; };
 
 static int bundle_default_cb(span der, void *ctx) {
@@ -172,7 +198,7 @@ static int bundle_default_cb(span der, void *ctx) {
   if (has_record_der(c->in, c->id, &s)) return 0;
   for (k = 0; k < c->in->n; k++)
     if (c->id[k].active && c->in->e[k].dom == D_CAND && same_cert(&c->id[k], &s)) return 0;
-  if (cert_result(c->in, c->id, &s, c->include_user, &dflt) == R_DENY && dflt
+  if (fails(cert_result(c->in, c->id, &s, c->include_user, &dflt)) && dflt
       && deny_both(c->deny, s.s256, s.s1)) {
     c->oom = 1; return 1;
   }
@@ -221,7 +247,7 @@ int resolve(const entries *in, span bundle_text, int bundle_ok, span *ca_deny_ce
     if (e->dom == D_CAND && (!any_default || has_record_der(in, id, &id[i]))) continue;
     r = cert_result(in, id, &id[i], include_user, &dflt);
     if (e->dom == D_CAND && !dflt) continue;
-    if (r == R_DENY) {
+    if (fails(r)) {
       /* Both hashes when any active record or root-store entry for this certificate has its
        * bytes; sha1 alone only when none does. (A candidate's bytes don't count: a record that
        * names it by SHA-1 alone did not match it by issuer and serial.) */

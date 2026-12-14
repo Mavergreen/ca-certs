@@ -389,9 +389,10 @@ static span *all_candidates(const spans *first, const spans *sc, const entries *
   return all;
 }
 
-/* The admin domain (the spec's "Amendment (2026-12-13)") or the system domain's own records: its external representation, through the plist path, as domain d, with
- * candidates from Security.framework (sc: the admin certificates, then the System keychain), the
- * system roots already in es, and then cands (the bundle, distrust and blocked). An export that
+/* The admin domain (the spec's "Amendment (2026-12-13)") or the system domain's own records: its
+ * external representation, through the plist path, as domain d, with candidates from
+ * Security.framework (sc: the admin certificates, then the System keychain), the system roots
+ * already in es, and then cands (the bundle, distrust and blocked). An export that
  * fails, or that Apple would refuse to load, contributes nothing and gets one stderr line. 0, or
  * -1 when memory ran out. */
 static int read_export(int system, entries *es, const spans *sc, span *cands, int ncands) {

@@ -233,18 +233,24 @@ bad:
   return -1;
 }
 
-enum result tsdicts_ssl_result(const entry *e) {
+int tsdicts_ssl_match(const entry *e, enum result *out) {
   int i, found = 0, r = R_INVALID;
-  if (e->empty_array) return R_TRUST_ROOT;
+  if (e->empty_array) { *out = R_TRUST_ROOT; return 1; }
   for (i = 0; i < e->ndicts && (r == R_INVALID || r == R_UNSPECIFIED); i++) {
     const tsdict *d = &e->dicts[i];
     if (d->policy_present && !d->policy_ssl) continue;
     if (d->has_policystring) continue;
     found = 1;
     if (!d->result_present) r = R_TRUST_ROOT;
-    else if (!d->result_numeric) return R_INVALID;
+    else if (!d->result_numeric) { r = R_INVALID; break; }
     else r = d->result;
   }
-  if (!found) return R_UNSPECIFIED;
-  return (enum result)r;
+  *out = found ? (enum result)r : R_UNSPECIFIED;
+  return found;
+}
+
+enum result tsdicts_ssl_result(const entry *e) {
+  enum result r;
+  tsdicts_ssl_match(e, &r);
+  return r;
 }

@@ -474,11 +474,15 @@ makes TLS connections reads those files and computes nothing of its own.
   or, for a root with no record there, its default-root record (`security add-trusted-cert -D`).
   A root here is what Apple's isRootCert calls one: the issuer and subject names match once
   normalized, case and spacing aside in PrintableString values. In a record the first setting that
-  applies to TLS sets the result; a later one counts only while that is Invalid or Unspecified. When
-  no domain decides, a root in Apple's root store is TrustRoot. So a user TrustRoot overrides an
-  admin Deny, for that user's output, and an admin TrustRoot overrides a system Deny.
-- A winning Deny puts the certificate in `deny`, and a certificate in `deny` is never an anchor, from
-  any source: a Deny beats the root store's TrustRoot, and anything in the bundle. ca-certs' own
+  applies to TLS sets the result; a later one replaces it only while that is Invalid or Unspecified.
+  A domain whose record applies but ends Invalid (Result 0) also ends the search, as on 10.9, unless
+  an earlier domain's record left the result Unspecified: 10.9 then fails the certificate, so the
+  compiler denies it, and it anchors nowhere. When no domain decides, a root in Apple's root store
+  is TrustRoot. So a user TrustRoot overrides an admin Deny, for that user's output, and an admin
+  TrustRoot overrides a system Deny.
+- A winning Deny, or an Invalid that ended the search, puts the certificate in `deny`, and a
+  certificate in `deny` is never an anchor, from any source: a Deny beats the root store's
+  TrustRoot, and anything in the bundle. ca-certs' own
   `distrust/` and `blocked/` certificates are in `deny` on every OS, and a file there that is not a
   certificate stops the compile.
 - A `deny` line is `sha1 <hex>` or `sha256 <hex>`. Every Deny gives a `sha1` line, because trust
