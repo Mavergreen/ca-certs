@@ -12,6 +12,9 @@ trust plists, and writes
 under a 120-second watchdog: a run that outlives it writes one stderr line and exits 1, publishing
 nothing more. A user plist that can't be read for any reason but `ENOENT` (or, not as root, `EACCES`),
 or that isn't a regular file, fails the run the same way, and that user's previous build stays current.
+A user's keychains are read from copies in `DIR/.tmp-keychains`, made and removed under the output
+lock; each run first removes any a killed run left. A keychain over 64 MiB is not read, with one
+stderr line, and neither are that user's keychains when the copies can't be made.
 The LaunchDaemon sends stderr to `var/log/ca-certs-compile.log` in the installed tree. When a run's
 stderr is that file and it has grown past 1 MiB, the run first cuts it to its last 64 KiB, whole
 lines only.

@@ -290,6 +290,31 @@ int write_lock(const char *outroot) {
   return take_lock(outroot);
 }
 
+int keychain_tmp_open(const char *outroot, char *dir, size_t n) {
+  int lk, e;
+  if (snprintf(dir, n, "%s/.tmp-keychains", outroot) >= (int)n) { errno = ENAMETOOLONG; return -1; }
+  if (make_root(outroot) || (lk = take_lock(outroot)) < 0) { if (!errno) errno = EIO; return -1; }
+  if (rm_tree(dir) != 0 || mkdir(dir, 0700) != 0 || chmod(dir, 0700) != 0) {
+    e = errno ? errno : EIO; rmdir(dir); close(lk); errno = e; return -1;
+  }
+  return lk;
+}
+
+void keychain_tmp_close(const char *dir, int lockfd) {
+  (void)rm_tree(dir);
+  close(lockfd);
+}
+
+int keychain_tmp_clear(const char *outroot) {
+  char p[PATHLEN]; struct stat st; int lk, rc;
+  if (pj(p, "%s/.tmp-keychains", outroot)) return -1;
+  if (lstat(p, &st) != 0 && errno == ENOENT) return 0;   /* nothing to clear: no lock, no OUTROOT made */
+  if ((lk = take_lock(outroot)) < 0) return -1;
+  rc = rm_tree(p);
+  close(lk);
+  return rc;
+}
+
 int remove_uid(const char *outroot, int uid) {
   return remove_uid_if(outroot, uid, NULL, NULL);
 }

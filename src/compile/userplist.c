@@ -68,6 +68,32 @@ static int enter_owned_dir(const char *name, long uid) {
   return ok;
 }
 
+int keychain_too_big(off_t size) {
+  return size > (off_t)KEYCHAIN_MAX;
+}
+
+int keychain_copy(int fd, off_t size, const char *dir, char *out, size_t outn) {
+  static unsigned serial; static char buf[65536]; int o, rc = 0; off_t left = size;
+  if (snprintf(out, outn, "%s/%u.keychain", dir, serial++) >= (int)outn) return -1;
+  if ((o = open(out, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)) < 0) return -1;
+  while (left > 0) {
+    size_t want = left < (off_t)sizeof buf ? (size_t)left : sizeof buf; ssize_t r, k = 0;
+    if ((r = read(fd, buf, want)) < 0) { if (errno == EINTR) continue; rc = -1; break; }
+    if (r == 0) break;
+    while (k < r) {
+      ssize_t w = write(o, buf + k, (size_t)(r - k));
+      if (w < 0 && errno == EINTR) continue;
+      if (w <= 0) { rc = -1; break; }
+      k += w;
+    }
+    if (rc) break;
+    left -= r;
+  }
+  if (close(o) != 0) rc = -1;
+  if (rc) unlink(out);
+  return rc;
+}
+
 int user_keychain_dir_enter(const char *home, long uid) {
   return chdir(home) == 0 && enter_owned_dir("Library", uid) && enter_owned_dir("Keychains", uid);
 }

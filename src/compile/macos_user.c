@@ -17,6 +17,7 @@
 #include "macos_sec.h"
 #include "macos_user.h"
 #include "plist_xml.h"
+#include "write.h"
 
 static int debugging(void) {
   const char *v = getenv("CA_CERTS_COMPILE_DEBUG");
@@ -109,29 +110,9 @@ static int cmp_name(const void *a, const void *b) {
   return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
-/* Copies the open file fd into a new file in the root-only directory tmp; its path into out. */
-static int copy_to(int fd, const char *tmp, char *out, size_t outn) {
-  static unsigned serial; char buf[65536]; int o; ssize_t r; int rc = 0;
-  if (snprintf(out, outn, "%s/%u.keychain", tmp, serial++) >= (int)outn) return -1;
-  if ((o = open(out, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)) < 0) return -1;
-  while ((r = read(fd, buf, sizeof buf)) > 0) {
-    ssize_t k = 0;
-    while (k < r) {
-      ssize_t w = write(o, buf + k, (size_t)(r - k));
-      if (w <= 0) { rc = -1; break; }
-      k += w;
-    }
-    if (rc) break;
-  }
-  if (r < 0) rc = -1;
-  if (close(o) != 0) rc = -1;
-  if (rc) unlink(out);
-  return rc;
-}
-
-int user_keychain_candidates(long uid, int (*cb)(span der, void *ctx), void *ctx) {
-  struct passwd *pw; const char *home, *hook; char dir[2048], copy[1100], tmp[] = "/tmp/ca-certs-kc.XXXXXX";
-  DIR *d; struct dirent *de; char **names = NULL, **nn; int cnt = 0, cap = 0, i, rc = 0, cwd = -1, made = 0;
+int user_keychain_candidates(long uid, const char *outroot, int (*cb)(span der, void *ctx), void *ctx) {
+  struct passwd *pw; const char *home, *hook; char dir[2048], copy[4200], tmp[4096];
+  DIR *d; struct dirent *de; char **names = NULL, **nn; int cnt = 0, cap = 0, i, rc = 0, cwd = -1, lk = -1;
   errno = 0;
   if (!(pw = getpwuid((uid_t)uid)) || !pw->pw_dir || !*pw->pw_dir) {
     if (debugging()) fprintf(stderr, "ca-certs-compile: debug: uid %ld has no home; no keychain candidates\n", uid);
@@ -146,7 +127,10 @@ int user_keychain_candidates(long uid, int (*cb)(span der, void *ctx), void *ctx
   if (snprintf(dir, sizeof dir, "%s/Library/Keychains", home) >= (int)sizeof dir) return 0;
   /* Each step opened without following a symlink, and checked by the open descriptor, so a swap
    * after a check can send root nowhere else; the keychains are read from root-only copies. */
-  if ((cwd = open(".", O_RDONLY)) < 0) return -1;
+  if ((cwd = open(".", O_RDONLY)) < 0) {
+    fprintf(stderr, "ca-certs-compile: cannot open the current directory: %s; uid %ld's keychains not read\n", strerror(errno), uid);
+    return 0;
+  }
   if (!user_keychain_dir_enter(home, uid)) {
     if (debugging()) fprintf(stderr, "ca-certs-compile: debug: %s: not a directory of uid %ld's (a symlink on the way, or missing); no keychain candidates\n", dir, uid);
     goto out;
@@ -179,11 +163,17 @@ int user_keychain_candidates(long uid, int (*cb)(span der, void *ctx), void *ctx
       if (fd >= 0) close(fd);
       continue;
     }
-    if (!made) {
-      if (!mkdtemp(tmp)) { close(fd); rc = -1; break; }
-      made = 1;
+    if (keychain_too_big(st.st_size)) {
+      fprintf(stderr, "ca-certs-compile: %s/%s: over %ld MiB; not read\n", dir, names[i], KEYCHAIN_MAX >> 20);
+      close(fd);
+      continue;
     }
-    if (copy_to(fd, tmp, copy, sizeof copy) != 0) {
+    if (lk < 0 && (lk = keychain_tmp_open(outroot, tmp, sizeof tmp)) < 0) {
+      fprintf(stderr, "ca-certs-compile: %s/.tmp-keychains: %s; uid %ld's keychains not read\n", outroot, strerror(errno), uid);
+      close(fd);
+      break;
+    }
+    if (keychain_copy(fd, st.st_size, tmp, copy, sizeof copy) != 0) {
       if (debugging()) fprintf(stderr, "ca-certs-compile: debug: %s/%s: could not copy; skipped\n", dir, names[i]);
       close(fd);
       continue;
@@ -195,8 +185,11 @@ int user_keychain_candidates(long uid, int (*cb)(span der, void *ctx), void *ctx
   for (i = 0; i < cnt; i++) free(names[i]);
   free(names);
 out:
-  if (made) rmdir(tmp);
-  if (fchdir(cwd) != 0) rc = -1;
+  if (lk >= 0) keychain_tmp_close(tmp, lk);
+  if (fchdir(cwd) != 0) {
+    fprintf(stderr, "ca-certs-compile: cannot return to the current directory: %s\n", strerror(errno));
+    rc = 1;
+  }
   close(cwd);
   return rc;
 }

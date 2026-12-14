@@ -896,8 +896,46 @@ if [ "$darwin" = yes ]; then
     khome "Keychains a symlink" no
     rm -r "$H/Library"; ln -s "$E" "$H/Library"
     khome "Library a symlink" no
-    rm -rf "$H" "$E"; rm -f "$TS"/*
+    rm -rf "$H" "$E"
+    [ ! -e "$O/.tmp-keychains" ] || fail "production_user_keychain_symlinks_refused: $O/.tmp-keychains left behind"
     echo "ok production_user_keychain_symlinks_refused"
+
+    scenario "production_user_keychain_capped: a user's keychain over 64 MiB is not copied or read: one stderr line naming it, the run goes on and reads the user's other keychains, and its copies leave nothing behind"
+    mkdir -p "$H/Library/Keychains"
+    cp "$SCA" "$H/Library/Keychains/ca.keychain"
+    # platform: dd with count=0 and seek makes a file of that size without writing its bytes (sparse where the file system allows)
+    dd if=/dev/zero of="$H/Library/Keychains/big.keychain" bs=1 count=0 seek=67108865 2>/dev/null \
+      || fail "production_user_keychain_capped: dd"
+    rc=0; ( CA_CERTS_USER_HOME="$H"; export CA_CERTS_USER_HOME; prod "$O" --uid "$me" ) || rc=$?
+    [ "$rc" = 0 ] || fail "production_user_keychain_capped: exit $rc: $(cat "$T/err")"
+    [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "$H/Library/Keychains/big.keychain: over 64 MiB; not read" "$T/err" \
+      || fail "production_user_keychain_capped: stderr: $(cat "$T/err")"
+    grep -qF "$body" "$O/uid/$me/current/keychain-anchors.pem" || fail "production_user_keychain_capped: ca.keychain not read"
+    [ ! -e "$O/.tmp-keychains" ] || fail "production_user_keychain_capped: $O/.tmp-keychains left behind"
+    echo "ok production_user_keychain_capped"
+
+    scenario "production_keychain_tmp_unmakeable: when OUTROOT/.tmp-keychains can't be made, that user's keychains are skipped with one stderr line, and the run still publishes and exits 0"
+    if [ "$(id -u)" != 0 ]; then
+      rm "$H/Library/Keychains/big.keychain"
+      chmod 555 "$O"
+      rc=0; ( CA_CERTS_USER_HOME="$H"; export CA_CERTS_USER_HOME; prod "$O" --uid "$me" ) || rc=$?
+      chmod 755 "$O"
+      [ "$rc" = 0 ] || fail "production_keychain_tmp_unmakeable: exit $rc: $(cat "$T/err")"
+      [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "$O/.tmp-keychains: Permission denied; uid $me's keychains not read" "$T/err" \
+        || fail "production_keychain_tmp_unmakeable: stderr: $(cat "$T/err")"
+      complete "$O/uid/$me/current"
+      ! grep -qF "$body" "$O/uid/$me/current/keychain-anchors.pem" || fail "production_keychain_tmp_unmakeable: ca.keychain read anyway"
+      echo "ok production_keychain_tmp_unmakeable"
+    fi
+    rm -rf "$H"
+
+    scenario "production_keychain_copies_cleared: what a killed run left in OUTROOT/.tmp-keychains is gone after the next run, even one that reads no keychain"
+    mkdir -p "$O/.tmp-keychains/stale"; : > "$O/.tmp-keychains/0.keychain"
+    rm -f "$TS"/*
+    rc=0; prod "$O" --uid "$me" || rc=$?
+    [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "production_keychain_copies_cleared: exit $rc: $(cat "$T/err")"
+    [ ! -e "$O/.tmp-keychains" ] || fail "production_keychain_copies_cleared: $O/.tmp-keychains still there: $(ls -R "$O/.tmp-keychains")"
+    echo "ok production_keychain_copies_cleared"
   fi
 
   scenario "production_strays_removed: production removes a uid/ entry no writer makes and no consumer reads (uid/0501, a crash's uid/<n>.tmp), on every macOS"

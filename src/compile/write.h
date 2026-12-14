@@ -39,6 +39,16 @@ int remove_uid_stray(const char *outroot, const char *name);
  * work that must see current stand still (contract.c). The fd, to close when done; -1 with a message. */
 int write_lock(const char *outroot);
 
+/* OUTROOT/.tmp-keychains, the root-only directory production copies a user's keychains into
+ * before Security reads them. keychain_tmp_open takes the writer's lock, removes whatever is there
+ * (a killed run's copies), makes it afresh (0700) and puts its path in dir: the lock's fd, to give
+ * keychain_tmp_close, which removes the directory and releases the lock; -1 with errno (and
+ * nothing held) when OUTROOT, the lock or the directory can't be made. keychain_tmp_clear removes
+ * it under the lock, at the start of every production run: 0, or -1 with a message. */
+int keychain_tmp_open(const char *outroot, char *dir, size_t n);
+void keychain_tmp_close(const char *dir, int lockfd);
+int keychain_tmp_clear(const char *outroot);
+
 /* Production's watchdog: after secs seconds the process writes one stderr
  * line and exits 1, whatever it is doing (a keychain open that hangs included). Every publishing
  * step is a single rename under the lock, and a later run clears a dying run's *.tmp under that

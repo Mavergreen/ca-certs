@@ -50,6 +50,17 @@ int user_keychain_ok(const struct stat *lst, long uid);
  * sends root nowhere else. */
 int user_keychain_dir_enter(const char *home, long uid);
 
+/* The largest user keychain root copies and reads: 64 MiB (a login keychain is a few MB). One
+ * larger is skipped, so a user can't make root write without bound. */
+#define KEYCHAIN_MAX (64L * 1024L * 1024L)
+#include <sys/types.h>
+int keychain_too_big(off_t size);
+
+/* Copies at most size bytes (the fstat size when the file was checked) from fd into a new file
+ * (0600, created exclusively) in dir, root's own directory; its path into out. 0, or -1 with
+ * nothing left behind. */
+int keychain_copy(int fd, off_t size, const char *dir, char *out, size_t outn);
+
 /* Removes OUTROOT/uid/<n> for every n (only n == only, unless only is -1) with no file in dir.
  * Each removal is decided again under the writer's lock (remove_uid_if) by a fresh listing, so a
  * file that has appeared since, and a uid/<n> just written for it, are kept. When the listing

@@ -2338,6 +2338,56 @@ out:
   return ok;
 }
 
+/* A user's keychain is copied for root only up to the size fstat gave when it was checked, so a
+ * file that grows while it is copied copies no more; one over KEYCHAIN_MAX is never copied. */
+static int t_keychain_copy_bounded(void) {
+  char d[] = "/tmp/cakc.XXXXXX", src[256], out[512], buf[200]; int fd = -1, ok = 0, i; struct stat st;
+  if (!mkdtemp(d)) return 0;
+  snprintf(src, sizeof src, "%s/src", d);
+  if ((fd = open(src, O_RDWR | O_CREAT | O_EXCL, 0600)) < 0) goto out;
+  for (i = 0; i < 100; i++) buf[i] = (char)i;
+  if (write(fd, buf, 100) != 100 || lseek(fd, 0, SEEK_SET) != 0) goto out;
+  if (keychain_copy(fd, 10, d, out, sizeof out) != 0) goto out;          /* fstat said 10 */
+  if (stat(out, &st) != 0 || st.st_size != 10 || (st.st_mode & 07777) != 0600) goto out;
+  unlink(out);
+  if (lseek(fd, 0, SEEK_SET) != 0 || keychain_copy(fd, 100, d, out, sizeof out) != 0) goto out;
+  if (stat(out, &st) != 0 || st.st_size != 100) goto out;
+  unlink(out);
+  if (keychain_too_big(KEYCHAIN_MAX) || !keychain_too_big((off_t)KEYCHAIN_MAX + 1)) goto out;
+  if (KEYCHAIN_MAX != 64L * 1024 * 1024) goto out;
+  ok = 1;
+out:
+  if (fd >= 0) close(fd);
+  unlink(src); rmdir(d);
+  return ok;
+}
+
+/* OUTROOT/.tmp-keychains, where root copies a user's keychains, is made afresh (0700, empty) under
+ * the writer's lock and removed after; whatever a killed run left there goes at the next run's
+ * start (keychain_tmp_clear) or the next use. */
+static int t_keychain_tmp_cleared(void) {
+  char d[] = "/tmp/cakt.XXXXXX", k[256], f[300]; int ok = 0, lk = -1; struct stat st;
+  if (!mkdtemp(d)) return 0;
+  snprintf(k, sizeof k, "%s/.tmp-keychains", d);
+  snprintf(f, sizeof f, "%s/0.keychain", k);
+  if (mkdir(k, 0755) != 0 || close(open(f, O_WRONLY | O_CREAT, 0600)) != 0) goto out;
+  if (keychain_tmp_clear(d) != 0 || lstat(k, &st) == 0) goto out;          /* stale: gone */
+  if (keychain_tmp_clear(d) != 0) goto out;                               /* none: fine */
+  if (mkdir(k, 0755) != 0 || close(open(f, O_WRONLY | O_CREAT, 0600)) != 0) goto out;
+  if ((lk = keychain_tmp_open(d, f, sizeof f)) < 0 || strcmp(f, k) != 0) goto out;
+  if (lstat(k, &st) != 0 || !S_ISDIR(st.st_mode) || (st.st_mode & 07777) != 0700) goto out;
+  snprintf(f, sizeof f, "%s/0.keychain", k);
+  if (lstat(f, &st) == 0) goto out;                                       /* stale copy gone */
+  if (close(open(f, O_WRONLY | O_CREAT, 0600)) != 0) goto out;
+  keychain_tmp_close(k, lk); lk = -1;
+  if (lstat(k, &st) == 0) goto out;
+  ok = 1;
+out:
+  if (lk >= 0) close(lk);
+  unlink(f); rmdir(k); snprintf(f, sizeof f, "%s/.lock", d); unlink(f); rmdir(d);
+  return ok;
+}
+
 /* Production's watchdog: once armed, a run that outlives it exits 1 with one stderr line. */
 static int t_watchdog_exits(void) {
   pid_t p; int st = 0, i;
@@ -2489,6 +2539,8 @@ int main(int argc, char **argv) {
   RUN(remove_uid_removes_dir);
   RUN(keychain_file_owned_regular);
   RUN(keychain_dir_owned_real);
+  RUN(keychain_copy_bounded);
+  RUN(keychain_tmp_cleared);
   RUN(watchdog_exits);
   RUN(remove_uid_if_error_one_line);
   return failures ? 1 : 0;

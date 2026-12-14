@@ -458,8 +458,9 @@ typedef struct {
 /* One user's output, uid/<uid>, from the file at path (written whenever the file
  * exists and maps to a uid, voided or not). A file that can't be opened or read is skipped or
  * fails the run (user_unreadable_fails). es gets the user's entries, and loses them again. 0
- * (published or skipped), 1 when the write failed, 2 when the file's read failed the run (one
- * stderr line; nothing written), -1 when memory ran out. */
+ * (published or skipped), 1 when the write failed, 2 when the file's read, or the return to the
+ * current directory after the user's keychains, failed the run (one stderr line; nothing written),
+ * -1 when memory ran out. */
 static int one_user(const users_ctx *c, long uid, const char *path) {
   strs uin = { NULL, 0, 0 }; spans kc = { NULL, 0, 0 }; span *all = NULL, x; uint8_t *xml = NULL;
   size_t xn; struct stat st; char err[512], sub[64], *text = NULL; resolved r;
@@ -480,7 +481,11 @@ static int one_user(const users_ctx *c, long uid, const char *path) {
     fprintf(stderr, "ca-certs-compile: %s: domain void: %s\n", path, err);
   } else {
     /* candidates: the user's keychains first, then the admin domain's */
-    if (user_keychain_candidates(uid, spans_cb, &kc)) goto out;
+    switch (user_keychain_candidates(uid, c->out, spans_cb, &kc)) {
+    case 0: break;
+    case 1: rc = 2; goto out;
+    default: goto out;
+    }
     all = all_candidates(&kc, c->sc, c->es, c->cands, c->ncands, &n, &oom);
     if (oom) goto out;
     x.p = xml; x.n = xn;
@@ -666,6 +671,8 @@ int main(int argc, char **argv) {
     tsdir = getenv("CA_CERTS_TRUST_SETTINGS_DIR");
     if (!tsdir || !*tsdir) tsdir = "/Library/Security/Trust Settings";
     else if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: CA_CERTS_TRUST_SETTINGS_DIR=%s (a test hook) stands in for /Library/Security/Trust Settings\n", tsdir);
+    /* a killed run's keychain copies go, whatever this run reads */
+    (void)keychain_tmp_clear(o_out);
     if (sec_read_system(&ents)) goto oom;
     if (add_system_inputs(&inputs, tsdir)) goto oom;
   }
