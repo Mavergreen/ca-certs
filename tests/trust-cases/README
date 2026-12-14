@@ -125,8 +125,9 @@ The rule each consumer implements:
   - Anchors are keychain-anchors.pem plus bundle-anchors.pem. An empty file means no
     anchors. A keychain anchor that is not self-signed (an intermediate a trust setting
     anchors) anchors at its depth with default verification flags.
-  - Any certificate in the chain, or the anchor it reaches, whose sha256 or sha1 is in deny
-    vetoes the chain (denied), even when verification would also have failed.
+  - Any certificate in the chain the consumer builds, or the anchor it reaches, whose sha256
+    or sha1 is in deny vetoes the chain (denied), even when verification would also have
+    failed. A certificate in chain.pem outside that chain is ignored.
   - No anchor reached: untrusted. Otherwise accept. Silent unless the store is broken.
 
 

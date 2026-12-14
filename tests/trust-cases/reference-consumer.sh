@@ -57,13 +57,17 @@ for c in "$W"/chain.*.pem; do denied "$c" && refuse denied; done
 [ -s "$W/anchors.pem" ] || refuse untrusted
 : > "$W/untrusted.pem"
 for c in "$W"/chain.*.pem; do [ "$c" = "$W/chain.1.pem" ] || cat "$c" >> "$W/untrusted.pem"; done
-set -- -partial_chain -purpose sslserver -verify_hostname trust-case.test
+set -- -partial_chain
 [ ! -s "$W/untrusted.pem" ] || set -- "$@" -untrusted "$W/untrusted.pem"
-"$OPENSSL" verify "$@" -CAfile "$W/anchors.pem" "$W/chain.1.pem" > "$W/verify.out" 2>&1 || refuse untrusted
 
+# Denied beats untrusted: a denied anchor the chain reaches vetoes it even when the chain fails for
+# another reason (expiry, purpose, name), so reaching ignores those.
 for a in "$W"/keychain-anchors.pem.*.pem "$W"/bundle-anchors.pem.*.pem; do
   [ -f "$a" ] || continue
-  "$OPENSSL" verify "$@" -CAfile "$a" "$W/chain.1.pem" > /dev/null 2>&1 || continue
-  denied "$a" && refuse denied
+  denied "$a" || continue
+  "$OPENSSL" verify "$@" -no_check_time -CAfile "$a" "$W/chain.1.pem" > /dev/null 2>&1 && refuse denied
 done
+
+"$OPENSSL" verify "$@" -purpose sslserver -verify_hostname trust-case.test -CAfile "$W/anchors.pem" "$W/chain.1.pem" \
+  > "$W/verify.out" 2>&1 || refuse untrusted
 echo accept

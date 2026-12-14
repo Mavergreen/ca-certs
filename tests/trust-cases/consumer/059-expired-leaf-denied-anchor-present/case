@@ -1,0 +1,4 @@
+desc=An expired leaf under a bundle anchor that deny lists is refused as denied, not untrusted: denied beats untrusted, and the anchor the chain reaches is vetoed even when verification fails for another reason.
+expect=refuse
+reason=denied
+expect-stderr=empty
