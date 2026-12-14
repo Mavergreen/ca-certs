@@ -31,7 +31,7 @@ typedef struct { long uid; char *path; } user_plist;
 int user_plists_list(const char *dir, const uuid_mapper *map, user_plist **out, int *n);
 void user_plists_free(user_plist *l, int n);
 
-/* A user file that can't be opened or read, with errno err (the final review's C2): 0 when the
+/* A user file that can't be opened or read, with errno err: 0 when the
  * user is skipped silently (nothing written, nothing removed): ENOENT, the user has no file (it
  * went since the listing), or EACCES not as root, another user's file is not ours to read. 1 for
  * any other failure, EACCES as root included: the run fails (one stderr line, exit 1, nothing
@@ -39,14 +39,21 @@ void user_plists_free(user_plist *l, int n);
 int user_unreadable_fails(int is_root, int err);
 
 /* A user's keychain file, by its lstat status lst, is read (as root) only when it is a regular
- * file (not a symlink, FIFO, device or directory) that uid owns (the final review's I3): 1, else 0. */
+ * file (not a symlink, FIFO, device or directory) that uid owns: 1, else 0. */
 struct stat;
 int user_keychain_ok(const struct stat *lst, long uid);
+/* home/Library and home/Library/Keychains, by lstat: 1 when both are directories (not symlinks)
+ * that uid owns, else 0, and then the user's keychains are not read. Root opens a keychain by
+ * path, so a swap after this check still reaches a file uid can name; that read is bounded by the
+ * watchdog and only feeds uid's own output, whose records name certificates by hash. */
+int user_keychain_dir_ok(const char *home, long uid);
 
 /* Removes OUTROOT/uid/<n> for every n (only n == only, unless only is -1) with no file in dir.
  * Each removal is decided again under the writer's lock (remove_uid_if) by a fresh listing, so a
  * file that has appeared since, and a uid/<n> just written for it, are kept. When the listing
- * fails (user_plists_list's -1), nothing is removed. 0; 1 when a removal failed; -1 (errno set)
- * when the listing failed or memory ran out, nothing removed. */
+ * fails (user_plists_list's -1), nothing is removed. Unless only is set, a stray in OUTROOT/uid
+ * (uid_dir_name 0: uid/0501, a crash's <name>.tmp) goes too. With no uid/<n> to consider, dir is
+ * not listed. 0; 1 when a removal failed; -1 (errno set) when the listing failed or memory ran
+ * out, no uid/<n> removed. */
 int user_outputs_prune(const char *outroot, const char *dir, const uuid_mapper *map, long only);
 #endif

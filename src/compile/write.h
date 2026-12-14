@@ -24,11 +24,22 @@ int remove_uid(const char *outroot, int uid);
  * uid/<uid> holds the same lock, so the answer can't go stale before the removal. */
 int remove_uid_if(const char *outroot, int uid, int (*still_gone)(long uid, void *ctx), void *ctx);
 
+/* How a name in OUTROOT/uid reads: 1 with *uid when it is a uid as the writer names it (its
+ * decimal, no leading zero, at most 2147483647); 0 when it is a stray no writer makes and no
+ * consumer reads (digits written otherwise, such as 0501, or any <name>.tmp a crash left); -1
+ * for anything else ("." and ".."). */
+int uid_dir_name(const char *name, long *uid);
+
+/* Removes OUTROOT/uid/NAME, a stray (uid_dir_name 0), under the writer's lock: a <name>.tmp
+ * outright, anything else renamed to <name>.tmp first, as remove_uid does. 0 when it is gone (or
+ * never existed); -1 with a message, or with errno EINVAL when NAME is not a stray. */
+int remove_uid_stray(const char *outroot, const char *name);
+
 /* The lock write_build and remove_uid take: OUTROOT/.lock, opened and exclusively flocked, for
  * work that must see current stand still (contract.c). The fd, to close when done; -1 with a message. */
 int write_lock(const char *outroot);
 
-/* Production's watchdog (the final review's I3): after secs seconds the process writes one stderr
+/* Production's watchdog: after secs seconds the process writes one stderr
  * line and exits 1, whatever it is doing (a keychain open that hangs included). Every publishing
  * step is a single rename under the lock, and a later run clears a dying run's *.tmp under that
  * lock, so dying at any point leaves each output's current as it was or as newly published. */

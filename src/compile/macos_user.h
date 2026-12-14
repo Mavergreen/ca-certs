@@ -19,7 +19,7 @@ int user_uid_to_uuid(long uid, uint8_t uuid[16]);
 extern const uuid_mapper user_mapper;
 
 /* 1 when this Mac gets per-user outputs: Darwin before 20 (macOS 10.x). 0 from macOS 11 on, per
- * outcome (b) of the Task 0 spike (the spec's "Spike first: user trust on current macOS"). */
+ * the spec's "Spike first: user trust on current macOS", outcome (b). */
 int user_outputs_supported(void);
 
 /* A user's trust-settings file at path, which may be XML or binary, as XML: read, then
@@ -34,10 +34,11 @@ int user_plist_xml(const char *path, uint8_t **xml, size_t *n, struct stat *st, 
                    char *err, size_t errlen);
 
 /* The user's keychain files, each ~/Library/Keychains/<name>.keychain (the home from getpwuid), in name
- * order: each that lstat shows to be a regular file owned by uid (user_keychain_ok), its
+ * order: when ~/Library and ~/Library/Keychains are real directories uid owns (user_keychain_dir_ok),
+ * each keychain that lstat shows to be a regular file owned by uid (user_keychain_ok), its
  * certificates, through sec_keychain_certs, to cb (which copies what it keeps; nonzero stops). A
- * home, a directory or a keychain that can't be read, or fails that check, is skipped (only
- * CA_CERTS_COMPILE_DEBUG=1 says so). They are not inputs: the daemon doesn't watch them (the final
- * review's I4). 0, or -1 when cb failed. */
+ * home, a directory or a keychain that can't be read, or fails those checks, is skipped (only
+ * CA_CERTS_COMPILE_DEBUG=1 says so). They are not inputs: the daemon doesn't watch them
+ * (docs/TRUST-POLICY.md #15). 0, or -1 when cb failed. */
 int user_keychain_candidates(long uid, int (*cb)(span der, void *ctx), void *ctx);
 #endif

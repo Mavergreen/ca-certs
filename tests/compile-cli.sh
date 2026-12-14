@@ -258,7 +258,7 @@ cmp -s "$O/system/current/deny" "$T/want-der-deny" || fail "deny_dirs_take_der: 
 grep -qF "$T/ddist/root2.der " "$O/system/current/inputs" || fail "deny_dirs_take_der: inputs lacks root2.der"
 echo "ok deny_dirs_take_der"
 
-scenario "deny_dir_junk_der_fails: a *.der in --distrust or --blocked that is not a certificate is the same hard error as a *.pem with none (final review I6): exit 1, one line naming it, nothing published"
+scenario "deny_dir_junk_der_fails: a *.der in --distrust or --blocked that is not a certificate is the same hard error as a *.pem with none: exit 1, one line naming it, nothing published"
 # spec: src/compile/main.c read_cert_dir
 for k in distrust blocked; do
   O="$T/o12j-$k"; rm -rf "$T/jd" "$T/jb"; mkdir -p "$T/jd" "$T/jb"
@@ -271,6 +271,26 @@ for k in distrust blocked; do
   [ ! -e "$O/system/current" ] || fail "deny_dir_junk_der_fails: $k: published"
 done
 echo "ok deny_dir_junk_der_fails"
+
+scenario "deny_dir_junk_pem_block_fails: in --distrust or --blocked, a *.pem whose CERTIFICATE block decodes to something other than a certificate is the same hard error, alone or after a good block"
+# spec: src/compile/main.c read_cert_dir
+junk_block() { printf -- '-----BEGIN CERTIFICATE-----\n%s\n-----END CERTIFICATE-----\n' "$(printf 'not a certificate' | openssl base64 -A)"; }
+for k in distrust blocked; do
+  for shape in alone after-good; do
+    O="$T/o12p-$k-$shape"; rm -rf "$T/jd" "$T/jb"; mkdir -p "$T/jd" "$T/jb"
+    f="$T/j$(echo $k | cut -c1)/junk.pem"
+    : > "$f"
+    [ "$shape" = alone ] || pem "$FX/root2.der" >> "$f"
+    junk_block >> "$f"
+    rc=0; bounded "$T/stdout" "$T/err" --entries "$T/case/entries" --bundle "$T/bundle.pem" \
+      --distrust "$T/jd" --blocked "$T/jb" --out "$O" || rc=$?
+    [ "$rc" = 1 ] || fail "deny_dir_junk_pem_block_fails: $k $shape: exit $rc"
+    [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "junk.pem: no readable certificate" "$T/err" \
+      || fail "deny_dir_junk_pem_block_fails: $k $shape: stderr: $(cat "$T/err")"
+    [ ! -e "$O/system/current" ] || fail "deny_dir_junk_pem_block_fails: $k $shape: published"
+  done
+done
+echo "ok deny_dir_junk_pem_block_fails"
 
 scenario "the trust-settings plist path (--admin-plist/--user-plist)"
 # spec: src/compile/tsplist.c, src/compile/userplist.c -- the admin and user domains read from trust-settings plists
@@ -449,7 +469,7 @@ for args in "--admin-plist $T/bad.plist --admin-certs $T/nocerts" \
 done
 echo "ok plist_void_one_stderr_line"
 
-scenario "system_plist_records: --system-plist/--system-certs are the system domain's own records (final review I1), below admin, above the root store's TrustRoot"
+scenario "system_plist_records: --system-plist/--system-certs are the system domain's own records, below admin, above the root store's TrustRoot"
 # spec: src/compile/resolve.c cert_result -- user, then admin, then the system records, then the root store
 mkdir "$T/sys" "$T/scerts"
 cp "$FX/root.der" "$T/scerts/root.der"
@@ -490,7 +510,7 @@ for args in "--system-plist $T/sys/deny.plist" "--system-certs $T/scerts"; do
 done
 echo "ok system_plist_records"
 
-scenario "default_root_record_cli: kSecTrustRecordDefaultRootCert in a plist reaches every self-signed certificate with no record of its own in that domain (final review I2)"
+scenario "default_root_record_cli: kSecTrustRecordDefaultRootCert in a plist reaches every root (as Apple's isRootCert has it) with no record of its own in that domain"
 # spec: src/compile/tsplist.c default_key, src/compile/resolve.c domain_result
 DEFREC='		<key>kSecTrustRecordDefaultRootCert</key>
 		<dict>
@@ -523,7 +543,7 @@ cmp -s "$O/system/current/deny" "$T/want-deny" || fail "default_root_record_cli:
 cmp -s "$O/system/current/keychain-anchors.pem" "$T/root.pem" || fail "default_root_record_cli: own: root not anchored"
 echo "ok default_root_record_cli"
 
-scenario "plist_key_and_result_rules_cli: a lowercase key never matches; a Result outside 0..4 stops the search (final review C3 and the Result ruling)"
+scenario "plist_key_and_result_rules_cli: a lowercase key never matches; a Result outside 0..4 stops the search"
 O="$T/k1"
 tsentry "$FX/root.der" "$DENY" > "$T/sys/e"
 k="$(fp sha1 "$FX/root.der" | tr 'a-f' 'A-F')"
@@ -547,7 +567,7 @@ cmp -s "$O/system/current/deny" "$T/want-deny" || fail "plist_key_and_result_rul
 [ ! -s "$O/system/current/keychain-anchors.pem" ] || fail "plist_key_and_result_rules_cli: r7: root anchored"
 echo "ok plist_key_and_result_rules_cli"
 
-scenario "uid_dir_written_when_voided (portable): a malformed user plist voids the user domain, and uid/N is still published, with one stderr line; exit 0 (Task 6b rule 5)"
+scenario "uid_dir_written_when_voided (portable): a malformed user plist voids the user domain, and uid/N is still published, with one stderr line; exit 0"
 O="$T/u1"
 rc=0; pcompile "$O" "$T/bundle.pem" "$T/noblocked" --uid 501 --user-plist "$T/bad.plist" --user-certs "$T/nocerts" || rc=$?
 [ "$rc" = 0 ] || fail "uid_dir_written_when_voided: exit $rc: $(cat "$T/err")"
@@ -556,7 +576,7 @@ rc=0; pcompile "$O" "$T/bundle.pem" "$T/noblocked" --uid 501 --user-plist "$T/ba
 complete "$O/uid/501/current"
 echo "ok uid_dir_written_when_voided"
 
-scenario "compile_and_remove_uid_race: uid/N removed while a compile of N waits for the lock (Task 4 review). A stand-in remover takes .lock as remove_uid does, waits until the compile has started (and, before the fix, made uid/N's directories outside the lock), then renames uid/N away and deletes it, as remove_uid does, and lets go. The compile must still publish uid/N."
+scenario "compile_and_remove_uid_race: uid/N removed while a compile of N waits for the lock. A stand-in remover takes .lock as remove_uid does, waits until the compile has started (and, before the fix, made uid/N's directories outside the lock), then renames uid/N away and deletes it, as remove_uid does, and lets go. The compile must still publish uid/N."
 O="$T/r1"
 compile "$O" "$T/bundle.pem" --uid 501 || fail "compile_and_remove_uid_race: first run: $(cat "$T/err")"
 rm -f "$T/held" "$T/started"
@@ -675,6 +695,27 @@ rc=0; ( CA_CERTS_COMPILE_DEBUG=1; export CA_CERTS_COMPILE_DEBUG
 [ "$rc" = 0 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -q 'contract bundle kept' "$T/err" \
   || fail "contract_kept_debug_line: exit $rc: $(cat "$T/err")"
 echo "ok contract_kept_debug_line"
+
+scenario "contract_debris_cleared: a .tmp left beside the contract bundle or the receipt by a run that died is removed under the lock, even when nothing is replaced; the named files stay"
+for b in "$T/empty.pem" "$T/both.pem"; do
+  ctree k6; O="$T/k6/out"
+  printf 'nss 3.130.0\nkeychain yes\nbundle-omitted %s\n' "$ROOT2" > "$CR"
+  [ "$b" = "$T/both.pem" ] || cp "$CR" "$T/k6-receipt"
+  cp "$CT/etc/openssl/certs/ca-certificates.crt" "$T/k6-bundle"
+  printf 'half\n' > "$CT/etc/openssl/certs/ca-certificates.crt.tmp"
+  printf 'half\n' > "${CR%/*}/receipt.compile.tmp"
+  kcompile "$O" "$b" --contract-tree "$CT" || fail "contract_debris_cleared: $b: exit $?: $(cat "$T/err")"
+  [ "$(cd "$CT/etc/openssl/certs" && echo *)" = ca-certificates.crt ] \
+    || fail "contract_debris_cleared: $b: left: $(cd "$CT/etc/openssl/certs" && echo *)"
+  [ "$(cd "${CR%/*}" && echo *)" = receipt ] || fail "contract_debris_cleared: $b: left: $(cd "${CR%/*}" && echo *)"
+  if [ "$b" = "$T/empty.pem" ]; then
+    cmp -s "$CT/etc/openssl/certs/ca-certificates.crt" "$T/k6-bundle" || fail "contract_debris_cleared: the kept contract bundle changed"
+    cmp -s "$CR" "$T/k6-receipt" || fail "contract_debris_cleared: the kept receipt changed"
+  else
+    cmp -s "$CT/etc/openssl/certs/ca-certificates.crt" "$T/root.pem" || fail "contract_debris_cleared: the contract bundle was not published"
+  fi
+done
+echo "ok contract_debris_cleared"
 
 scenario "gc_failure_after_publish: a build that can't be collected after a successful publish is one stderr line, and exit 0: the new build is current"
 # spec: src/compile/write.c write_build -- collection follows the publish; its failure leaves debris, not a failed run
@@ -800,7 +841,7 @@ if [ "$darwin" = yes ]; then
     echo "ok production_unreadable_plist_skipped"
   fi
 
-  scenario "production_unreadable_plist_fails_run: a user file that can't be read for any reason but ENOENT (here EISDIR), or EACCES not as root, fails the run (final review C2): exit 1, one stderr line naming it, uid/N kept as it was"
+  scenario "production_unreadable_plist_fails_run: a user file that can't be read for any reason but ENOENT (here EISDIR), or EACCES not as root, fails the run: exit 1, one stderr line naming it, uid/N kept as it was"
   if [ "$users" = yes ]; then
     O="$T/w4b"
     compile "$O" "$T/bundle.pem" --uid "$me" || fail "production_unreadable_plist_fails_run: seeding"
@@ -814,6 +855,65 @@ if [ "$darwin" = yes ]; then
     rm -rf "$TS"/*
     echo "ok production_unreadable_plist_fails_run"
   fi
+
+  scenario "production_user_fifo_fails_run: a FIFO named like a user's plist is not a regular file: the run fails at once, with one stderr line naming it, instead of blocking in open; uid/N kept as it was"
+  if [ "$users" = yes ]; then
+    O="$T/w4c"
+    compile "$O" "$T/bundle.pem" --uid "$me" || fail "production_user_fifo_fails_run: seeding"
+    mkfifo "$UP"
+    rc=0; prod "$O" || rc=$?
+    rm -f "$UP"
+    [ "$rc" = 1 ] || fail "production_user_fifo_fails_run: exit $rc (137: it hung): $(cat "$T/err")"
+    [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "$UP: not a regular file" "$T/err" \
+      || fail "production_user_fifo_fails_run: stderr: $(cat "$T/err")"
+    [ "$(target "$O/uid/$me/current")" = build-1 ] || fail "production_user_fifo_fails_run: uid/$me was rewritten or removed"
+    echo "ok production_user_fifo_fails_run"
+  fi
+
+  scenario "production_strays_removed: production removes a uid/ entry no writer makes and no consumer reads (uid/0501, a crash's uid/<n>.tmp), on every macOS"
+  O="$T/w4d"
+  mkdir -p "$O/uid/0501" "$O/uid/77.tmp"
+  : > "$O/uid/0501/format"
+  rc=0; prod "$O" || rc=$?
+  [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "production_strays_removed: exit $rc: $(cat "$T/err")"
+  [ ! -e "$O/uid/0501" ] && [ ! -e "$O/uid/0501.tmp" ] && [ ! -e "$O/uid/77.tmp" ] \
+    || fail "production_strays_removed: uid/ holds $(ls "$O/uid" | tr '\n' ' ')"
+  echo "ok production_strays_removed"
+
+  scenario "production_test_hooks_debug_line: under CA_CERTS_COMPILE_DEBUG=1, CA_CERTS_TREE and CA_CERTS_TRUST_SETTINGS_DIR, when set, each say so in one line; without it, nothing"
+  rc=0; ( CA_CERTS_COMPILE_DEBUG=1; export CA_CERTS_COMPILE_DEBUG; prod "$T/w4e" ) || rc=$?
+  [ "$rc" = 0 ] || fail "production_test_hooks_debug_line: exit $rc: $(cat "$T/err")"
+  [ "$(grep -c -F "ca-certs-compile: debug: CA_CERTS_TREE=$PT " "$T/err")" = 1 ] \
+    && [ "$(grep -c -F "ca-certs-compile: debug: CA_CERTS_TRUST_SETTINGS_DIR=$TS " "$T/err")" = 1 ] \
+    || fail "production_test_hooks_debug_line: stderr: $(grep -v '^admin ' "$T/err")"
+  rc=0; prod "$T/w4e" || rc=$?
+  [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "production_test_hooks_debug_line: without debug: exit $rc: $(cat "$T/err")"
+  echo "ok production_test_hooks_debug_line"
+
+  scenario "production_daemon_log_trimmed: when stderr is the tree's var/log/ca-certs-compile.log, the daemon's log, and it has grown past 1 MiB, the run empties it first; any other stderr, or a smaller log, is left alone"
+  mkdir -p "$PT/var/log"
+  L="$PT/var/log/ca-certs-compile.log"
+  plog() {  # stderr appended to $1, as launchd's StandardErrorPath is
+    ( CA_CERTS_TREE="$PT" CA_CERTS_TRUST_SETTINGS_DIR="$TS"; export CA_CERTS_TREE CA_CERTS_TRUST_SETTINGS_DIR
+      "$B" --out "$T/w6" >"$T/stdout" 2>>"$1" &
+      p=$!
+      ( watchdog "$p" >/dev/null 2>&1 </dev/null & ) || fail "could not start a watchdog"
+      wait "$p" )
+  }
+  big() { : > "$1"; i=0; while [ "$i" -lt 1025 ]; do printf '%01023d\n' 0 >> "$1"; i=$((i + 1)); done; }
+  big "$L"; big "$T/other.log"
+  [ "$(wc -c < "$L" | tr -d ' ')" = 1049600 ] || fail "production_daemon_log_trimmed: could not make a log past 1 MiB"
+  rc=0; plog "$L" || rc=$?
+  [ "$rc" = 0 ] || fail "production_daemon_log_trimmed: exit $rc: $(tail -c 2000 "$L")"
+  [ ! -s "$L" ] || fail "production_daemon_log_trimmed: the daemon's log holds $(wc -c < "$L" | tr -d ' ') bytes, not emptied"
+  rc=0; plog "$T/other.log" || rc=$?
+  [ "$rc" = 0 ] && [ "$(wc -c < "$T/other.log" | tr -d ' ')" = 1049600 ] \
+    || fail "production_daemon_log_trimmed: another file as stderr: exit $rc, $(wc -c < "$T/other.log" | tr -d ' ') bytes"
+  printf 'an earlier line\n' > "$L"
+  rc=0; plog "$L" || rc=$?
+  [ "$rc" = 0 ] && [ "$(cat "$L")" = "an earlier line" ] || fail "production_daemon_log_trimmed: a small log: exit $rc: $(cat "$L")"
+  rm -f "$T/other.log"
+  echo "ok production_daemon_log_trimmed"
 
   scenario "production_publishes_contract: production with its own output (no --out) replaces the tree's contract bundle with system/current's bundle-anchors.pem; with --out, or with --uid, it leaves it alone"
   mkdir -p "$PT/etc/openssl/certs" "$PT/var"

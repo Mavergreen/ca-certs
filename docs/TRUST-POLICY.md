@@ -471,11 +471,12 @@ makes TLS connections reads those files and computes nothing of its own.
   Apple's order: the user's (in that user's output), then admin, then the system domain's own
   records (`SystemTrustSettings.plist`, whose Denies Apple ships). The first domain whose result is
   anything but Invalid or Unspecified decides. A domain's result is its record for the certificate
-  or, for a self-signed certificate with no record there, its default-root record (`security
-  add-trusted-cert -D`). In a record the first setting that applies to TLS sets the result; a later
-  one counts only while that is Invalid or Unspecified. When no domain decides, a root in Apple's
-  root store is TrustRoot. So a user TrustRoot overrides an admin Deny, for that user's output, and
-  an admin TrustRoot overrides a system Deny.
+  or, for a root with no record there, its default-root record (`security add-trusted-cert -D`).
+  A root here is what Apple's isRootCert calls one: the issuer and subject names match once
+  normalized, case and spacing aside in PrintableString values. In a record the first setting that
+  applies to TLS sets the result; a later one counts only while that is Invalid or Unspecified. When
+  no domain decides, a root in Apple's root store is TrustRoot. So a user TrustRoot overrides an
+  admin Deny, for that user's output, and an admin TrustRoot overrides a system Deny.
 - A winning Deny puts the certificate in `deny`, and a certificate in `deny` is never an anchor, from
   any source: a Deny beats the root store's TrustRoot, and anything in the bundle. ca-certs' own
   `distrust/` and `blocked/` certificates are in `deny` on every OS, and a file there that is not a
@@ -484,10 +485,12 @@ makes TLS connections reads those files and computes nothing of its own.
   settings are keyed by SHA-1, and a `sha256` line too when some entry carries the certificate's
   bytes. `distrust/` and `blocked/` certificates give both. A consumer denies a chain certificate
   that matches either line, so a SHA-1 over-match can only over-deny.
-- A TrustRoot result anchors only a self-signed certificate, and TrustAsRoot only one that isn't.
-  Any other result anchors nothing and denies nothing. A malformed trust-settings record voids its
-  whole domain, as 10.9 does, with one stderr line. A record is found by its uppercase SHA-1 key, as
-  Apple looks it up.
+- A TrustRoot result anchors only a self-signed certificate (its issuer bytes equal its subject
+  bytes), and TrustAsRoot only one that isn't. Any other result anchors nothing and denies nothing.
+  A certificate whose bytes don't parse, or aren't known, anchors nothing, though a Deny still
+  denies it by hash. A certificate in the root store that isn't self-signed anchors nothing either.
+  A malformed trust-settings record voids its whole domain, as 10.9 does, with one stderr line. A
+  record is found by its uppercase SHA-1 key, as Apple looks it up.
 - `deny` takes the winning Deny of every certificate, whoever set it, and ca-certs' own withdrawn
   roots and blocked intermediates on every OS. Apple's own roots are never added to it by ca-certs
   (#7).

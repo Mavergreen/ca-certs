@@ -294,6 +294,37 @@ int remove_uid(const char *outroot, int uid) {
   return remove_uid_if(outroot, uid, NULL, NULL);
 }
 
+int uid_dir_name(const char *name, long *uid) {
+  const char *s; long v = 0; size_t l = strlen(name);
+  if (l > 4 && strcmp(name + l - 4, ".tmp") == 0) return 0;
+  if (!*name) return -1;
+  for (s = name; *s; s++) if (*s < '0' || *s > '9') return -1;
+  if ((name[0] == '0' && name[1]) || l > 10) return 0;
+  for (s = name; *s; s++) v = v * 10 + (*s - '0');
+  if (v > 2147483647L) return 0;
+  *uid = v;
+  return 1;
+}
+
+int remove_uid_stray(const char *outroot, const char *name) {
+  char p[PATHLEN], tmp[PATHLEN]; struct stat st; int lock, rc = -1; long u;
+  if (uid_dir_name(name, &u) != 0 || strchr(name, '/')) { errno = EINVAL; return -1; }
+  if (stat(outroot, &st) != 0 && errno == ENOENT) return 0;
+  if ((lock = take_lock(outroot)) < 0) return -1;
+  if (pj(p, "%s/uid/%s", outroot, name)) goto out;
+  if (ends_tmp(name)) { rc = rm_tree(p); goto out; }
+  if (pj(tmp, "%s/uid/%s.tmp", outroot, name) || rm_tree(tmp)) goto out;
+  if (rename(p, tmp) != 0) {
+    if (errno == ENOENT) rc = 0;
+    else complain("cannot rename", p);
+    goto out;
+  }
+  rc = rm_tree(tmp);
+out:
+  close(lock);
+  return rc;
+}
+
 int remove_uid_if(const char *outroot, int uid, int (*still_gone)(long uid, void *ctx), void *ctx) {
   char p[PATHLEN], tmp[PATHLEN]; struct stat st; int lock, rc = -1, g;
   if (stat(outroot, &st) != 0 && errno == ENOENT) return 0;

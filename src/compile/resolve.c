@@ -13,7 +13,7 @@ typedef struct { char **v; int n, cap; } lines;
 typedef struct {
   uint8_t s256[32], s1[20];
   int has_der;  /* else only s1, from a missing:<sha1> entry */
-  int ss;       /* 1 when the bytes parse and are self-signed (Apple's isRootCert) */
+  int ss;       /* Apple's isRootCert (der_is_root_cert): 1, 0, or -1 when there are no parseable bytes */
   int active;   /* its domain enumerated, and not a user entry in the system output */
 } ident;
 static void hexify(char *o, const char *alg, const uint8_t *d, size_t dn) {
@@ -83,11 +83,13 @@ static int is_record(const entry *e) {
 }
 
 /* Domain dom's result for the certificate s, as TrustSettings::evaluateCert finds it
- * (TrustSettings.cpp:624-628): its own records there, the first deciding result among them;
- * with none, and s self-signed, the domain's default-root record. */
-static enum result domain_result(const entries *in, const ident *id, const ident *s, enum domain dom) {
+ * (TrustSettings.cpp:624-628): its own records there (Apple looks them up by SHA-1 alone), the
+ * first deciding result among them; with none, and s a root as Apple's isRootCert has it, the
+ * domain's default-root record, and then *dflt is 1. */
+static enum result domain_result(const entries *in, const ident *id, const ident *s, enum domain dom, int *dflt) {
   int k, own = 0;
   enum result r;
+  *dflt = 0;
   for (k = 0; k < in->n; k++)
     if (id[k].active && in->e[k].dom == dom && is_record(&in->e[k]) && same_cert(&id[k], s)) {
       own = 1;
@@ -96,28 +98,32 @@ static enum result domain_result(const entries *in, const ident *id, const ident
   if (own || s->ss != 1) return R_UNSPECIFIED;
   for (k = 0; k < in->n; k++)
     if (id[k].active && in->e[k].dom == dom && in->e[k].default_root
-        && decides(r = tsdicts_ssl_result(&in->e[k]))) return r;
+        && decides(r = tsdicts_ssl_result(&in->e[k]))) { *dflt = 1; return r; }
   return R_UNSPECIFIED;
 }
 
 /* Step 2: the certificate's result. The user domain (in a uid output), then admin, then the
  * system records, in Apple's order (SecTrustSettings.cpp:489-523): the first that decides. When
- * none does, a certificate of the system root store is TrustRoot. */
-static enum result cert_result(const entries *in, const ident *id, const ident *s, int include_user) {
+ * none does, a certificate of the system root store is TrustRoot. *dflt is 1 when a default-root
+ * record decided. */
+static enum result cert_result(const entries *in, const ident *id, const ident *s, int include_user, int *dflt) {
   static const enum domain order[] = { D_USER, D_ADMIN, D_SYSREC };
   int d, k; enum result r;
   for (d = include_user ? 0 : 1; d < 3; d++)
-    if (decides(r = domain_result(in, id, s, order[d]))) return r;
+    if (decides(r = domain_result(in, id, s, order[d], dflt))) return r;
+  *dflt = 0;
   for (k = 0; k < in->n; k++)
     if (id[k].active && in->e[k].dom == D_SYSTEM && same_cert(&id[k], s)) return R_TRUST_ROOT;
   return R_UNSPECIFIED;
 }
 
-/* Is s a certificate some active record names? */
-static int has_record(const entries *in, const ident *id, const ident *s) {
+/* Is s a certificate some active record holding its bytes names? (Such a record is resolved
+ * with those bytes. One that names s by SHA-1 alone has no bytes to show s self-signed, so a
+ * default-root record can reach s only through a candidate's or the bundle's copy.) */
+static int has_record_der(const entries *in, const ident *id, const ident *s) {
   int k;
   for (k = 0; k < in->n; k++)
-    if (id[k].active && is_record(&in->e[k]) && same_cert(&id[k], s)) return 1;
+    if (id[k].active && id[k].has_der && is_record(&in->e[k]) && same_cert(&id[k], s)) return 1;
   return 0;
 }
 
@@ -125,7 +131,7 @@ static void ident_of(span der, ident *o) {
   memset(o, 0, sizeof *o);
   o->has_der = 1; o->active = 1;
   sha256(der.p, der.n, o->s256); sha1(der.p, der.n, o->s1);
-  o->ss = der_self_signed(der);
+  o->ss = der_is_root_cert(der);
 }
 
 /* Step 3: does this result anchor this entry's certificate? */
@@ -155,17 +161,19 @@ static int bundle_cb(span der, void *ctx) {
   return 0;
 }
 
-/* A bundle certificate that no record names, nor any candidate: only a default-root record can
- * reach it. A Deny denies it; a TrustRoot leaves it where it is, a bundle anchor. */
+/* A bundle certificate that no record holding its bytes names, nor any candidate: only a
+ * default-root record can reach it. A Deny from one denies it; a TrustRoot leaves it where it is,
+ * a bundle anchor. */
 struct dctx { const entries *in; const ident *id; int include_user; lines *deny; int oom; };
 
 static int bundle_default_cb(span der, void *ctx) {
-  struct dctx *c = ctx; ident s; int k;
+  struct dctx *c = ctx; ident s; int k, dflt;
   ident_of(der, &s);
-  if (has_record(c->in, c->id, &s)) return 0;
+  if (has_record_der(c->in, c->id, &s)) return 0;
   for (k = 0; k < c->in->n; k++)
     if (c->id[k].active && c->in->e[k].dom == D_CAND && same_cert(&c->id[k], &s)) return 0;
-  if (cert_result(c->in, c->id, &s, c->include_user) == R_DENY && deny_both(c->deny, s.s256, s.s1)) {
+  if (cert_result(c->in, c->id, &s, c->include_user, &dflt) == R_DENY && dflt
+      && deny_both(c->deny, s.s256, s.s1)) {
     c->oom = 1; return 1;
   }
   return 0;
@@ -193,7 +201,7 @@ int resolve(const entries *in, span bundle_text, int bundle_ok, span *ca_deny_ce
     } else if (e->der.n) {
       id[i].has_der = 1;
       sha256(e->der.p, e->der.n, id[i].s256); sha1(e->der.p, e->der.n, id[i].s1);
-      id[i].ss = e->der_parseable ? der_self_signed(e->der) : -1;
+      id[i].ss = e->der_parseable ? der_is_root_cert(e->der) : -1;
     } else if (e->have_sha1) {
       memcpy(id[i].s1, e->sha1, 20);
       id[i].ss = -1;
@@ -203,14 +211,16 @@ int resolve(const entries *in, span bundle_text, int bundle_ok, span *ca_deny_ce
   }
 
   /* Step 2, for every certificate: each record's, each root-store certificate's and, when a
-   * default-root record is in play, each candidate's that no record names. A Deny enters deny;
-   * anything else may anchor (step 3). */
+   * default-root record is in play, each candidate's that no record holding its bytes names,
+   * counted only when a default-root record decides it. A Deny enters deny; anything else may
+   * anchor (step 3). */
   for (i = 0; i < in->n; i++) {
     const entry *e = &in->e[i];
-    enum result r;
+    enum result r; int dflt;
     if (!id[i].active || e->default_root) continue;
-    if (e->dom == D_CAND && (!any_default || has_record(in, id, &id[i]))) continue;
-    r = cert_result(in, id, &id[i], include_user);
+    if (e->dom == D_CAND && (!any_default || has_record_der(in, id, &id[i]))) continue;
+    r = cert_result(in, id, &id[i], include_user, &dflt);
+    if (e->dom == D_CAND && !dflt) continue;
     if (r == R_DENY) {
       /* Both hashes when any active record or root-store entry for this certificate has its
        * bytes; sha1 alone only when none does. (A candidate's bytes don't count: a record that

@@ -56,6 +56,16 @@ int user_keychain_ok(const struct stat *lst, long uid) {
   return S_ISREG(lst->st_mode) && (long)lst->st_uid == uid;
 }
 
+int user_keychain_dir_ok(const char *home, long uid) {
+  static const char *const rel[] = { "Library", "Library/Keychains" };
+  char p[4096]; struct stat st; size_t i;
+  for (i = 0; i < sizeof rel / sizeof *rel; i++) {
+    if (snprintf(p, sizeof p, "%s/%s", home, rel[i]) >= (int)sizeof p) return 0;
+    if (lstat(p, &st) != 0 || !S_ISDIR(st.st_mode) || (long)st.st_uid != uid) return 0;
+  }
+  return 1;
+}
+
 int user_unreadable_fails(int is_root, int err) {
   if (err == ENOENT) return 0;
   if (err == EACCES && !is_root) return 0;
@@ -119,35 +129,26 @@ static int no_file_for(long uid, void *ctx) {
   return gone;
 }
 
-static int parse_uid_name(const char *s, long *uid) {
-  long v = 0;
-  if (!*s) return -1;
-  for (; *s; s++) {
-    if (*s < '0' || *s > '9') return -1;
-    v = v * 10 + (*s - '0');
-    if (v > 2147483647L) return -1;
-  }
-  *uid = v;
-  return 0;
-}
-
 int user_outputs_prune(const char *outroot, const char *dir, const uuid_mapper *map, long only) {
-  user_plist *l = NULL; long *have = NULL, *nh, u; int n = 0, cnt = 0, cap = 0, i, j, rc = 0;
+  user_plist *l = NULL; long *have = NULL, *nh, u; int n = 0, cnt = 0, cap = 0, i, j, rc = 0, k;
   char *ud; size_t un; DIR *d; struct dirent *de; prune_ctx pc;
-  if (user_plists_list(dir, map, &l, &n)) return -1;
   un = strlen(outroot) + 5;
-  if (!(ud = malloc(un))) { user_plists_free(l, n); errno = ENOMEM; return -1; }
+  if (!(ud = malloc(un))) { errno = ENOMEM; return -1; }
   snprintf(ud, un, "%s/uid", outroot);
   d = opendir(ud);
   free(ud);
   if (d) {
     while ((de = readdir(d))) {
-      if (parse_uid_name(de->d_name, &u)) continue;   /* ".", "..", "<n>.tmp" */
+      if ((k = uid_dir_name(de->d_name, &u)) < 0) continue;   /* ".", ".." */
+      if (k == 0) {   /* a stray: no uid's, so not with --uid */
+        if (only < 0 && remove_uid_stray(outroot, de->d_name)) rc = 1;
+        continue;
+      }
       if (only >= 0 && u != only) continue;
       if (cnt == cap) {
         int nc = cap ? cap * 2 : 8;
         if (!(nh = realloc(have, (size_t)nc * sizeof *nh))) {
-          closedir(d); free(have); user_plists_free(l, n); errno = ENOMEM; return -1;
+          closedir(d); free(have); errno = ENOMEM; return -1;
         }
         have = nh; cap = nc;
       }
@@ -155,6 +156,9 @@ int user_outputs_prune(const char *outroot, const char *dir, const uuid_mapper *
     }
     closedir(d);
   }
+  /* nothing to prune: no need to list the users */
+  if (cnt == 0) { free(have); return rc; }
+  if (user_plists_list(dir, map, &l, &n)) { free(have); return -1; }
   /* an incomplete view of out/uid only leaves a dir for the next run */
   pc.dir = dir; pc.map = map;
   for (i = 0; i < cnt; i++) {

@@ -1,0 +1,1 @@
+The trust compiler's log now empties itself once it passes 1 MiB, so it can no longer grow without bound.

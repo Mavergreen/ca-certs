@@ -5,12 +5,15 @@ never run the compiler (rule 7 of `tests/trust-cases/CONSUMER.md`).
 
     ca-certs-compile [--uid N] [--out DIR]
 
-This is production mode: it reads Security.framework and the per-user trust plists, and writes
+This is production mode, which runs only on macOS: it reads Security.framework and the per-user
+trust plists, and writes
 `DIR/system/current/` or, with `--uid`, `DIR/uid/N/current/`. `--out` defaults to
 `/usr/local/mavergreen/ca-certs/var/trust`. Run with `--out`, it publishes nowhere else. It runs as root,
 under a 120-second watchdog: a run that outlives it writes one stderr line and exits 1, publishing
-nothing more. A user plist that can't be read for any reason but `ENOENT` (or, not as root, `EACCES`)
-fails the run the same way, and that user's previous build stays current.
+nothing more. A user plist that can't be read for any reason but `ENOENT` (or, not as root, `EACCES`),
+or that isn't a regular file, fails the run the same way, and that user's previous build stays current.
+The LaunchDaemon sends stderr to `var/log/ca-certs-compile.log` in the installed tree. When a run's
+stderr is that file and it has grown past 1 MiB, the run empties it first.
 
 Portable mode runs on any host, for tests. It starts when any of `--entries`, `--admin-plist`,
 `--system-plist` or `--user-plist` is given, and then needs `--bundle`, `--distrust`, `--blocked` and `--out`:
@@ -30,10 +33,13 @@ Production mode takes only `--uid` and `--out`. It rejects `--bundle`, `--distru
 `--inputs-prefix` and `--contract-tree`.
 
 Environment:
-- `CA_CERTS_COMPILE_DEBUG=1`: print what is normally silent, such as a domain that failed to enumerate
-  one line per admin trust-settings entry, and a contract bundle kept because the build has no bundle
-  anchors. Stderr is otherwise empty, except for a present but malformed shipped bundle, a voided
-  domain, or an old build that couldn't be removed after a publish, which each give one line.
+- `CA_CERTS_COMPILE_DEBUG=1`: print what is normally silent, such as a domain that failed to enumerate,
+  one line per admin trust-settings entry, a contract bundle kept because the build has no bundle
+  anchors, and each test hook below that is set. Stderr is otherwise empty, except for a present but
+  malformed shipped bundle, a voided domain, or an old build that couldn't be removed after a
+  publish, which each give one line. A voided domain's line names the first failing check in the
+  file's order; Apple checks the records in its own dictionary order, so where several records are
+  bad it may meet another first. The domain is void either way.
 - `CA_CERTS_TRUST_SETTINGS_DIR`: a test hook. Production mode reads the per-user plists from this
   directory instead of `/Library/Security/Trust Settings`.
 - `CA_CERTS_COMPILE`: a test seam of `ca-certs-apply`, not of the compiler. It names a compiler that this host

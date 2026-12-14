@@ -167,10 +167,20 @@ static int ends_with(const char *name, const char *ext) {
   return l > e && strcmp(name + l - e, ext) == 0;
 }
 
+/* Collects one directory's certificates: with strict, each must parse (der_cert_fields). */
+typedef struct { spans *l; int strict, oom; } dir_ctx;
+static int dir_cb(span der, void *ctx) {
+  dir_ctx *c = ctx; span is, su, se;
+  if (c->strict && der_cert_fields(der, &is, &su, &se) != 0) return 1;
+  if (spans_cb(der, c->l)) { c->oom = 1; return 1; }
+  return 0;
+}
+
 /* Every *.pem in DIR, each holding one or more certificates, into certs; with der, also every
  * *.der, each holding one certificate's bytes. A missing directory, an unreadable file or a
  * *.pem without certificates is an error; with strict (ca-certs' distrust and blocked, which are
- * hashed as they are), so is a *.der that is not a certificate. An empty directory is fine. */
+ * hashed as they are), so is a *.der, or a *.pem's block, that is not a certificate. An empty
+ * directory is fine. */
 static int read_cert_dir(const char *flag, const char *dir, int der, int strict, spans *certs, strs *inputs) {
   DIR *d; struct dirent *de; strs names = { NULL, 0, 0 }; int i, rc = -1;
   if (!(d = opendir(dir))) {
@@ -187,7 +197,7 @@ static int read_cert_dir(const char *flag, const char *dir, int der, int strict,
   if (names.n) qsort(names.v, (size_t)names.n, sizeof *names.v, cmp_str);
   for (i = 0; i < names.n; i++) {
     size_t pn = strlen(dir) + strlen(names.v[i]) + 2, len; char *path = malloc(pn);
-    uint8_t *text; int fd, got; struct stat st; span t;
+    uint8_t *text; int fd, got; struct stat st; span t; dir_ctx dc;
     if (!path) { fprintf(stderr, "ca-certs-compile: out of memory\n"); goto out; }
     snprintf(path, pn, "%s/%s", dir, names.v[i]);
     if ((fd = open(path, O_RDONLY)) < 0 || fstat(fd, &st) != 0 || slurp_fd(fd, &text, &len) != 0) {
@@ -197,13 +207,11 @@ static int read_cert_dir(const char *flag, const char *dir, int der, int strict,
     }
     close(fd);
     t.p = text; t.n = len;
-    if (ends_with(names.v[i], ".der")) {
-      span is, su, se;
-      if (strict && der_cert_fields(t, &is, &su, &se) != 0) got = 0;
-      else got = spans_cb(t, certs) ? -1 : 1;
-    }
-    else got = pem_each_cert(t, spans_cb, certs);
+    dc.l = certs; dc.strict = strict; dc.oom = 0;
+    if (ends_with(names.v[i], ".der")) got = dir_cb(t, &dc) ? -1 : 1;
+    else got = pem_each_cert(t, dir_cb, &dc);
     free(text);
+    if (dc.oom) { fprintf(stderr, "ca-certs-compile: out of memory\n"); free(path); goto out; }
     if (got <= 0) {
       fprintf(stderr, "ca-certs-compile: %s: no readable certificate\n", path);
       free(path); goto out;
@@ -301,6 +309,19 @@ static char *joinpath(const char *a, const char *b) {
   return s;
 }
 
+/* The daemon's stderr (its plist's StandardErrorPath) is tree's var/log/ca-certs-compile.log, which
+ * nothing rotates: when stderr is that very file and it has grown past 1 MiB, empty it before this
+ * run writes. Any other stderr is left alone. */
+#define DAEMON_LOG_MAX (1024L * 1024L)
+static void trim_daemon_log(const char *tree) {
+  struct stat fs, ls; char *log = joinpath(tree, "var/log/ca-certs-compile.log");
+  if (log && fstat(2, &fs) == 0 && S_ISREG(fs.st_mode) && fs.st_size > DAEMON_LOG_MAX
+      && lstat(log, &ls) == 0 && S_ISREG(ls.st_mode) && ls.st_dev == fs.st_dev && ls.st_ino == fs.st_ino
+      && ftruncate(2, 0) == 0)
+    (void)lseek(2, 0, SEEK_SET);
+  free(log);
+}
+
 /* Every file in DIR whose name passes want() (NULL: all), stat'ed, into inputs. A directory
  * that can't be listed, or a file that can't be stat'ed, is skipped: some are root-only. */
 static int add_dir_inputs(strs *inputs, const char *dir, int (*want)(const char *)) {
@@ -368,8 +389,7 @@ static span *all_candidates(const spans *first, const spans *sc, const entries *
   return all;
 }
 
-/* The admin domain (the spec's "Amendment (2026-12-13)") or the system domain's own records (the
- * final review's I1): its external representation, through the plist path, as domain d, with
+/* The admin domain (the spec's "Amendment (2026-12-13)") or the system domain's own records: its external representation, through the plist path, as domain d, with
  * candidates from Security.framework (sc: the admin certificates, then the System keychain), the
  * system roots already in es, and then cands (the bundle, distrust and blocked). An export that
  * fails, or that Apple would refuse to load, contributes nothing and gets one stderr line. 0, or
@@ -409,7 +429,7 @@ typedef struct {
   span bt; int bok; const spans *ca;
 } users_ctx;
 
-/* One user's output, uid/<uid>, from the file at path (Task 6b rule 5: written whenever the file
+/* One user's output, uid/<uid>, from the file at path (written whenever the file
  * exists and maps to a uid, voided or not). A file that can't be opened or read is skipped or
  * fails the run (user_unreadable_fails). es gets the user's entries, and loses them again. 0
  * (published or skipped), 1 when the write failed, 2 when the file's read failed the run (one
@@ -458,16 +478,22 @@ out:
   return rc;
 }
 
-/* The uids that have an output under out/uid, into *v (*n long; free it). 0, or -1 (no memory). */
-static int output_uids(const char *out, long **v, int *n) {
-  char *dir = joinpath(out, "uid"); DIR *d; struct dirent *de; long *l = NULL, *nl, u; int cnt = 0, cap = 0;
-  *v = NULL; *n = 0;
+/* The uids that have an output under out/uid, into *v (*n long; free it); a stray there
+ * (uid_dir_name 0) is removed instead, unless only is set (*failed then 1 when that failed). 0,
+ * or -1 (no memory). */
+static int output_uids(const char *out, long only, long **v, int *n, int *failed) {
+  char *dir = joinpath(out, "uid"); DIR *d; struct dirent *de; long *l = NULL, *nl, u; int cnt = 0, cap = 0, k;
+  *v = NULL; *n = 0; *failed = 0;
   if (!dir) return -1;
   d = opendir(dir);
   free(dir);
   if (!d) return 0;
   while ((de = readdir(d))) {
-    if (parse_uid(de->d_name, &u)) continue;   /* ".", "..", "<n>.tmp" */
+    if ((k = uid_dir_name(de->d_name, &u)) < 0) continue;   /* ".", ".." */
+    if (k == 0) {
+      if (only < 0 && remove_uid_stray(out, de->d_name)) *failed = 1;
+      continue;
+    }
     if (cnt == cap) {
       int nc = cap ? cap * 2 : 8;
       if (!(nl = realloc(l, (size_t)nc * sizeof *nl))) { free(l); closedir(d); return -1; }
@@ -480,16 +506,17 @@ static int output_uids(const char *out, long **v, int *n) {
   return 0;
 }
 
-/* Production's per-user outputs (Task 6b): for every user file in tsdir that maps to a uid (only
+/* Production's per-user outputs: for every user file in tsdir that maps to a uid (only
  * uid only, when that is not -1), uid/<uid>/; and every uid/<n>/ with no such file goes
  * (user_outputs_prune, which decides each removal under the lock). A failed lookup or listing
  * writes and removes nothing. 0, 1 when a write or a removal failed, -1 when memory ran out. */
 static int production_users(const users_ctx *c, const char *tsdir, long only) {
   user_plist *l = NULL; long *have = NULL; int n = 0, nh = 0, i, rc = 0, one, failed = 0;
   if (!user_outputs_supported()) {
-    if (output_uids(c->out, &have, &nh)) return -1;
-    /* Outcome (b) of the Task 0 spike (the spec's "Spike first: user trust on current macOS", run
-     * https://github.com/Mavergreen/ca-certs/actions/runs/49113517588): on macOS 11 and later the
+    if (output_uids(c->out, only, &have, &nh, &failed)) return -1;
+    rc = failed;
+    /* The spec's "Spike first: user trust on current macOS", outcome (b), from run
+     * https://github.com/Mavergreen/ca-certs/actions/runs/49113517588: on macOS 11 and later the
      * user-domain layout is unconfirmed, so those Macs get no per-user outputs, and their users
      * get the system output. Any uid/ left from an earlier OS goes. */
     for (i = 0; i < nh; i++)
@@ -598,7 +625,10 @@ int main(int argc, char **argv) {
   if (production) {
     /* CA_CERTS_TREE (a test hook) stands in for the installed tree. */
     const char *tree = getenv("CA_CERTS_TREE");
-    if (!tree || !*tree) tree = default_tree;
+    int hooked = tree && *tree;
+    if (!hooked) tree = default_tree;
+    trim_daemon_log(tree);
+    if (hooked && debug_on()) fprintf(stderr, "ca-certs-compile: debug: CA_CERTS_TREE=%s (a test hook) stands in for %s\n", tree, default_tree);
     if (!(p_bundle = joinpath(tree, "share/ca-certs/ca-certificates.crt"))
         || !(p_distrust = joinpath(tree, "share/ca-certs/distrust"))
         || !(p_blocked = joinpath(tree, "share/ca-certs/blocked"))
@@ -609,6 +639,7 @@ int main(int argc, char **argv) {
     /* CA_CERTS_TRUST_SETTINGS_DIR (a test hook) stands in for the Trust Settings directory. */
     tsdir = getenv("CA_CERTS_TRUST_SETTINGS_DIR");
     if (!tsdir || !*tsdir) tsdir = "/Library/Security/Trust Settings";
+    else if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: CA_CERTS_TRUST_SETTINGS_DIR=%s (a test hook) stands in for /Library/Security/Trust Settings\n", tsdir);
     if (sec_read_system(&ents)) goto oom;
     if (add_system_inputs(&inputs, tsdir)) goto oom;
   }

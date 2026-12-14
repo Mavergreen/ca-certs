@@ -16,7 +16,9 @@ typedef struct pl_node pl_node;
 struct pl_node {
   enum pl_type type;
   /* PL_STRING: the decoded text (NUL-terminated); PL_DATA: the decoded bytes; PL_REAL and
-   * PL_DATE: the element's text, as written. NULL with len 0 when empty. */
+   * PL_DATE: the element's text, as written. len 0 when empty; then bytes is NULL for a
+   * self-closing element (<string/>) but may be a NUL-terminated "" for an open and close pair
+   * (<string></string>), so test len, never bytes. */
   uint8_t *bytes;
   size_t len;
   long long ival;        /* PL_INTEGER */

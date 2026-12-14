@@ -59,10 +59,17 @@ int user_plist_xml(const char *path, uint8_t **xml, size_t *n, struct stat *st, 
   int fd; uint8_t *raw = NULL; size_t len = 0; CFDataRef data = NULL, out = NULL;
   CFPropertyListRef pl = NULL; int rc = -2;
   *xml = NULL; *n = 0; *errnum = 0;
-  if ((fd = open(path, O_RDONLY)) < 0 || fstat(fd, st) != 0) {
+  /* O_NONBLOCK: a FIFO named like a user's plist must not block the open; S_ISREG then refuses it */
+  if ((fd = open(path, O_RDONLY | O_NONBLOCK)) < 0 || fstat(fd, st) != 0) {
     *errnum = errno;
     snprintf(err, errlen, "%s", strerror(*errnum));
     if (fd >= 0) close(fd);
+    return 0;
+  }
+  if (!S_ISREG(st->st_mode)) {
+    *errnum = S_ISDIR(st->st_mode) ? EISDIR : EFTYPE;
+    snprintf(err, errlen, "not a regular file");
+    close(fd);
     return 0;
   }
   if ((size_t)st->st_size > PLIST_MAX_BYTES) {
@@ -110,6 +117,10 @@ int user_keychain_candidates(long uid, int (*cb)(span der, void *ctx), void *ctx
     return 0;
   }
   if (snprintf(dir, sizeof dir, "%s/Library/Keychains", pw->pw_dir) >= (int)sizeof dir) return 0;
+  if (!user_keychain_dir_ok(pw->pw_dir, uid)) {
+    if (debugging()) fprintf(stderr, "ca-certs-compile: debug: %s: not a directory of uid %ld's (a symlink on the way, or missing); no keychain candidates\n", dir, uid);
+    return 0;
+  }
   if (!(d = opendir(dir))) {
     if (debugging()) fprintf(stderr, "ca-certs-compile: debug: %s: %s; no keychain candidates\n", dir, strerror(errno));
     return 0;
