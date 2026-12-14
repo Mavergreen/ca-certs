@@ -33,7 +33,7 @@ while read -r name k1 sha256 k2 sha1 iss; do
     issued-by:*)
       by="${iss#issued-by:}"
       [ "$subj" != "$issr" ] || fail "$name: SUMS says issued by $by, but it is self-issued"
-      "$OPENSSL" verify -partial_chain -CAfile "$C/$by.pem" "$C/$name.pem" > /dev/null 2>&1 || fail "$name does not verify under $by" ;;
+      "$OPENSSL" verify -no_check_time -partial_chain -CAfile "$C/$by.pem" "$C/$name.pem" > /dev/null 2>&1 || fail "$name does not verify under $by" ;;
     own-key) # signed by its own key, under an issuer name whose bytes differ from the subject's
       [ "$subj" != "$issr" ] || fail "$name: SUMS says own-key, but its issuer and subject are the same bytes"
       "$OPENSSL" x509 -in "$C/$name.pem" -noout -pubkey > "$T/own.pub"

@@ -13,9 +13,12 @@ compiles. It ships as `share/ca-certs/trust-cases/CONSUMER.md`, with the consume
    verification, including one where the caller names its own anchors.
 4. **Anchors:** `keychain-anchors.pem` ∪ `bundle-anchors.pem`. A non-self-signed anchor is trusted where it sits
    (OpenSSL: trusted-at-depth, without `-partial_chain`).
-5. **Veto:** reject any verification where any certificate's SHA-256 or SHA-1 is in `deny`, even when the chain
-   does not verify: denied beats untrusted. This includes the leaf, intermediates, the anchor, DANE-EE matches and
-   pinned keys.
+5. **Veto:** reject any verification where a certificate in the chain the consumer builds, or the anchor it
+   reaches, has its SHA-256 or SHA-1 in `deny`, even when the chain does not verify: denied beats untrusted. This
+   includes the leaf, intermediates, the anchor, DANE-EE matches and pinned keys. A certificate the server sends
+   that is not in that chain is ignored: it passes no trust, and 10.9's own trust evaluation ignores it too.
+   Stacks may build different chains from the same certificates; the table's rows use only chains every stack
+   builds the same way.
 6. **Without ca-certs** (no `var/trust/`): the product's upstream behaviour, with one stderr line saying that
    ca-certs is missing.
 7. **Optional freshness check.** A consumer may compare `inputs` with the file status of the inputs and
