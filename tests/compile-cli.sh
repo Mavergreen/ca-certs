@@ -968,16 +968,31 @@ if [ "$darwin" = yes ]; then
       ( watchdog "$p" >/dev/null 2>&1 </dev/null & ) || fail "could not start a watchdog"
       wait "$p" )
   }
-  big() { : > "$1"; i=0; while [ "$i" -lt 1025 ]; do printf '%01022d\n' "$i" >> "$1"; i=$((i + 1)); done; printf 'the last line\n' >> "$1"; }
-  big "$L"; big "$T/other.log"
-  sz="$(wc -c < "$L" | tr -d ' ')"
-  [ "$sz" -gt 1048576 ] || fail "production_daemon_log_trimmed: could not make a log past 1 MiB"
-  # spec: src/compile/main.c trim_daemon_log -- the last 65536 bytes, from the first whole line in them
-  tail -c 65536 "$L" | sed 1d > "$T/want-tail"
+  big() {
+    : > "$1"; i=0
+    while [ "$i" -lt 1025 ]; do printf "%0${2}d\n" "$i" >> "$1"; i=$((i + 1)); done
+    [ -z "$3" ] || printf '%s\n' "$3" >> "$1"
+  }
+  # spec: src/compile/main.c trim_daemon_log -- the last 65536 bytes, all of them when the byte before them ends a line, else from just past their first newline
+  want_tail() {
+    if [ -z "$(tail -c 65537 "$1" | head -c 1 | tr -d '\n')" ]; then tail -c 65536 "$1"
+    else tail -c 65536 "$1" | sed 1d; fi
+  }
+  for shape in "1022 the-last-line mid-line" "1023 '' aligned"; do
+    eval "set -- $shape"
+    big "$L" "$1" "$2"
+    [ "$(wc -c < "$L" | tr -d ' ')" -gt 1048576 ] || fail "production_daemon_log_trimmed: $3: could not make a log past 1 MiB"
+    want_tail "$L" > "$T/want-tail"
+    case "$3" in
+      aligned) [ "$(wc -c < "$T/want-tail" | tr -d ' ')" = 65536 ] || fail "production_daemon_log_trimmed: the aligned shape does not align" ;;
+      *) [ "$(wc -c < "$T/want-tail" | tr -d ' ')" -lt 65536 ] || fail "production_daemon_log_trimmed: the mid-line shape aligns" ;;
+    esac
+    rc=0; plog "$L" || rc=$?
+    [ "$rc" = 0 ] || fail "production_daemon_log_trimmed: $3: exit $rc: $(tail -c 2000 "$L")"
+    cmp -s "$L" "$T/want-tail" || fail "production_daemon_log_trimmed: $3: the daemon's log holds $(wc -c < "$L" | tr -d ' ') bytes, not its last whole lines within 64 KiB ($(wc -c < "$T/want-tail" | tr -d ' '))"
+  done
+  big "$T/other.log" 1022 the-last-line
   osz="$(wc -c < "$T/other.log" | tr -d ' ')"
-  rc=0; plog "$L" || rc=$?
-  [ "$rc" = 0 ] || fail "production_daemon_log_trimmed: exit $rc: $(tail -c 2000 "$L")"
-  cmp -s "$L" "$T/want-tail" || fail "production_daemon_log_trimmed: the daemon's log holds $(wc -c < "$L" | tr -d ' ') bytes, not its last whole lines within 64 KiB ($(wc -c < "$T/want-tail" | tr -d ' '))"
   rc=0; plog "$T/other.log" || rc=$?
   [ "$rc" = 0 ] && [ "$(wc -c < "$T/other.log" | tr -d ' ')" = "$osz" ] \
     || fail "production_daemon_log_trimmed: another file as stderr: exit $rc, $(wc -c < "$T/other.log" | tr -d ' ') bytes"
