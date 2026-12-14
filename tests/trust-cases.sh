@@ -1,6 +1,6 @@
 #!/bin/sh
 # platform: host-agnostic
-# spec: .superpowers/specs/2026-12-13-trust-cases-design.md -- the shared trust case tables hold together: their certificates are what certs/SUMS says
+# spec: tests/trust-cases/README -- the shared trust case tables hold together: their certificates are what certs/SUMS says
 set -eu
 R="$(cd "$(dirname "$0")/.." && pwd)"
 . "$R/tests/lib/assert.sh"
