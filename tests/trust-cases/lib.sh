@@ -3,6 +3,8 @@
 #          tc_openssl   prints the path of an OpenSSL 3 CLI: $OPENSSL, else `openssl` on PATH when it says
 #                       "OpenSSL 3", else /usr/local/mavergreen/openssl35/bin/openssl; none, a message
 #                       naming all three on stderr and status 1
+#          tc_tbs DER   writes the tbsCertificate of the certificate in DER to stdout, as its bytes
+#                       hold it (header included): what format 2's tbs-sha256 hashes
 #          tc_get CASEFILE KEY   prints each value of KEY in CASEFILE, one per line, in file order;
 #                                nothing when KEY is absent. Comment lines (#) are skipped.
 #          tc_path CASEDIR REF   prints the file a case's REF names: certs/... from the table's root
@@ -21,6 +23,14 @@ tc_openssl() {
   case "$("$m" version 2> /dev/null)" in "OpenSSL 3"*) echo "$m"; return 0 ;; esac
   echo "no OpenSSL 3: looked at \$OPENSSL (${OPENSSL:-unset}), openssl on PATH, and $m" >&2
   return 1
+}
+
+tc_tbs() {
+  _l="$("$(tc_openssl)" asn1parse -inform DER -in "$1" 2> /dev/null | sed -n 2p)"
+  _o="$(echo "${_l%%:*}" | tr -d ' ')"
+  _h="$(echo "$_l" | sed -n 's/.*d=1 *hl= *\([0-9]*\) *l= *\([0-9]*\) *cons: *SEQUENCE.*/\1 \2/p')"
+  [ -n "$_o" ] && [ -n "$_h" ] || return 1
+  dd if="$1" bs=1 skip="$_o" count=$((${_h% *} + ${_h#* })) 2> /dev/null
 }
 
 tc_get() {

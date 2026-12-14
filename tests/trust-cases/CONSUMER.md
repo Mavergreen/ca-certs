@@ -6,7 +6,10 @@ compiles. It ships as `share/ca-certs/trust-cases/CONSUMER.md`, with the consume
 1. **Which directory.** `var/trust/uid/<getuid()>/current/` if it exists, else `var/trust/system/current/`. Root,
    daemons and processes with no home directory get the system output. Resolve `current` once and read every
    file from that build, so a build published mid-read can't mix with the last.
-2. **Read `format` first.** Refuse any first line other than `mavergreen-trust 1`.
+2. **Read `format` first.** Refuse any first line other than `mavergreen-trust 1` or `mavergreen-trust 2`.
+   `deny` lines are `sha256 <64 lowercase hex>` or `sha1 <40 lowercase hex>`; a format-2 store may also hold
+   `tbs-sha256 <64 lowercase hex>`, the SHA-256 of the tbsCertificate element exactly as it appears in the
+   certificate's bytes (not re-encoded). A `tbs-sha256` line in a format-1 store is malformed.
 3. **Read `deny` before the anchors.** Missing, unreadable or malformed means: trust nothing, write one stderr line
    naming the path, and fail verification. The same goes for an anchor file that is missing or unreadable, or
    that holds a certificate block that does not parse (text between blocks is fine). A broken store fails every
@@ -14,11 +17,25 @@ compiles. It ships as `share/ca-certs/trust-cases/CONSUMER.md`, with the consume
 4. **Anchors:** `keychain-anchors.pem` ∪ `bundle-anchors.pem`. A non-self-signed anchor is trusted where it sits
    (OpenSSL: trusted-at-depth, without `-partial_chain`).
 5. **Veto:** reject any verification where a certificate in the chain the consumer builds, or the anchor it
-   reaches, has its SHA-256 or SHA-1 in `deny`, even when the chain does not verify: denied beats untrusted. This
+   reaches, has its SHA-256, SHA-1 or tbs-SHA-256 in `deny`, even when the chain does not verify: denied beats untrusted. This
    includes the leaf, intermediates, the anchor, DANE-EE matches and pinned keys. A certificate the server sends
    that is not in that chain is ignored: it passes no trust, and 10.9's own trust evaluation ignores it too.
    Stacks may build different chains from the same certificates; the table's rows use only chains every stack
-   builds the same way.
+   builds the same way. What the veto means in four common cases:
+   - **Several chains.** A verifier that builds more than one chain drops the denied ones, and accepts if a
+     clean one remains. It refuses as denied only when no clean chain remains and some chain, or its deny
+     probe, reached a denied certificate.
+   - **A pin is a verification.** Where an application checks a pinned key or a DANE-EE match itself (Go:
+     `VerifyPeerCertificate` or `VerifyConnection`, even under `InsecureSkipVerify`), the product first
+     refuses a leaf in `deny`, and fails on a broken store. A connection with verification turned off and no
+     such check (Go: `InsecureSkipVerify` with neither callback; OpenSSL: `SSL_VERIFY_NONE`) verifies
+     nothing, and is left as upstream.
+   - **Unparseable certificates.** A presented certificate the stack cannot parse is refused under every
+     stack. On the connection path, the product checks its raw bytes against `deny` (SHA-256, SHA-1, and the
+     tbsCertificate lifted leniently), so that the refusal reads "denied" when one of them matches. Library
+     callers that parse the bytes themselves get the stack's parse error.
+   - **Denied is the last word.** Under any verify callback, including one that lets every error pass, the
+     error a denied chain reports is the deny.
 6. **Without ca-certs** (no `var/trust/`): the product's upstream behaviour, with one stderr line saying that
    ca-certs is missing.
 7. **Optional freshness check.** A consumer may compare `inputs` with the file status of the inputs and

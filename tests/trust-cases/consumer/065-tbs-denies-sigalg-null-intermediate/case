@@ -1,0 +1,4 @@
+desc=The intermediate i1 with NULL parameters on its outer signature algorithm: its whole-certificate digests are new, its signed bytes are not, so format 2's tbs-sha256 line still vetoes the chain.
+expect=refuse
+reason=denied
+expect-stderr=empty

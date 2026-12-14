@@ -9,11 +9,14 @@
 #          CNs differing in case, which 10.9 does not normalize); root r5 and leaf-r5-expired under it,
 #          valid only 2020-01-01 to 2020-01-31; each as .der and .pem, valid 2020-01-01 to 2099-12-31
 #          unless said otherwise, on throwaway EC P-256 keys that are discarded. Also junk.der (the bytes
-#          "not a certificate\n"), SUMS ("<name> sha256 <hex> sha1 <hex> self-signed|own-key|issued-by:<name>")
+#          "not a certificate\n"), five variants of i1 with i1's tbsCertificate (i1-s-flipped,
+#          i1-long-length, i1-trailing-byte, i1-sigalg-null, i1-padded-r), SUMS ("<name> sha256 <hex>
+#          sha1 <hex> self-signed|own-key|issued-by:<name>|variant-of:<name>")
 #          and the user and admin trust-settings plists, shaped like a 10.9 `security trust-settings-export`.
 #          Keys are random, so a rerun changes every certificate: the tables' cases then need their
 #          digests updated, which tests/trust-cases.sh catches. --plists-only keeps the certificates
-#          and regenerates only the plists from them, so adding a plist changes no digest.
+#          and regenerates only the plists and i1's variants from them, so adding either changes no
+#          other digest.
 set -eu
 D="$(cd "$(dirname "$0")" && pwd)"
 . "$D/../lib.sh"
@@ -204,3 +207,62 @@ for name, result in (("admin-default-root-result0.xml", 0), ("admin-default-root
             "trustVersion": 1}, f, fmt=plistlib.FMT_XML)
 EOF
 python3 -I "$K/plists.py" "$O"
+
+# spec: CONSUMER.md rule 2 (format 2's tbs-sha256) -- variants of i1 whose signed bytes are i1's and
+#       whose whole-certificate digests are not: the ECDSA s flipped to n-s (a signature that still
+#       verifies), the outer length in a non-minimal form, a byte after the certificate, NULL
+#       parameters on the outer signature algorithm, and r padded with a needless 00. Derived from
+#       i1.der, so --plists-only remakes them too, and SUMS lists each as variant-of:i1.
+cat > "$K/variants.py" << 'EOF'
+import base64, hashlib, sys
+N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551   # the order of P-256
+d = sys.argv[1]
+
+def tlv(b, i):
+    tag = b[i]; n = b[i + 1]; i += 2
+    if n & 0x80:
+        k = n & 0x7f; n = int.from_bytes(b[i:i + k], "big"); i += k
+    return tag, i, i + n
+
+def length(n):
+    if n < 0x80:
+        return bytes([n])
+    b = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    return bytes([0x80 | len(b)]) + b
+
+def enc(tag, content): return bytes([tag]) + length(len(content)) + content
+
+def integer(v):
+    b = v.to_bytes((v.bit_length() + 7) // 8 or 1, "big")
+    return enc(2, b"\0" + b if b[0] & 0x80 else b)
+
+i1 = open(f"{d}/i1.der", "rb").read()
+_, c, _ = tlv(i1, 0)
+_, _, te = tlv(i1, c); tbs = i1[c:te]
+_, as_, ae = tlv(i1, te); alg = i1[te:ae]
+_, bs, be = tlv(i1, ae); sig = i1[bs + 1:be]
+_, ss, _ = tlv(sig, 0)
+_, rs, re_ = tlv(sig, ss); _, qs, qe = tlv(sig, re_)
+r = sig[rs:re_]; s = int.from_bytes(sig[qs:qe], "big")
+def cert(alg, sig): return enc(0x30, tbs + alg + enc(3, b"\0" + sig))
+body = tbs + alg + i1[ae:be]
+variants = {
+    "i1-s-flipped": cert(alg, enc(0x30, enc(2, r) + integer(N - s))),
+    "i1-long-length": bytes([0x30, 0x83]) + len(body).to_bytes(3, "big") + body,
+    "i1-trailing-byte": i1 + b"\0",
+    "i1-sigalg-null": cert(enc(0x30, i1[as_:ae] + b"\x05\x00"), sig),
+    "i1-padded-r": cert(alg, enc(0x30, enc(2, b"\0" + r) + integer(s))),
+}
+sums = [l for l in open(f"{d}/SUMS") if not l.rstrip().endswith(" variant-of:i1")]
+for name, der in variants.items():
+    assert der != i1
+    open(f"{d}/{name}.der", "wb").write(der)
+    b64 = base64.b64encode(der).decode()
+    with open(f"{d}/{name}.pem", "w") as f:
+        f.write("-----BEGIN CERTIFICATE-----\n")
+        f.write("".join(b64[i:i + 64] + "\n" for i in range(0, len(b64), 64)))
+        f.write("-----END CERTIFICATE-----\n")
+    sums.append(f"{name} sha256 {hashlib.sha256(der).hexdigest()} sha1 {hashlib.sha1(der).hexdigest()} variant-of:i1\n")
+open(f"{d}/SUMS", "w").writelines(sums)
+EOF
+python3 -I "$K/variants.py" "$O"

@@ -1,0 +1,4 @@
+desc=An intermediate the server sends, denied by tbs-sha256 (the SHA-256 of its tbsCertificate) in a format-2 store, vetoes the chain.
+expect=refuse
+reason=denied
+expect-stderr=empty

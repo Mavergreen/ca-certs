@@ -1,0 +1,4 @@
+desc=A tbs-sha256 deny line in a format-1 store is malformed, so the store is broken.
+expect=refuse
+reason=store-broken
+expect-stderr=contains:$STORE/deny
