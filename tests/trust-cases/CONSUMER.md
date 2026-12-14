@@ -21,7 +21,21 @@ compiles. It ships as `share/ca-certs/trust-cases/CONSUMER.md`, with the consume
    includes the leaf, intermediates, the anchor, DANE-EE matches and pinned keys. A certificate the server sends
    that is not in that chain is ignored: it passes no trust, and 10.9's own trust evaluation ignores it too.
    Stacks may build different chains from the same certificates; the table's rows use only chains every stack
-   builds the same way.
+   builds the same way. What the veto means in four common cases:
+   - **Several chains.** A verifier that builds more than one chain drops the denied ones, and accepts if a
+     clean one remains. It refuses as denied only when no clean chain remains and some chain, or its deny
+     probe, reached a denied certificate.
+   - **A pin is a verification.** Where an application checks a pinned key or a DANE-EE match itself (Go:
+     `VerifyPeerCertificate` or `VerifyConnection`, even under `InsecureSkipVerify`), the product first
+     refuses a leaf in `deny`, and fails on a broken store. A connection with verification turned off and no
+     such check (Go: `InsecureSkipVerify` with neither callback; OpenSSL: `SSL_VERIFY_NONE`) verifies
+     nothing, and is left as upstream.
+   - **Unparseable certificates.** A presented certificate the stack cannot parse is refused under every
+     stack. On the connection path, the product checks its raw bytes against `deny` (SHA-256, SHA-1, and the
+     tbsCertificate lifted leniently), so that the refusal reads "denied" when one of them matches. Library
+     callers that parse the bytes themselves get the stack's parse error.
+   - **Denied is the last word.** Under any verify callback, including one that lets every error pass, the
+     error a denied chain reports is the deny.
 6. **Without ca-certs** (no `var/trust/`): the product's upstream behaviour, with one stderr line saying that
    ca-certs is missing.
 7. **Optional freshness check.** A consumer may compare `inputs` with the file status of the inputs and
