@@ -11,7 +11,7 @@
 
 kc_paths_of() {  # FILE: its quoted paths, one per line; 1 when a non-blank line is not one
   sed -n 's/^[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$1"
-  ! grep -v '^[[:space:]]*$' "$1" | grep -qv '^[[:space:]]*".*"[[:space:]]*$'
+  if grep -v '^[[:space:]]*$' "$1" | grep -qv '^[[:space:]]*".*"[[:space:]]*$'; then return 1; fi
 }
 
 kc_default_parse() {
