@@ -1,0 +1,4 @@
+desc=An anchor file holding a certificate block that does not parse is a broken store: trust nothing, one line naming it. Text between blocks is fine (case 032).
+expect=refuse
+reason=store-broken
+expect-stderr=contains:$STORE/bundle-anchors.pem

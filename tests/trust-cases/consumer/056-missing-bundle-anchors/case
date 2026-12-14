@@ -1,0 +1,4 @@
+desc=A missing anchor file is a broken store: trust nothing, one line naming it. The same store with the file is case 001.
+expect=refuse
+reason=store-broken
+expect-stderr=contains:$STORE/bundle-anchors.pem

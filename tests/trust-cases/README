@@ -109,6 +109,8 @@ The rule each consumer implements:
     `sha256 <64 lowercase hex>` or `sha1 <40 lowercase hex>`.
   - An unknown format, or a missing or malformed deny: trust nothing, write one stderr line
     naming the file ($STORE/format or $STORE/deny), and fail verification (store-broken).
+    So too an anchor file that is missing or unreadable, or holds a certificate block that
+    does not parse; text between blocks is fine.
   - Anchors are keychain-anchors.pem plus bundle-anchors.pem. An empty file means no
     anchors. A keychain anchor that is not self-signed (TrustAsRoot) anchors at its depth
     with default verification flags.
@@ -119,6 +121,10 @@ The rule each consumer implements:
 
 Running the consumer table from a product
 -----------------------------------------
+
+Each product needs a test seam that points its TLS stack at a store, and that seam is never an
+environment variable (no family product honours one for trust). openssl35's relocation is one: a
+tree at T/openssl35 reads T/ca-certs.
 
 For each consumer/*/ directory: point the product's TLS stack at outputs/ as its whole
 trust store, verify chain.pem for the name trust-case.test, map the result onto
