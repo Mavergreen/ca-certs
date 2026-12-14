@@ -21,15 +21,25 @@
 
 #define PATHLEN 4096
 
+/* While quiet (keychain_tmp_open, whose caller says the one line), a failure is not printed:
+ * quiet_errno keeps the first one's errno. */
+static int quiet, quiet_errno;
+
+static void say(int err, const char *fmt, ...) {
+  va_list ap;
+  if (quiet) { if (!quiet_errno) quiet_errno = err; return; }
+  va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap);
+}
+
 static void complain(const char *what, const char *path) {
-  fprintf(stderr, "ca-certs-compile: %s %s: %s\n", what, path, strerror(errno));
+  say(errno, "ca-certs-compile: %s %s: %s\n", what, path, strerror(errno));
 }
 
 /* snprintf into a PATHLEN buffer; -1 (with a message) when it doesn't fit */
 static int pj(char *b, const char *fmt, ...) {
   va_list ap; int n;
   va_start(ap, fmt); n = vsnprintf(b, PATHLEN, fmt, ap); va_end(ap);
-  if (n < 0 || n >= PATHLEN) { fprintf(stderr, "ca-certs-compile: path too long\n"); return -1; }
+  if (n < 0 || n >= PATHLEN) { say(ENAMETOOLONG, "ca-certs-compile: path too long\n"); return -1; }
   return 0;
 }
 
@@ -83,7 +93,7 @@ static int mkdir755(const char *path, int force) {
   if (mkdir(path, 0755) != 0) {
     if (errno != EEXIST) { complain("cannot create", path); return -1; }
     if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
-      fprintf(stderr, "ca-certs-compile: %s is not a directory\n", path); return -1;
+      say(ENOTDIR, "ca-certs-compile: %s is not a directory\n", path); return -1;
     }
     if (!force) return 0;
   }
@@ -165,7 +175,7 @@ static int make_root(const char *outroot) {
     return mkdir755(outroot, 1);
   }
   if (!S_ISDIR(st.st_mode)) {
-    fprintf(stderr, "ca-certs-compile: %s is not a directory\n", outroot); return -1;
+    say(ENOTDIR, "ca-certs-compile: %s is not a directory\n", outroot); return -1;
   }
   return 0;
 }
@@ -291,12 +301,14 @@ int write_lock(const char *outroot) {
 }
 
 int keychain_tmp_open(const char *outroot, char *dir, size_t n) {
-  int lk, e;
+  int lk = -1, e = 0;
   if (snprintf(dir, n, "%s/.tmp-keychains", outroot) >= (int)n) { errno = ENAMETOOLONG; return -1; }
-  if (make_root(outroot) || (lk = take_lock(outroot)) < 0) { if (!errno) errno = EIO; return -1; }
-  if (rm_tree(dir) != 0 || mkdir(dir, 0700) != 0 || chmod(dir, 0700) != 0) {
-    e = errno ? errno : EIO; rmdir(dir); close(lk); errno = e; return -1;
-  }
+  quiet = 1; quiet_errno = 0;
+  if (make_root(outroot) || (lk = take_lock(outroot)) < 0) e = quiet_errno ? quiet_errno : EIO;
+  else if (rm_tree(dir) != 0) e = quiet_errno ? quiet_errno : EIO;
+  else if (mkdir(dir, 0700) != 0 || chmod(dir, 0700) != 0) { e = errno; rmdir(dir); }
+  quiet = 0;
+  if (e) { if (lk >= 0) close(lk); errno = e; return -1; }
   return lk;
 }
 

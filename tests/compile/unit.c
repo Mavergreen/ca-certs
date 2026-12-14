@@ -2388,6 +2388,26 @@ out:
   return ok;
 }
 
+/* keychain_tmp_open fails silently, leaving errno saying why, so its caller's line is the only one. */
+static int t_keychain_tmp_open_quiet(void) {
+  char d[] = "/tmp/cakq.XXXXXX", f[256], dir[512], e[] = "/tmp/cakqe.XXXXXX", got[200];
+  int ok = 0, efd, save, r, en; ssize_t n;
+  if (!mkdtemp(d) || (efd = mkstemp(e)) < 0) return 0;
+  snprintf(f, sizeof f, "%s/file", d);
+  if (close(open(f, O_WRONLY | O_CREAT, 0600)) != 0) goto out;
+  fflush(stderr); save = dup(2); dup2(efd, 2);
+  errno = 0;
+  r = keychain_tmp_open(f, dir, sizeof dir);                          /* OUTROOT is a file */
+  en = errno;
+  fflush(stderr); dup2(save, 2); close(save);
+  if (r != -1 || en != ENOTDIR) goto out;
+  if ((n = pread(efd, got, sizeof got, 0)) != 0) goto out;
+  ok = 1;
+out:
+  close(efd); unlink(e); unlink(f); rmdir(d);
+  return ok;
+}
+
 /* Production's watchdog: once armed, a run that outlives it exits 1 with one stderr line. */
 static int t_watchdog_exits(void) {
   pid_t p; int st = 0, i;
@@ -2541,6 +2561,7 @@ int main(int argc, char **argv) {
   RUN(keychain_dir_owned_real);
   RUN(keychain_copy_bounded);
   RUN(keychain_tmp_cleared);
+  RUN(keychain_tmp_open_quiet);
   RUN(watchdog_exits);
   RUN(remove_uid_if_error_one_line);
   return failures ? 1 : 0;
