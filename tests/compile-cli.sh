@@ -994,6 +994,34 @@ if [ "$darwin" = yes ]; then
     [ "$rc" = 0 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "$K: over 256 keychain names; the rest not read" "$T/err" \
       || fail "production_user_keychain_names_capped: exit $rc: $(cat "$T/err")"
     echo "ok production_user_keychain_names_capped"
+    rm -f "$K"/*
+
+    scenario "production_user_child_time_limit: each user's output is compiled in its own child with 20 s: a user that overruns is stopped, with one stderr line naming the uid and its previous build kept, and a later user is still written in the same run"
+    if [ -n "$vu" ]; then
+      O="$T/w4g"
+      tsplist "$UP" "$(tsentry "$T/kc.der" '<array/>')"
+      tsplist "$TS/$vguid.plist" "$(tsentry "$T/kc.der" '<array/>')"
+      rc=0; prod "$O" || rc=$?
+      [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "production_user_child_time_limit: seeding: exit $rc: $(cat "$T/err")"
+      before="$(target "$O/uid/$me/current")"
+      tsplist "$UP" "$(tsentry "$FX/root2.der" "$DENY")"
+      tsplist "$TS/$vguid.plist" "$(tsentry "$FX/root2.der" "$DENY")"
+      t0="$(date +%s)"
+      rc=0; ( CA_CERTS_COMPILE_SLOW_UID="$me"; export CA_CERTS_COMPILE_SLOW_UID; prod "$O" ) || rc=$?
+      t1="$(date +%s)"
+      [ "$rc" = 1 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "uid $me: took over 20 s; stopped, uid/$me kept as it was" "$T/err" \
+        || fail "production_user_child_time_limit: exit $rc: $(cat "$T/err")"
+      [ $((t1 - t0)) -lt 60 ] || fail "production_user_child_time_limit: the run took $((t1 - t0)) s"
+      [ "$(target "$O/uid/$me/current")" = "$before" ] || fail "production_user_child_time_limit: uid/$me's current moved"
+      ! grep -q "$(fp sha256 "$FX/root2.der")" "$O/uid/$me/current/deny" || fail "production_user_child_time_limit: uid/$me rewritten"
+      [ -z "$(ls -d "$O/uid/$me"/*.tmp 2>/dev/null)" ] || fail "production_user_child_time_limit: uid/$me holds $(ls -d "$O/uid/$me"/*.tmp)"
+      grep -qx "sha256 $(fp sha256 "$FX/root2.der")" "$O/uid/$vuid/current/deny" \
+        || fail "production_user_child_time_limit: uid/$vuid (after uid $me) lacks its user's Deny"
+      grep -q "$(fp sha256 "$FX/root2.der")" "$O/system/current/deny" && fail "production_user_child_time_limit: a user's Deny reached system/"
+      complete "$O/system/current"
+      rm -f "$TS/$vguid.plist"
+      echo "ok production_user_child_time_limit"
+    fi
     rm -rf "$H"; rm -f "$TS"/*
   fi
 

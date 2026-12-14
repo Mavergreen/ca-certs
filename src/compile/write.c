@@ -13,8 +13,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <sys/types.h>
 #include <unistd.h>
 #include "write.h"
@@ -278,13 +280,55 @@ out:
   return rc;
 }
 
+/* run_limited's child while it runs, which the watchdog kills before the run exits */
+static volatile pid_t running_child;
+
 static void watchdog_fire(int sig) {
   static const char m[] = "ca-certs-compile: watchdog: the run took too long; exiting, nothing more published\n";
   ssize_t w;
   (void)sig;
+  if (running_child > 0) kill(running_child, SIGKILL);
   w = write(2, m, sizeof m - 1);
   (void)w;
   _exit(1);
+}
+
+int run_limited(const char *path, char *const argv[], unsigned secs, int *status) {
+  pid_t p; unsigned long waited = 0, limit = (unsigned long)secs * 1000UL;
+  fflush(NULL);
+  if ((p = fork()) < 0) return -1;
+  if (p == 0) {
+    execv(path, argv);
+    _exit(127);
+  }
+  running_child = p;
+  for (;;) {
+    pid_t w = waitpid(p, status, WNOHANG);
+    if (w == p) { running_child = 0; return 0; }
+    if (w < 0 && errno != EINTR) { running_child = 0; kill(p, SIGKILL); return -1; }
+    if (waited >= limit) break;
+    { struct timespec ts = { 0, 10000000L }; nanosleep(&ts, NULL); }
+    waited += 10;
+  }
+  kill(p, SIGKILL);
+  while (waitpid(p, status, 0) < 0 && errno == EINTR) {}
+  running_child = 0;
+  return 1;
+}
+
+int discard_partial(const char *outroot, const char *sub) {
+  char dir[PATHLEN], p[PATHLEN]; DIR *d; struct dirent *de; int lock, rc = 0;
+  if (pj(dir, "%s/%s", outroot, sub)) return -1;
+  if (!(d = opendir(dir))) return errno == ENOENT ? 0 : (complain("cannot open", dir), -1);
+  closedir(d);
+  if ((lock = take_lock(outroot)) < 0) return -1;
+  if ((d = opendir(dir))) {
+    while ((de = readdir(d)))
+      if (ends_tmp(de->d_name) && (pj(p, "%s/%s", dir, de->d_name) || rm_tree(p))) { rc = -1; break; }
+    closedir(d);
+  }
+  close(lock);
+  return rc;
 }
 
 void watchdog_arm(unsigned secs) {

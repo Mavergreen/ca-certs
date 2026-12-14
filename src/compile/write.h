@@ -49,6 +49,16 @@ int keychain_tmp_open(const char *outroot, char *dir, size_t n);
 void keychain_tmp_close(const char *dir, int lockfd);
 int keychain_tmp_clear(const char *outroot);
 
+/* Runs path with argv (execv; the environment and stderr inherited) and waits at most secs
+ * seconds: 0 with *status (as waitpid gives it) when it ended; 1 when it outran secs and was
+ * killed (SIGKILL); -1 with errno when it couldn't be started or waited for. A child that can't
+ * exec exits 127. While it runs, a firing watchdog kills it before the run exits. */
+int run_limited(const char *path, char *const argv[], unsigned secs, int *status);
+
+/* Removes what a killed writer left in OUTROOT/SUB (each *.tmp), under the writer's lock; the
+ * published builds and current stay. 0 (also when SUB doesn't exist), or -1 with a message. */
+int discard_partial(const char *outroot, const char *sub);
+
 /* Production's watchdog: after secs seconds the process writes one stderr
  * line and exits 1, whatever it is doing (a keychain open that hangs included). Every publishing
  * step is a single rename under the lock, and a later run clears a dying run's *.tmp under that

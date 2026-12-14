@@ -2514,6 +2514,80 @@ static int t_watchdog_exits(void) {
   return 1;
 }
 
+/* run_limited: a child that ends in time gives its status; one that outruns the limit is killed,
+ * with 1, near the limit; one that can't be run exits 127. */
+static int t_run_limited(void) {
+  char *const quick[] = { "sh", "-c", "exit 3", NULL };
+  char *const slow[] = { "sleep", "30", NULL };
+  char *const none[] = { "none", NULL };
+  int st; double t0, dt;
+  CHECK(run_limited("/bin/sh", quick, 5, &st) == 0 && WIFEXITED(st) && WEXITSTATUS(st) == 3);
+  t0 = now_s();
+  CHECK(run_limited("/bin/sleep", slow, 1, &st) == 1);
+  dt = now_s() - t0;
+  CHECK(dt >= 0.9 && dt < 5.0);
+  CHECK(run_limited("/nonexistent/ca-certs-none", none, 5, &st) == 0 && WIFEXITED(st) && WEXITSTATUS(st) == 127);
+  return 1;
+}
+
+/* The watchdog, firing while run_limited waits, kills the child before the run exits. */
+static int t_watchdog_kills_child(void) {
+  char f[] = "/tmp/cawk.XXXXXX", buf[32], cmd[200]; char *sh[4];
+  pid_t p, kid; int st = 0, fd, i; ssize_t n;
+  if ((fd = mkstemp(f)) < 0) return 0;
+  close(fd);
+  snprintf(cmd, sizeof cmd, "echo $$ > %s; exec sleep 30", f);
+  sh[0] = "sh"; sh[1] = "-c"; sh[2] = cmd; sh[3] = NULL;
+  fflush(NULL);
+  if ((p = fork()) < 0) { unlink(f); return 0; }
+  if (p == 0) {
+    int dn = open("/dev/null", O_WRONLY);
+    if (dn >= 0) { dup2(dn, 2); close(dn); }
+    watchdog_arm(1);
+    (void)run_limited("/bin/sh", sh, 60, &st);
+    _exit(0);
+  }
+  for (i = 0; i < 100; i++) {
+    if (waitpid(p, &st, WNOHANG) == p) break;
+    { struct timespec ts = { 0, 100000000L }; nanosleep(&ts, NULL); }
+  }
+  if (i == 100) { kill(p, SIGKILL); waitpid(p, &st, 0); unlink(f); return 0; }
+  CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 1);
+  fd = open(f, O_RDONLY); n = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;
+  if (fd >= 0) close(fd);
+  unlink(f);
+  CHECK(n > 0);
+  buf[n] = '\0'; kid = (pid_t)atol(buf);
+  CHECK(kid > 0);
+  for (i = 0; i < 50 && kill(kid, 0) == 0; i++) { struct timespec ts = { 0, 100000000L }; nanosleep(&ts, NULL); }
+  CHECK(kill(kid, 0) != 0);
+  return 1;
+}
+
+/* discard_partial removes what a killed writer left in OUTROOT/SUB (its *.tmp), under the lock,
+ * and keeps the published builds and current. */
+static int t_discard_partial(void) {
+  char d[] = "/tmp/cadp.XXXXXX", p[300]; struct stat st; int ok = 0;
+  if (!mkdtemp(d)) return 0;
+  snprintf(p, sizeof p, "%s/uid", d); mkdir(p, 0755);
+  snprintf(p, sizeof p, "%s/uid/5", d); mkdir(p, 0755);
+  snprintf(p, sizeof p, "%s/uid/5/build-1", d); mkdir(p, 0755);
+  snprintf(p, sizeof p, "%s/uid/5/current", d); if (symlink("build-1", p) != 0) goto out;
+  snprintf(p, sizeof p, "%s/uid/5/build-2.tmp", d); mkdir(p, 0755);
+  snprintf(p, sizeof p, "%s/uid/5/build-2.tmp/format", d); close(open(p, O_WRONLY | O_CREAT, 0644));
+  snprintf(p, sizeof p, "%s/uid/5/current.tmp", d); if (symlink("build-2", p) != 0) goto out;
+  if (discard_partial(d, "uid/5") != 0) goto out;
+  snprintf(p, sizeof p, "%s/uid/5/build-2.tmp", d); if (lstat(p, &st) == 0) goto out;
+  snprintf(p, sizeof p, "%s/uid/5/current.tmp", d); if (lstat(p, &st) == 0) goto out;
+  snprintf(p, sizeof p, "%s/uid/5/build-1", d); if (lstat(p, &st) != 0) goto out;
+  snprintf(p, sizeof p, "%s/uid/5/current", d); if (lstat(p, &st) != 0) goto out;
+  if (discard_partial(d, "uid/6") != 0) goto out;                            /* none: fine */
+  ok = 1;
+out:
+  snprintf(p, sizeof p, "rm -rf '%s'", d); if (system(p) != 0) ok = 0;
+  return ok;
+}
+
 /* Runs f with stderr into a file; the number of lines it wrote, with the text in buf. */
 static int stderr_lines(int (*f)(void *), void *ctx, int *ret, char *buf, size_t bn) {
   char path[] = "/tmp/caerr.XXXXXX"; int fd = mkstemp(path), save, n = 0; ssize_t r; size_t i;
@@ -2650,6 +2724,9 @@ int main(int argc, char **argv) {
   RUN(keychain_budget);
   RUN(keychain_tmp_open_quiet);
   RUN(resolve_many_candidates_fast);
+  RUN(run_limited);
+  RUN(watchdog_kills_child);
+  RUN(discard_partial);
   RUN(watchdog_exits);
   RUN(remove_uid_if_error_one_line);
   return failures ? 1 : 0;

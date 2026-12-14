@@ -26,6 +26,9 @@
 #include "macos_user.h"
 #include "sha.h"
 #include "userplist.h"
+#include <mach-o/dyld.h>
+#include <signal.h>
+#include <sys/wait.h>
 #endif
 
 static const char usage_text[] =
@@ -455,6 +458,14 @@ typedef struct {
   span bt; int bok; const spans *ca;
 } users_ctx;
 
+#define USER_CHILD "CA_CERTS_COMPILE_USER_CHILD"
+#define USER_SECONDS 20
+
+static int user_child_mode(void) {
+  const char *v = getenv(USER_CHILD);
+  return v && strcmp(v, "1") == 0;
+}
+
 /* One user's output, uid/<uid>, from the file at path (written whenever the file
  * exists and maps to a uid, voided or not). A file that can't be opened or read is skipped or
  * fails the run (user_unreadable_fails). es gets the user's entries, and loses them again. 0
@@ -465,7 +476,14 @@ static int one_user(const users_ctx *c, long uid, const char *path) {
   strs uin = { NULL, 0, 0 }; spans kc = { NULL, 0, 0 }; span *all = NULL, x; uint8_t *xml = NULL;
   size_t xn; struct stat st; char err[512], sub[64], *text = NULL; resolved r;
   int base = c->es->n, n, oom, rc = -1, got, errnum;
+  const char *slow = getenv("CA_CERTS_COMPILE_SLOW_UID");
   memset(&r, 0, sizeof r);
+  /* CA_CERTS_COMPILE_SLOW_UID (a test hook) makes that user's child hang, as a user whose
+   * keychains or records take too long would. */
+  if (slow && *slow && user_child_mode() && atol(slow) == uid) {
+    if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: CA_CERTS_COMPILE_SLOW_UID=%s (a test hook): uid %ld hangs\n", slow, uid);
+    for (;;) pause();
+  }
   got = user_plist_xml(path, &xml, &xn, &st, &errnum, err, sizeof err);
   if (got == -2) goto out;
   if (got == 0) {
@@ -537,10 +555,46 @@ static int output_uids(const char *out, long only, long **v, int *n, int *failed
   return 0;
 }
 
+/* Each user's output is compiled in a child of its own: this program again, with --out and --uid,
+ * and USER_CHILD in its environment. A child exec's afresh, since Security.framework can't be used
+ * in a forked child that doesn't. It gets USER_SECONDS, so one user's keychains or records can't
+ * hold back the users after it, and every user still fits under the 120-second watchdog. */
+/* uid's output, in a child: one_user's 0, 1 or 2 (the child's exit status), or 1 with one stderr
+ * line when it overran, died or couldn't be run; a partial build it left is discarded, so uid's
+ * previous build stays current. */
+static int user_child(const users_ctx *c, long uid) {
+  char self[4096], ub[32], sub[64]; uint32_t sz = sizeof self; char *argv[6]; int st = 0, r;
+  if (_NSGetExecutablePath(self, &sz) != 0) {
+    fprintf(stderr, "ca-certs-compile: uid %ld: can't find this program to run its output; uid/%ld kept as it was\n", uid, uid);
+    return 1;
+  }
+  snprintf(ub, sizeof ub, "%ld", uid);
+  snprintf(sub, sizeof sub, "uid/%ld", uid);
+  argv[0] = self; argv[1] = "--out"; argv[2] = (char *)c->out; argv[3] = "--uid"; argv[4] = ub; argv[5] = NULL;
+  if (setenv(USER_CHILD, "1", 1) != 0) return -1;
+  r = run_limited(self, argv, USER_SECONDS, &st);
+  unsetenv(USER_CHILD);
+  if (r < 0) {
+    fprintf(stderr, "ca-certs-compile: uid %ld: can't run its output: %s; uid/%ld kept as it was\n", uid, strerror(errno), uid);
+    return 1;
+  }
+  if (r == 1) {
+    fprintf(stderr, "ca-certs-compile: uid %ld: took over %d s; stopped, uid/%ld kept as it was\n", uid, USER_SECONDS, uid);
+    (void)discard_partial(c->out, sub);
+    return 1;
+  }
+  if (WIFEXITED(st)) return WEXITSTATUS(st) == 0 ? 0 : WEXITSTATUS(st) == 2 ? 2 : 1;
+  fprintf(stderr, "ca-certs-compile: uid %ld: its output died (signal %d); uid/%ld kept as it was\n",
+          uid, WIFSIGNALED(st) ? WTERMSIG(st) : 0, uid);
+  (void)discard_partial(c->out, sub);
+  return 1;
+}
+
 /* Production's per-user outputs: for every user file in tsdir that maps to a uid (only
  * uid only, when that is not -1), uid/<uid>/; and every uid/<n>/ with no such file goes
  * (user_outputs_prune, which decides each removal under the lock). A failed lookup or listing
- * writes and removes nothing. 0, 1 when a write or a removal failed, -1 when memory ran out. */
+ * writes and removes nothing. 0, 1 when a write or a removal failed (or a user's child did), 2 when
+ * a user's file couldn't be read (the run stops there), -1 when memory ran out. */
 static int production_users(const users_ctx *c, const char *tsdir, long only) {
   user_plist *l = NULL; long *have = NULL; int n = 0, nh = 0, i, rc = 0, one, failed = 0;
   if (!user_outputs_supported()) {
@@ -564,14 +618,15 @@ static int production_users(const users_ctx *c, const char *tsdir, long only) {
   }
   for (i = 0; i < n && rc >= 0 && !failed; i++) {
     if (only >= 0 && l[i].uid != only) continue;
-    if ((one = one_user(c, l[i].uid, l[i].path)) < 0) rc = -1;
+    one = user_child_mode() ? one_user(c, l[i].uid, l[i].path) : user_child(c, l[i].uid);
+    if (one < 0) rc = -1;
     else if (one == 2) failed = 1;
     else if (one) rc = 1;
   }
   user_plists_free(l, n);
   if (rc < 0) return rc;
   /* a failed read stops the run: no more users, nothing removed */
-  if (failed) return 1;
+  if (failed) return 2;
   /* every uid/<n> without a file goes, each decided again under the lock */
   switch (user_outputs_prune(c->out, tsdir, &user_mapper, only)) {
   case 0: break;
@@ -600,7 +655,7 @@ int main(int argc, char **argv) {
   const int nopts = (int)(sizeof opts / sizeof opts[0]);
   entries ents; resolved r; spans ca = { NULL, 0, 0 }, bcerts = { NULL, 0, 0 }; strs inputs = { NULL, 0, 0 };
   span *cands = NULL;
-  uint8_t *btext = NULL; size_t blen = 0; int bok = 0, i, k, rc = 1, wrc = 0;
+  uint8_t *btext = NULL; size_t blen = 0; int bok = 0, i, k, rc = 1, wrc = 0, child_rc = 0;
   char err[512], *casedir = NULL, *slash, sub[64], *itext = NULL;
   long uid = -1; span bt; int production = 0;
   /* the tree whose contract bundle and receipt follow the system build, or NULL */
@@ -756,11 +811,13 @@ int main(int argc, char **argv) {
     switch (production_users(&uc, tsdir, uid)) {
     case 0: break;
     case 1: wrc = -1; break;
+    case 2: wrc = -1; if (user_child_mode()) child_rc = 2; break;
     default: goto oom;
     }
   }
 #endif
   if (wrc == 0) rc = 0;
+  else if (child_rc) rc = child_rc;
   goto out;
 
 oom:
