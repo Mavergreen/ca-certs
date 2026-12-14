@@ -60,8 +60,8 @@ for c in "$W"/chain.*.pem; do [ "$c" = "$W/chain.1.pem" ] || cat "$c" >> "$W/unt
 set -- -partial_chain
 [ ! -s "$W/untrusted.pem" ] || set -- "$@" -untrusted "$W/untrusted.pem"
 
-# Denied beats untrusted: a denied anchor the chain reaches vetoes it even when the chain fails for
-# another reason (expiry, purpose, name), so reaching ignores those.
+# spec: CONSUMER.md rule 5 -- denied beats untrusted: a denied anchor the chain reaches vetoes it
+#       even when the chain fails for another reason (expiry, purpose, name), so reaching ignores those.
 for a in "$W"/keychain-anchors.pem.*.pem "$W"/bundle-anchors.pem.*.pem; do
   [ -f "$a" ] || continue
   denied "$a" || continue
