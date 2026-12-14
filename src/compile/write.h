@@ -55,6 +55,19 @@ int keychain_tmp_clear(const char *outroot);
  * exec exits 127. While it runs, a firing watchdog kills it before the run exits. */
 int run_limited(const char *path, char *const argv[], unsigned secs, int *status);
 
+/* Seconds until the watchdog fires, or -1 when it isn't armed. */
+long watchdog_left(void);
+
+/* A user's child's wait status, read: CR_OK (exit 0), CR_STOP (exit CHILD_STOP_RUN: a user's file
+ * couldn't be read, so the run stops), CR_USAGE (exit 2: it rejected its arguments), CR_FAILED
+ * (any other exit), or CR_DIED (a signal). */
+#define CHILD_STOP_RUN 3
+enum { CR_OK, CR_FAILED, CR_STOP, CR_USAGE, CR_DIED };
+int child_result(int wait_status);
+
+/* The number of the build OUTROOT/SUB/current names (build-<n>), or 0 when there is none. */
+long current_build(const char *outroot, const char *sub);
+
 /* Removes what a killed writer left in OUTROOT/SUB (each *.tmp), under the writer's lock; the
  * published builds and current stay. 0 (also when SUB doesn't exist), or -1 with a message. */
 int discard_partial(const char *outroot, const char *sub);

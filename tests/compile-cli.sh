@@ -996,7 +996,7 @@ if [ "$darwin" = yes ]; then
     echo "ok production_user_keychain_names_capped"
     rm -f "$K"/*
 
-    scenario "production_user_child_time_limit: each user's output is compiled in its own child with 20 s: a user that overruns is stopped, with one stderr line naming the uid and its previous build kept, and a later user is still written in the same run"
+    scenario "production_user_child_time_limit: each user's output is compiled in its own child with 20 s: a user that overruns is stopped, with one stderr line naming the uid, its unfinished build and keychain copy removed and its previous build kept, and the other user is still written in the same run, whichever goes first"
     if [ -n "$vu" ]; then
       O="$T/w4g"
       tsplist "$UP" "$(tsentry "$T/kc.der" '<array/>')"
@@ -1006,21 +1006,44 @@ if [ "$darwin" = yes ]; then
       before="$(target "$O/uid/$me/current")"
       tsplist "$UP" "$(tsentry "$FX/root2.der" "$DENY")"
       tsplist "$TS/$vguid.plist" "$(tsentry "$FX/root2.der" "$DENY")"
-      t0="$(date +%s)"
-      rc=0; ( CA_CERTS_COMPILE_SLOW_UID="$me"; export CA_CERTS_COMPILE_SLOW_UID; prod "$O" ) || rc=$?
-      t1="$(date +%s)"
-      [ "$rc" = 1 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "uid $me: took over 20 s; stopped, uid/$me kept as it was" "$T/err" \
-        || fail "production_user_child_time_limit: exit $rc: $(cat "$T/err")"
-      [ $((t1 - t0)) -lt 60 ] || fail "production_user_child_time_limit: the run took $((t1 - t0)) s"
-      [ "$(target "$O/uid/$me/current")" = "$before" ] || fail "production_user_child_time_limit: uid/$me's current moved"
-      ! grep -q "$(fp sha256 "$FX/root2.der")" "$O/uid/$me/current/deny" || fail "production_user_child_time_limit: uid/$me rewritten"
-      [ -z "$(ls -d "$O/uid/$me"/*.tmp 2>/dev/null)" ] || fail "production_user_child_time_limit: uid/$me holds $(ls -d "$O/uid/$me"/*.tmp)"
-      grep -qx "sha256 $(fp sha256 "$FX/root2.der")" "$O/uid/$vuid/current/deny" \
-        || fail "production_user_child_time_limit: uid/$vuid (after uid $me) lacks its user's Deny"
-      grep -q "$(fp sha256 "$FX/root2.der")" "$O/system/current/deny" && fail "production_user_child_time_limit: a user's Deny reached system/"
-      complete "$O/system/current"
-      rm -f "$TS/$vguid.plist"
+      for round in 1 2; do
+        vbefore="$(target "$O/uid/$vuid/current")"
+        t0="$(date +%s)"
+        rc=0; ( CA_CERTS_COMPILE_SLOW_UID="$me"; export CA_CERTS_COMPILE_SLOW_UID; prod "$O" ) || rc=$?
+        t1="$(date +%s)"
+        [ "$rc" = 1 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] \
+          && grep -qF "uid $me: took over 20 s; stopped, its unfinished build discarded, uid/$me kept as it was" "$T/err" \
+          || fail "production_user_child_time_limit: round $round: exit $rc: $(cat "$T/err")"
+        [ $((t1 - t0)) -lt 60 ] || fail "production_user_child_time_limit: round $round: the run took $((t1 - t0)) s"
+        [ "$(target "$O/uid/$me/current")" = "$before" ] || fail "production_user_child_time_limit: round $round: uid/$me's current moved"
+        [ -z "$(ls -d "$O/uid/$me"/*.tmp 2>/dev/null)" ] || fail "production_user_child_time_limit: round $round: uid/$me holds $(ls -d "$O/uid/$me"/*.tmp)"
+        [ ! -e "$O/.tmp-keychains" ] || fail "production_user_child_time_limit: round $round: the killed child's keychain copy is left: $(ls "$O/.tmp-keychains")"
+        [ "$(target "$O/uid/$vuid/current")" != "$vbefore" ] || fail "production_user_child_time_limit: round $round: uid/$vuid not rewritten"
+        grep -qx "sha256 $(fp sha256 "$FX/root2.der")" "$O/uid/$vuid/current/deny" \
+          || fail "production_user_child_time_limit: round $round: uid/$vuid lacks its user's Deny"
+        complete "$O/system/current"
+      done
       echo "ok production_user_child_time_limit"
+
+      scenario "production_users_out_of_time: each child gets at most the watchdog's time left less 10 s; once too little is left, the rest of the users get one stderr line naming them, the removal of users without settings still runs, and the next run starts the users elsewhere. CA_CERTS_COMPILE_WATCHDOG (a test hook) shortens the watchdog"
+      compile "$O" "$T/bundle.pem" --uid 99999 || fail "production_users_out_of_time: seeding uid/99999"
+      first1=""
+      for round in 1 2; do
+        [ "$round" = 1 ] || compile "$O" "$T/bundle.pem" --uid 99999 || fail "production_users_out_of_time: reseeding uid/99999"
+        rc=0; ( CA_CERTS_COMPILE_SLOW_UID="$me,$vuid" CA_CERTS_COMPILE_WATCHDOG=26
+                export CA_CERTS_COMPILE_SLOW_UID CA_CERTS_COMPILE_WATCHDOG; prod "$O" ) || rc=$?
+        [ "$rc" = 1 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 2 ] || fail "production_users_out_of_time: round $round: exit $rc: $(cat "$T/err")"
+        first="$(sed -n 's/^ca-certs-compile: uid \([0-9]*\): took over 1[0-9] s; stopped.*/\1/p' "$T/err")"
+        [ -n "$first" ] || fail "production_users_out_of_time: round $round: no user stopped within the time left: $(cat "$T/err")"
+        if [ "$first" = "$me" ]; then second="$vuid"; else second="$me"; fi
+        grep -qx "ca-certs-compile: out of time; not compiled, kept as they were: uid $second" "$T/err" \
+          || fail "production_users_out_of_time: round $round: stderr: $(cat "$T/err")"
+        [ ! -e "$O/uid/99999" ] || fail "production_users_out_of_time: round $round: uid/99999, without settings, kept"
+        [ ! -e "$O/.tmp-keychains" ] || fail "production_users_out_of_time: round $round: a keychain copy is left"
+        if [ "$round" = 1 ]; then first1="$first"; else [ "$first" != "$first1" ] || fail "production_users_out_of_time: uid $first went first in both runs"; fi
+      done
+      rm -f "$TS/$vguid.plist"
+      echo "ok production_users_out_of_time"
     fi
     rm -rf "$H"; rm -f "$TS"/*
   fi

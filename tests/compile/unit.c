@@ -2588,6 +2588,59 @@ out:
   return ok;
 }
 
+/* A user's child's wait status, as the parent reads it: published (0), failed (1), "stop the run"
+ * (its exit status 3 only), or rejected its arguments (2: usage), which is no reason to stop. */
+static int t_child_result(void) {
+  int st;
+  pid_t p;
+  CHECK(CHILD_STOP_RUN == 3);
+  for (st = 0; st < 5; st++) {
+    int got;
+    fflush(NULL);
+    if ((p = fork()) == 0) _exit(st);
+    if (p < 0 || waitpid(p, &got, 0) != p) return 0;
+    CHECK(child_result(got) == (st == 0 ? CR_OK : st == 2 ? CR_USAGE : st == 3 ? CR_STOP : CR_FAILED));
+  }
+  fflush(NULL);
+  if ((p = fork()) == 0) { raise(SIGKILL); _exit(0); }
+  if (p < 0 || waitpid(p, &st, 0) != p) return 0;
+  CHECK(child_result(st) == CR_DIED);
+  return 1;
+}
+
+/* The watchdog's time left; unarmed, none is counted. */
+static int t_watchdog_left(void) {
+  pid_t p; int st;
+  CHECK(watchdog_left() < 0);
+  fflush(NULL);
+  if ((p = fork()) == 0) {
+    long l;
+    watchdog_arm(30);
+    l = watchdog_left();
+    alarm(0);
+    _exit(l >= 29 && l <= 30 ? 0 : 1);
+  }
+  if (p < 0 || waitpid(p, &st, 0) != p) return 0;
+  CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+  return 1;
+}
+
+/* current_build: the number of the build OUTROOT/SUB/current names, else 0. */
+static int t_current_build(void) {
+  char d[] = "/tmp/cacb.XXXXXX", p[300]; int ok = 0;
+  if (!mkdtemp(d)) return 0;
+  if (current_build(d, "system") != 0) goto out;
+  snprintf(p, sizeof p, "%s/system", d); mkdir(p, 0755);
+  snprintf(p, sizeof p, "%s/system/current", d); if (symlink("build-17", p) != 0) goto out;
+  if (current_build(d, "system") != 17) goto out;
+  unlink(p); if (symlink("junk", p) != 0) goto out;
+  if (current_build(d, "system") != 0) goto out;
+  ok = 1;
+out:
+  snprintf(p, sizeof p, "rm -rf '%s'", d); if (system(p) != 0) ok = 0;
+  return ok;
+}
+
 /* Runs f with stderr into a file; the number of lines it wrote, with the text in buf. */
 static int stderr_lines(int (*f)(void *), void *ctx, int *ret, char *buf, size_t bn) {
   char path[] = "/tmp/caerr.XXXXXX"; int fd = mkstemp(path), save, n = 0; ssize_t r; size_t i;
@@ -2727,6 +2780,9 @@ int main(int argc, char **argv) {
   RUN(run_limited);
   RUN(watchdog_kills_child);
   RUN(discard_partial);
+  RUN(child_result);
+  RUN(watchdog_left);
+  RUN(current_build);
   RUN(watchdog_exits);
   RUN(remove_uid_if_error_one_line);
   return failures ? 1 : 0;

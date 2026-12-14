@@ -282,6 +282,8 @@ out:
 
 /* run_limited's child while it runs, which the watchdog kills before the run exits */
 static volatile pid_t running_child;
+/* when the watchdog fires (time(NULL)), or 0 while it isn't armed */
+static time_t watchdog_deadline;
 
 static void watchdog_fire(int sig) {
   static const char m[] = "ca-certs-compile: watchdog: the run took too long; exiting, nothing more published\n";
@@ -293,15 +295,42 @@ static void watchdog_fire(int sig) {
   _exit(1);
 }
 
+long watchdog_left(void) {
+  return watchdog_deadline ? (long)(watchdog_deadline - time(NULL)) : -1;
+}
+
+int child_result(int st) {
+  if (!WIFEXITED(st)) return CR_DIED;
+  switch (WEXITSTATUS(st)) {
+  case 0: return CR_OK;
+  case 2: return CR_USAGE;
+  case CHILD_STOP_RUN: return CR_STOP;
+  default: return CR_FAILED;
+  }
+}
+
+long current_build(const char *outroot, const char *sub) {
+  char p[PATHLEN], t[64]; ssize_t n; long b;
+  if (snprintf(p, sizeof p, "%s/%s/current", outroot, sub) >= (int)sizeof p) return 0;
+  if ((n = readlink(p, t, sizeof t - 1)) <= 0) return 0;
+  t[n] = '\0';
+  return (b = build_number(t)) > 0 ? b : 0;
+}
+
 int run_limited(const char *path, char *const argv[], unsigned secs, int *status) {
-  pid_t p; unsigned long waited = 0, limit = (unsigned long)secs * 1000UL;
+  pid_t p; unsigned long waited = 0, limit = (unsigned long)secs * 1000UL; sigset_t alrm, old;
   fflush(NULL);
-  if ((p = fork()) < 0) return -1;
+  /* the watchdog can't fire between the fork and the child's pid being noted */
+  sigemptyset(&alrm); sigaddset(&alrm, SIGALRM);
+  sigprocmask(SIG_BLOCK, &alrm, &old);
+  if ((p = fork()) < 0) { sigprocmask(SIG_SETMASK, &old, NULL); return -1; }
   if (p == 0) {
+    sigprocmask(SIG_SETMASK, &old, NULL);
     execv(path, argv);
     _exit(127);
   }
   running_child = p;
+  sigprocmask(SIG_SETMASK, &old, NULL);
   for (;;) {
     pid_t w = waitpid(p, status, WNOHANG);
     if (w == p) { running_child = 0; return 0; }
@@ -337,6 +366,7 @@ void watchdog_arm(unsigned secs) {
   sa.sa_handler = watchdog_fire;
   sigemptyset(&sa.sa_mask);
   sigaction(SIGALRM, &sa, NULL);
+  watchdog_deadline = time(NULL) + (time_t)secs;
   alarm(secs);
 }
 

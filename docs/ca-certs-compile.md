@@ -13,9 +13,13 @@ under a 120-second watchdog: a run that outlives it writes one stderr line and e
 nothing more. A user plist that can't be read for any reason but `ENOENT` (or, not as root, `EACCES`),
 or that isn't a regular file, fails the run the same way, and that user's previous build stays current.
 System output comes first. Then each user's output is compiled in a separate run of the program (`--out
-DIR --uid N`) that gets 20 seconds. A user's run that takes longer is stopped, with one stderr line
-naming the uid; its partial build is removed and that user's previous build stays current. The run
-exits 1 and goes on to the next user.
+DIR --uid N`). That run gets 20 seconds, or the watchdog's remaining time minus 10 seconds if that is
+less, so the removal of users without settings still runs. A user's run that takes longer is stopped
+with one stderr line naming the uid. Its unfinished build and keychain copies are removed, so the
+user's previous build stays current, and the run exits 1 and goes on to the next user. Once too
+little time is left, one stderr line names the users not compiled, and their outputs stay as they
+were. Users are taken in an order that starts at a different place with each system build, so no
+user is always last.
 A user's keychains are read from copies in `DIR/.tmp-keychains`, made and removed under the output
 lock; each run first removes any a killed run left. Each user's keychains share one budget (a user has a
 handful of keychains, a few MB each, holding tens of certificates):
@@ -62,8 +66,10 @@ Environment:
   bad it may meet another first. The domain is void either way.
 - `CA_CERTS_TRUST_SETTINGS_DIR`: a test hook. Production mode reads the per-user plists from this
   directory instead of `/Library/Security/Trust Settings`.
-- `CA_CERTS_COMPILE_SLOW_UID`: a test hook. That user's run in production mode hangs, so it is
-  stopped at its time limit.
+- `CA_CERTS_COMPILE_SLOW_UID`: a test hook, a comma-separated list of uids. Each one's run in
+  production mode hangs while holding a keychain copy, so it is stopped at its time limit.
+- `CA_CERTS_COMPILE_WATCHDOG`: a test hook. Production mode's watchdog uses this many seconds
+  instead of 120 (fewer only).
 - `CA_CERTS_USER_HOME`: a test hook. Production mode reads the user's keychains below this
   directory instead of the user's home.
 - `CA_CERTS_COMPILE`: a test seam of `ca-certs-apply`, not of the compiler. It names a compiler that this host

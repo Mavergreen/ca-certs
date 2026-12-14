@@ -460,6 +460,21 @@ typedef struct {
 
 #define USER_CHILD "CA_CERTS_COMPILE_USER_CHILD"
 #define USER_SECONDS 20
+/* what is kept of the watchdog's time for the removal of users' outputs after the users */
+#define PRUNE_SECONDS 10
+
+/* Is uid in list, a comma-separated list of uids? */
+static int uid_listed(const char *list, long uid) {
+  const char *p = list;
+  while (*p) {
+    char *e; long v = strtol(p, &e, 10);
+    if (e != p && v == uid && (*e == ',' || !*e)) return 1;
+    p = strchr(p, ',');
+    if (!p) break;
+    p++;
+  }
+  return 0;
+}
 
 static int user_child_mode(void) {
   const char *v = getenv(USER_CHILD);
@@ -478,10 +493,13 @@ static int one_user(const users_ctx *c, long uid, const char *path) {
   int base = c->es->n, n, oom, rc = -1, got, errnum;
   const char *slow = getenv("CA_CERTS_COMPILE_SLOW_UID");
   memset(&r, 0, sizeof r);
-  /* CA_CERTS_COMPILE_SLOW_UID (a test hook) makes that user's child hang, as a user whose
-   * keychains or records take too long would. */
-  if (slow && *slow && user_child_mode() && atol(slow) == uid) {
+  /* CA_CERTS_COMPILE_SLOW_UID (a test hook), a comma-separated list of uids, makes each one's child
+   * hang holding a keychain copy, as a user whose keychains take too long would. */
+  if (slow && *slow && user_child_mode() && uid_listed(slow, uid)) {
+    char kd[4096], kf[4200];
     if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: CA_CERTS_COMPILE_SLOW_UID=%s (a test hook): uid %ld hangs\n", slow, uid);
+    if (keychain_tmp_open(c->out, kd, sizeof kd) >= 0 && snprintf(kf, sizeof kf, "%s/hang.keychain", kd) < (int)sizeof kf)
+      close(open(kf, O_WRONLY | O_CREAT | O_EXCL, 0600));
     for (;;) pause();
   }
   got = user_plist_xml(path, &xml, &xn, &st, &errnum, err, sizeof err);
@@ -558,12 +576,13 @@ static int output_uids(const char *out, long only, long **v, int *n, int *failed
 /* Each user's output is compiled in a child of its own: this program again, with --out and --uid,
  * and USER_CHILD in its environment. A child exec's afresh, since Security.framework can't be used
  * in a forked child that doesn't. It gets USER_SECONDS, so one user's keychains or records can't
- * hold back the users after it, and every user still fits under the 120-second watchdog. */
-/* uid's output, in a child: one_user's 0, 1 or 2 (the child's exit status), or 1 with one stderr
- * line when it overran, died or couldn't be run; a partial build it left is discarded, so uid's
- * previous build stays current. */
-static int user_child(const users_ctx *c, long uid) {
-  char self[4096], ub[32], sub[64]; uint32_t sz = sizeof self; char *argv[6]; int st = 0, r;
+ * hold back the users after it: never more than the watchdog's time left, less PRUNE_SECONDS. */
+/* uid's output, in a child given secs: one_user's 0, 1 or 2 (from the child's exit status: 2 from
+ * CHILD_STOP_RUN), or 1 with one stderr line when it overran, died, rejected its arguments or
+ * couldn't be run. After a kill or a death, what it left (an unfinished build, its keychain
+ * copies) is removed. */
+static int user_child(const users_ctx *c, long uid, unsigned secs) {
+  char self[4096], ub[32], sub[64]; uint32_t sz = sizeof self; char *argv[6]; int st = 0, r; long before, after;
   if (_NSGetExecutablePath(self, &sz) != 0) {
     fprintf(stderr, "ca-certs-compile: uid %ld: can't find this program to run its output; uid/%ld kept as it was\n", uid, uid);
     return 1;
@@ -571,23 +590,49 @@ static int user_child(const users_ctx *c, long uid) {
   snprintf(ub, sizeof ub, "%ld", uid);
   snprintf(sub, sizeof sub, "uid/%ld", uid);
   argv[0] = self; argv[1] = "--out"; argv[2] = (char *)c->out; argv[3] = "--uid"; argv[4] = ub; argv[5] = NULL;
+  before = current_build(c->out, sub);
   if (setenv(USER_CHILD, "1", 1) != 0) return -1;
-  r = run_limited(self, argv, USER_SECONDS, &st);
+  r = run_limited(self, argv, secs, &st);
   unsetenv(USER_CHILD);
   if (r < 0) {
     fprintf(stderr, "ca-certs-compile: uid %ld: can't run its output: %s; uid/%ld kept as it was\n", uid, strerror(errno), uid);
     return 1;
   }
-  if (r == 1) {
-    fprintf(stderr, "ca-certs-compile: uid %ld: took over %d s; stopped, uid/%ld kept as it was\n", uid, USER_SECONDS, uid);
-    (void)discard_partial(c->out, sub);
-    return 1;
+  if (r == 0) {
+    switch (child_result(st)) {
+    case CR_OK: return 0;
+    case CR_STOP: return 2;
+    case CR_FAILED: return 1;   /* it said why */
+    case CR_USAGE:
+      fprintf(stderr, "ca-certs-compile: uid %ld: its run rejected its arguments; uid/%ld kept as it was\n", uid, uid);
+      return 1;
+    default: break;
+    }
   }
-  if (WIFEXITED(st)) return WEXITSTATUS(st) == 0 ? 0 : WEXITSTATUS(st) == 2 ? 2 : 1;
-  fprintf(stderr, "ca-certs-compile: uid %ld: its output died (signal %d); uid/%ld kept as it was\n",
-          uid, WIFSIGNALED(st) ? WTERMSIG(st) : 0, uid);
   (void)discard_partial(c->out, sub);
+  (void)keychain_tmp_clear(c->out);
+  after = current_build(c->out, sub);
+  if (r == 1)
+    fprintf(stderr, "ca-certs-compile: uid %ld: took over %u s; stopped", uid, secs);
+  else
+    fprintf(stderr, "ca-certs-compile: uid %ld: its run died (signal %d)", uid, WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+  if (after != before) fprintf(stderr, " after publishing build-%ld\n", after);
+  else fprintf(stderr, ", its unfinished build discarded, uid/%ld kept as it was\n", uid);
   return 1;
+}
+
+/* One stderr line naming the users from the j-th on (in the loop's order from start) that get no
+ * run for want of time. */
+static void skip_users(const user_plist *l, int n, int start, int j, long only) {
+  int k, any = 0;
+  fprintf(stderr, "ca-certs-compile: out of time; not compiled, kept as they were:");
+  for (k = j; k < n; k++) {
+    const user_plist *u = &l[(start + k) % n];
+    if (only >= 0 && u->uid != only) continue;
+    fprintf(stderr, "%s uid %ld", any ? "," : "", u->uid);
+    any = 1;
+  }
+  fprintf(stderr, "\n");
 }
 
 /* Production's per-user outputs: for every user file in tsdir that maps to a uid (only
@@ -596,7 +641,7 @@ static int user_child(const users_ctx *c, long uid) {
  * writes and removes nothing. 0, 1 when a write or a removal failed (or a user's child did), 2 when
  * a user's file couldn't be read (the run stops there), -1 when memory ran out. */
 static int production_users(const users_ctx *c, const char *tsdir, long only) {
-  user_plist *l = NULL; long *have = NULL; int n = 0, nh = 0, i, rc = 0, one, failed = 0;
+  user_plist *l = NULL; long *have = NULL; int n = 0, nh = 0, i, j, start, rc = 0, one, failed = 0;
   if (!user_outputs_supported()) {
     if (output_uids(c->out, only, &have, &nh, &failed)) return -1;
     rc = failed;
@@ -616,9 +661,19 @@ static int production_users(const users_ctx *c, const char *tsdir, long only) {
     if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: %s: %s; no per-user outputs\n", tsdir, strerror(e));
     return 0;
   }
-  for (i = 0; i < n && rc >= 0 && !failed; i++) {
+  /* The loop starts at a place that moves with every system build, so that no user is always
+   * last when time runs short. */
+  start = n ? (int)(current_build(c->out, "system") % n) : 0;
+  for (j = 0; j < n && rc >= 0 && !failed; j++) {
+    i = (start + j) % n;
     if (only >= 0 && l[i].uid != only) continue;
-    one = user_child_mode() ? one_user(c, l[i].uid, l[i].path) : user_child(c, l[i].uid);
+    if (user_child_mode()) one = one_user(c, l[i].uid, l[i].path);
+    else {
+      long left = watchdog_left(); unsigned secs = USER_SECONDS;
+      if (left >= 0 && left - PRUNE_SECONDS < 1) { skip_users(l, n, start, j, only); rc = 1; break; }
+      if (left >= 0 && left - PRUNE_SECONDS < (long)secs) secs = (unsigned)(left - PRUNE_SECONDS);
+      one = user_child(c, l[i].uid, secs);
+    }
     if (one < 0) rc = -1;
     else if (one == 2) failed = 1;
     else if (one) rc = 1;
@@ -693,7 +748,16 @@ int main(int argc, char **argv) {
     production = 1;
     /* The whole run, Security.framework calls and the users' keychains included, is bounded: a
      * hang dies with nothing more published, and launchd's next run starts clean. */
-    watchdog_arm(120);
+    {
+      /* CA_CERTS_COMPILE_WATCHDOG (a test hook): fewer seconds than 120 for the watchdog */
+      const char *w = getenv("CA_CERTS_COMPILE_WATCHDOG"); long ws = w && *w ? atol(w) : 0;
+      if (ws > 0 && ws < 120) {
+        if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: CA_CERTS_COMPILE_WATCHDOG=%ld (a test hook) stands in for 120\n", ws);
+        watchdog_arm((unsigned)ws);
+      } else {
+        watchdog_arm(120);
+      }
+    }
 #else
     return usage("production mode (no --entries, --admin-plist, --system-plist or --user-plist) is not available in this build", NULL);
 #endif
@@ -811,7 +875,7 @@ int main(int argc, char **argv) {
     switch (production_users(&uc, tsdir, uid)) {
     case 0: break;
     case 1: wrc = -1; break;
-    case 2: wrc = -1; if (user_child_mode()) child_rc = 2; break;
+    case 2: wrc = -1; if (user_child_mode()) child_rc = CHILD_STOP_RUN; break;
     default: goto oom;
     }
   }
