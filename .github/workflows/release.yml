@@ -47,42 +47,17 @@ jobs:
         id: ver
         env:
           LOCAL_RELEASE: ${{ inputs.local_release }}
-          RECONCILE: ${{ inputs.reconcile }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          # spec: tests/release-workflow.sh -- release-mode.sh's contract only recognizes
-          #       LOCAL_RELEASE/GITHUB_EVENT_NAME (tests/release-mode-test.sh); a reconcile=true
-          #       dispatch must cut the same N+1 a human local_release=true dispatch would, so feed
-          #       it the LOCAL_RELEASE=true its contract already understands rather than teach it a
-          #       second, competing input.
-          effective_local_release="$LOCAL_RELEASE"
-          [ "$RECONCILE" = true ] && effective_local_release=true
-          mode="$(LOCAL_RELEASE="$effective_local_release" sh "$SHIPYARD_SCRIPTS/release-mode.sh")"
-          full="$(sh "$SHIPYARD_SCRIPTS/release-version.sh" --product ca-certs --mode "$mode")"
+          # spec: shipyard scripts/release-decision.sh -- the one publish decision: a new NSS release, a
+          #       local_release dispatch, a declared state no release carries, or own code changed since the
+          #       release carrying it; a reconcile dispatch is gated like a push
+          sh "$SHIPYARD_SCRIPTS/release-decision.sh" --product ca-certs --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/decision"
+          cat "$RUNNER_TEMP/decision"
+          get() { sed -n "s/^$1=//p" "$RUNNER_TEMP/decision"; }
+          full="$(get version)"; rel="$(get publish)"; mode="$(get mode)"
           [ -n "$full" ] || { echo "::error::no version derived"; exit 1; }
-          # spec: INGREDIENTS.md "Versioning" -- auto mode names the existing -mavericks.N once an NSS
-          #       release has shipped, so it publishes only a new NSS release; local mode is always N+1
-          rel=yes
-          if [ "$mode" != local ] && git rev-parse -q --verify "refs/tags/$full" >/dev/null; then rel=no; fi
-          case "$GITHUB_EVENT_NAME" in
-            push) [ "$GITHUB_REF" = refs/heads/main ] || rel=no ;;
-            workflow_dispatch) : ;;
-            *) rel=no ;;
-          esac
-          # spec: tests/release-workflow.sh -- a reconcile=true dispatch always lands in local mode
-          #       above, so without this gate it would always cut N+1 even when a push-triggered
-          #       release already published the exact declared state, double-cutting a release. A
-          #       human local_release=true dispatch stays ungated: choosing that by hand IS the
-          #       decision to publish.
-          if [ "$rel" = yes ] && [ "$RECONCILE" = true ]; then
-            digest="$(sh "$SHIPYARD_SCRIPTS/release-state.sh")"
-            answer="$(sh "$SHIPYARD_SCRIPTS/release-needed.sh" --digest "$digest" --version "$full")"
-            case "$answer" in
-              PUBLISH) : ;;
-              *) rel=no ;;
-            esac
-          fi
           { echo "full=$full"; echo "publish=$rel"; echo "mode=$mode"; } >> "$GITHUB_OUTPUT"
 
   # spec: shipyard conventions check 40c -- the derived version, its notes and the commit are checked on

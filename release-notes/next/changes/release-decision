@@ -1,0 +1,1 @@
+Releases now also publish when the trust compiler or other own code changes, not only on a new NSS release.

@@ -33,9 +33,21 @@ if grep -q 'GITHUB_REF_TYPE' "$W"; then
   fail "release.yml must not branch on GITHUB_REF_TYPE -- there is no tag-triggered path left to branch on"
 fi
 
-scenario "the ver step forces rel=no unless this run is a push to refs/heads/main or a workflow_dispatch"
-grep -q "refs/heads/main" "$W" || fail "the ver step must check GITHUB_REF against refs/heads/main"
-grep -qE '^[[:space:]]*workflow_dispatch\) : ;;' "$W" || fail "the ver step's guard must leave rel alone for workflow_dispatch"
+scenario "the ver step takes the publish decision from release-decision.sh and maps its outputs"
+VER_RUN="$(awk '/name: Derive version and release plan/{f=1} f&&/^  version-check:/{exit} f' "$W")"
+printf '%s\n' "$VER_RUN" | grep -qF 'release-decision.sh" --product ca-certs --repo "$GITHUB_REPOSITORY"' \
+  || fail "the ver step must call release-decision.sh --product ca-certs --repo \"\$GITHUB_REPOSITORY\""
+for v in LOCAL_RELEASE GH_TOKEN; do
+  printf '%s\n' "$VER_RUN" | grep -qE "^ +$v: " || fail "the ver step must pass $v in env:"
+done
+for o in version publish mode; do
+  printf '%s\n' "$VER_RUN" | grep -qF "get $o" || fail "the ver step must read the decision's $o= line"
+done
+printf '%s\n' "$VER_RUN" | grep -qF 'echo "full=$full"; echo "publish=$rel"; echo "mode=$mode"' \
+  || fail "the ver step must write full, publish and mode to GITHUB_OUTPUT: the jobs after it read those names"
+for dead in release-mode.sh release-version.sh release-needed.sh RECONCILE; do
+  if printf '%s\n' "$VER_RUN" | grep -qF "$dead"; then fail "the ver step must not hand-roll the decision: it still mentions $dead"; fi
+done
 
 scenario "the reconcile caller dispatches with reconcile=true, not shipyard's local_release=true default"
 grep -q 'dispatch-field: *reconcile=true' "$RECONCILE_W" \
@@ -49,19 +61,6 @@ awk '/^ *reconcile:$/{f=1;next} f && /default:/{print;exit}' "$W" | grep -q 'fal
   || fail "the reconcile input must default to false"
 awk '/^ *reconcile:$/{f=1;next} f && /description:/{print;exit}' "$W" | grep -q 'reconcile backstop' \
   || fail "the reconcile input's description should say it is set by the nightly reconcile backstop"
-
-scenario "the ver step gates rel=no on release-needed.sh only for the reconcile path, not for local_release"
-grep -q 'release-needed.sh' "$W" || fail "the ver step must call release-needed.sh"
-# spec: .github/workflows/release.yml -- the nearest 'if [' line above the release-needed.sh call
-#       is the one that actually guards it; it must test both rel and RECONCILE, so a plain
-#       local_release=true dispatch (RECONCILE=false) never reaches release-needed.sh and is never
-#       gated by it.
-GUARD_IF="$(awk '/release-needed\.sh/{print lastif; exit} /if \[/{lastif=$0}' "$W")"
-[ -n "$GUARD_IF" ] || fail "release-needed.sh must be called inside an if [ ... ]; then block"
-printf '%s\n' "$GUARD_IF" | grep -q 'RECONCILE' \
-  || fail "the if guarding release-needed.sh must test RECONCILE, not just rel -- otherwise a human local_release=true dispatch is gated by it too: $GUARD_IF"
-printf '%s\n' "$GUARD_IF" | grep -q 'rel' \
-  || fail "the if guarding release-needed.sh must also test rel=yes -- no point asking release-needed.sh about a run that already won't publish: $GUARD_IF"
 
 job() { awk -v j="  $1:" '$0 == j { f = 1; print; next } f && /^  [A-Za-z]/ { exit } f { print }' "$W"; }
 step_run() {  # print the run: | body of the step in job $1 whose header line matches $2
@@ -297,15 +296,13 @@ for j in on-mavericks on-macos modern-smoke; do
 done
 rm -rf "$ONB"; trap - EXIT
 
-scenario "the ver step, actually run: reconcile gates on release-needed.sh, local_release stays ungated, a failing lookup fails the step"
-# spec: .github/workflows/release.yml -- the scenario above only greps the guarding `if` line's
-#       text, so a mutation that leaves that text alone but breaks its EFFECT (a `case` arm that
-#       stops forcing rel=no, `|| true` swallowing a release-needed.sh failure, the gate relocated
-#       after publish= is computed, the reconcile-to-local-mode line deleted, GH_TOKEN dropped from
-#       the step's env:) still passes it. This scenario instead EXTRACTS the step's own env: names
-#       and run: text and executes them, so it fails on the effect, not just the wording.
-if [ -z "${SHIPYARD_SCRIPTS:-}" ] || [ ! -x "$SHIPYARD_SCRIPTS/release-state.sh" ] \
-   || [ ! -x "$SHIPYARD_SCRIPTS/release-needed.sh" ] || [ ! -x "$SHIPYARD_SCRIPTS/release-mode.sh" ]; then
+scenario "the ver step, actually run: a bot dispatch is gated on the declared state, a person's local_release is not, a failing lookup fails the step"
+# spec: .github/workflows/release.yml -- the scenario above only greps the step's text, so a mutation that
+#       leaves the wording alone but breaks its EFFECT (GH_TOKEN or LOCAL_RELEASE dropped from the
+#       step's env:, a failure swallowed) still passes it. This scenario instead EXTRACTS the step's own
+#       env: names and run: text and executes them, so it fails on the effect, not just the wording.
+if [ -z "${SHIPYARD_SCRIPTS:-}" ] || [ ! -f "$SHIPYARD_SCRIPTS/release-state.sh" ] \
+   || [ ! -f "$SHIPYARD_SCRIPTS/release-decision.sh" ]; then
   echo "release-workflow: SHIPYARD_SCRIPTS not set to an installed shipyard -- skipping the ver-step scenario" >&2
   exit 77
 fi
@@ -319,6 +316,8 @@ trap 'rm -rf "$SANDBOX"' EXIT
 #           (this test run may itself be verifying an uncommitted edit). .git comes along too:
 #           release-state.sh's upstream check runs `git ls-files` on build/derive-upstream-version.sh.
 cp -R "$R/." "$SANDBOX/repo"
+# spec: shipyard scripts/release-needed.sh --own-code -- the release carrying the declared state must be a tag here, to see what own code changed since it
+git -C "$SANDBOX/repo" tag v-test HEAD
 
 ENV_NAMES="$(awk '
   /^      - name: Derive version and release plan/ { instep=1 }
@@ -369,45 +368,44 @@ printf 'v-other\tfalse\tMavergreen-State: v1:sha256:%s\n' \
 
 out_field() { sed -n "s/^$2=//p" "$1" | tail -1; }   # $1=GITHUB_OUTPUT file  $2=key
 
-run_ver_step() {  # $1=out-file $2=LOCAL_RELEASE $3=RECONCILE $4=GH_TOKEN $5=releases-file $6=GH_FAKE_FAIL
-  outfile="$1"; want_local="$2"; want_reconcile="$3"; want_token="$4"; relfile="$5"; failflag="$6"
+run_ver_step() {  # $1=out-file $2=LOCAL_RELEASE $3=triggering actor $4=GH_TOKEN $5=releases-file $6=GH_FAKE_FAIL
+  outfile="$1"; want_local="$2"; want_actor="$3"; want_token="$4"; relfile="$5"; failflag="$6"
   : > "$outfile"
   env_args=""
   for name in $ENV_NAMES; do
     case "$name" in
       LOCAL_RELEASE) env_args="$env_args LOCAL_RELEASE=$want_local" ;;
-      RECONCILE)     env_args="$env_args RECONCILE=$want_reconcile" ;;
       GH_TOKEN)      env_args="$env_args GH_TOKEN=$want_token" ;;
     esac
   done
   ( cd "$SANDBOX/repo" && env $env_args \
-      PATH="$SANDBOX/bin:$PATH" GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/main \
+      PATH="$SANDBOX/bin:$PATH" GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/main GITHUB_TRIGGERING_ACTOR="$want_actor" GITHUB_REPOSITORY=Mavergreen/ca-certs RUNNER_TEMP="$SANDBOX" \
       GH_FAKE_RELEASES="$relfile" GH_FAKE_FAIL="$failflag" \
       GITHUB_OUTPUT="$outfile" sh "$SANDBOX/ver-step.sh" ) > "$outfile.log" 2>&1
   return $?
 }
 
-rcA=0; run_ver_step "$SANDBOX/out-A" false true dummy-token "$MATCH_RELEASES" 0 || rcA=$?
-[ "$rcA" -eq 0 ] || fail "reconcile=true with a release already carrying the digest: the ver step must still succeed, exited $rcA:
+rcA=0; run_ver_step "$SANDBOX/out-A" false "github-actions[bot]" dummy-token "$MATCH_RELEASES" 0 || rcA=$?
+[ "$rcA" -eq 0 ] || fail "a bot dispatch with a release already carrying the digest: the ver step must still succeed, exited $rcA:
 $(cat "$SANDBOX/out-A.log")"
 [ "$(out_field "$SANDBOX/out-A" publish)" = no ] \
-  || fail "reconcile=true with a release already carrying the digest must NOT publish (got publish=$(out_field "$SANDBOX/out-A" publish)) -- this is the double-cut this gate exists to stop"
+  || fail "a bot dispatch with a release already carrying the digest must NOT publish (got publish=$(out_field "$SANDBOX/out-A" publish)) -- this is the double-cut this gate exists to stop"
 
-rcB=0; run_ver_step "$SANDBOX/out-B" false true dummy-token "$NOMATCH_RELEASES" 0 || rcB=$?
-[ "$rcB" -eq 0 ] || fail "reconcile=true with no release carrying the digest: the ver step must succeed, exited $rcB:
+rcB=0; run_ver_step "$SANDBOX/out-B" false "github-actions[bot]" dummy-token "$NOMATCH_RELEASES" 0 || rcB=$?
+[ "$rcB" -eq 0 ] || fail "a bot dispatch with no release carrying the digest: the ver step must succeed, exited $rcB:
 $(cat "$SANDBOX/out-B.log")"
 [ "$(out_field "$SANDBOX/out-B" publish)" = yes ] \
-  || fail "reconcile=true with no release carrying the digest must publish (got publish=$(out_field "$SANDBOX/out-B" publish))"
+  || fail "a bot dispatch with no release carrying the digest must publish (got publish=$(out_field "$SANDBOX/out-B" publish))"
 [ "$(out_field "$SANDBOX/out-B" full)" = "$EXPECT_FULL" ] \
-  || fail "reconcile=true must still cut local mode (N+1): expected full=$EXPECT_FULL, got $(out_field "$SANDBOX/out-B" full)"
+  || fail "a bot dispatch must cut local mode (N+1): expected full=$EXPECT_FULL, got $(out_field "$SANDBOX/out-B" full)"
 
-rcC=0; run_ver_step "$SANDBOX/out-C" true false dummy-token "$MATCH_RELEASES" 0 || rcC=$?
+rcC=0; run_ver_step "$SANDBOX/out-C" true someone dummy-token "$MATCH_RELEASES" 0 || rcC=$?
 [ "$rcC" -eq 0 ] || fail "a human local_release=true dispatch must succeed, exited $rcC:
 $(cat "$SANDBOX/out-C.log")"
 [ "$(out_field "$SANDBOX/out-C" publish)" = yes ] \
   || fail "a human local_release=true dispatch must stay ungated even when a release already carries the digest (got publish=$(out_field "$SANDBOX/out-C" publish))"
 
-rcD=0; run_ver_step "$SANDBOX/out-D" false true dummy-token "$NOMATCH_RELEASES" 1 || rcD=$?
-[ "$rcD" -ne 0 ] || fail "reconcile=true with a failing release-needed.sh lookup must fail the ver step, not silently continue and publish"
+rcD=0; run_ver_step "$SANDBOX/out-D" false "github-actions[bot]" dummy-token "$NOMATCH_RELEASES" 1 || rcD=$?
+[ "$rcD" -ne 0 ] || fail "a bot dispatch with a failing release lookup must fail the ver step, not silently continue and publish"
 
 echo "release-workflow: ok"
