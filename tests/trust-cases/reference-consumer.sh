@@ -2,7 +2,7 @@
 # platform: host-agnostic
 #   usage: sh tests/trust-cases/reference-consumer.sh STORE CHAIN
 #          The consumer rule (README, "Consumer cases") over an OpenSSL 3 CLI (lib.sh's tc_openssl),
-#          to prove the consumer table. STORE is a compiled build (format, deny, keychain-anchors.pem,
+#          to prove the consumer table. STORE is a compiled build, format 1 or 2 (format, deny, keychain-anchors.pem,
 #          bundle-anchors.pem); CHAIN is the PEM chain a server sends for trust-case.test, leaf first.
 #          Prints "accept" (exit 0) or "refuse untrusted|denied|store-broken" (exit 1). Silent on
 #          stderr, but for a broken store: one line naming STORE/format, STORE/deny, or the anchor
@@ -20,9 +20,13 @@ refuse() { echo "refuse $1"; exit 1; }
 broken() { echo "trust store unusable: $1" >&2; refuse store-broken; }
 
 [ -r "$S/format" ] || broken "$S/format"
-[ "$(sed -n 1p "$S/format")" = "mavergreen-trust 1" ] || broken "$S/format"
+case "$(sed -n 1p "$S/format")" in
+  "mavergreen-trust 1") lines='sha256 [0-9a-f]{64}|sha1 [0-9a-f]{40}' ;;
+  "mavergreen-trust 2") lines='sha256 [0-9a-f]{64}|sha1 [0-9a-f]{40}|tbs-sha256 [0-9a-f]{64}' ;;
+  *) broken "$S/format" ;;
+esac
 [ -r "$S/deny" ] || broken "$S/deny"
-if LC_ALL=C sed -e '/^#/d' -e '/^$/d' "$S/deny" | LC_ALL=C grep -qvE '^(sha256 [0-9a-f]{64}|sha1 [0-9a-f]{40})$'; then
+if LC_ALL=C sed -e '/^#/d' -e '/^$/d' "$S/deny" | LC_ALL=C grep -qvE "^($lines)\$"; then
   broken "$S/deny"
 fi
 
@@ -50,7 +54,13 @@ denied() { # cert.pem
     fp="$("$OPENSSL" dgst -"$alg" -r "$der" | cut -d' ' -f1)"
     grep -qx "$alg $fp" "$S/deny" && return 0
   done
-  return 1
+  # spec: CONSUMER.md rule 2 -- tbs-sha256 hashes the tbsCertificate as the certificate's own bytes
+  #       hold it, so it is read from the PEM block, not from the re-encoding above.
+  grep -q '^tbs-sha256 ' "$S/deny" || return 1
+  sed '/^-----/d' "$1" | "$OPENSSL" enc -d -base64 > "$W/raw.der" 2> /dev/null || return 1
+  tc_tbs "$W/raw.der" > "$W/tbs.der" || return 1
+  fp="$("$OPENSSL" dgst -sha256 -r "$W/tbs.der" | cut -d' ' -f1)"
+  grep -qx "tbs-sha256 $fp" "$S/deny"
 }
 for c in "$W"/chain.*.pem; do denied "$c" && refuse denied; done
 

@@ -45,7 +45,15 @@ while read -r name k1 sha256 k2 sha1 iss; do
       "$OPENSSL" asn1parse -inform DER -in "$C/$name.der" -strparse "$sig" -noout -out "$T/sig.der" 2> /dev/null
       "$OPENSSL" dgst -sha256 -verify "$T/own.pub" -signature "$T/sig.der" "$T/tbs.der" > /dev/null 2>&1 \
         || fail "$name: SUMS says own-key, but its own key does not verify it" ;;
-    *) fail "certs/SUMS: $name has no self-signed, own-key or issued-by:" ;;
+    variant-of:*) # i1's tbsCertificate, byte for byte, in other outer bytes; the .pem holds those bytes
+      of="${iss#variant-of:}"
+      sed '/^-----/d' "$C/$name.pem" | "$OPENSSL" enc -d -base64 > "$T/raw.der"
+      cmp -s "$T/raw.der" "$C/$name.der" || fail "$name: SUMS says variant-of:$of, but $name.pem does not hold $name.der's bytes"
+      ! cmp -s "$C/$name.der" "$C/$of.der" || fail "$name: SUMS says variant-of:$of, but it is $of's bytes"
+      tc_tbs "$C/$name.der" > "$T/tbs.v" || fail "$name: no tbsCertificate"
+      tc_tbs "$C/$of.der" > "$T/tbs.o" || fail "$of: no tbsCertificate"
+      cmp -s "$T/tbs.v" "$T/tbs.o" || fail "$name: SUMS says variant-of:$of, but its tbsCertificate is not $of's" ;;
+    *) fail "certs/SUMS: $name has no self-signed, own-key, issued-by: or variant-of:" ;;
   esac
   n=$((n + 1))
 done < "$C/SUMS"
