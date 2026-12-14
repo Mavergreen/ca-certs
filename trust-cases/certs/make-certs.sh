@@ -1,6 +1,6 @@
 #!/bin/sh
 # platform: host-agnostic
-#   usage: sh tests/trust-cases/certs/make-certs.sh [--plists-only] [OUTDIR]
+#   usage: sh trust-cases/certs/make-certs.sh [--plists-only] [OUTDIR]
 #          Regenerates the trust case tables' certificates into OUTDIR (default: this directory) with an
 #          OpenSSL 3.4 or later (tc_openssl): roots r1 and r2; i1, a CA under r1; leaves leaf-r1, leaf-i1
 #          and leaf-r2 (SAN DNS:trust-case.test, serverAuth); r3 and r4, signed by their own keys with

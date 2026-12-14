@@ -1,7 +1,7 @@
 # ca-certs-compile
 
 The compiler's command line, test-only flags and environment hooks. Consumers need none of this: they
-never run the compiler (rule 7 of `tests/trust-cases/CONSUMER.md`).
+never run the compiler (rule 7 of `trust-cases/CONSUMER.md`).
 
     ca-certs-compile [--uid N] [--out DIR]
 

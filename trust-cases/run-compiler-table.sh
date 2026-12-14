@@ -1,6 +1,6 @@
 #!/bin/sh
 # platform: host-agnostic
-#   usage: sh tests/trust-cases/run-compiler-table.sh [--table DIR] COMPILER [ARGS...]
+#   usage: sh trust-cases/run-compiler-table.sh [--table DIR] COMPILER [ARGS...]
 #          Runs every compiler case (README, "Compiler cases") against COMPILER [ARGS...], called as
 #            COMPILER [ARGS...] --entries FILE --bundle PATH --distrust DIR --blocked DIR --out DIR
 #                     [--admin-plist FILE --admin-certs DIR] [--system-plist FILE --system-certs DIR] [--uid N [--user-plist FILE --user-certs DIR]]

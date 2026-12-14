@@ -1,10 +1,10 @@
 #!/bin/sh
 # platform: host-agnostic
-# spec: tests/trust-cases/README -- the shared trust case tables hold together: their certificates are what certs/SUMS says
+# spec: trust-cases/README -- the shared trust case tables hold together: their certificates are what certs/SUMS says
 set -eu
 R="$(cd "$(dirname "$0")/.." && pwd)"
 . "$R/tests/lib/assert.sh"
-TC="$R/tests/trust-cases"
+TC="$R/trust-cases"
 [ -f "$TC/lib.sh" ] || fail "no $TC/lib.sh"
 . "$TC/lib.sh"
 OPENSSL="$(tc_openssl)" || fail "no OpenSSL 3 to check the tables with"
