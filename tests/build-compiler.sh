@@ -58,4 +58,16 @@ if grep -q -- '-DCMAKE_[A-Z]*_COMPILER=' "$T/log"; then fail 'Linux must use the
 grep -q '^lipo -create ' "$T/log" || fail 'must merge the slices with clang22 llvm-lipo'
 grep '^hostcc ' "$T/log" | grep -q 'core\.c' || fail 'compile-host must build the portable core'
 if grep '^hostcc ' "$T/log" | grep -q 'macos_'; then fail 'compile-host must leave out the macOS-only reader, which needs Security.framework'; fi
+scenario "on a Mac, a failing cc-env.sh fails the slice before CMake runs, though its output would set CC"
+mkdir -p "$T/mac/bin"
+cp "$T/bin/shipyard-cmake" "$T/mac/bin/"
+printf '#!/bin/sh\necho Darwin\n' > "$T/mac/bin/uname"
+printf '#!/bin/sh\necho 10.9.5\n' > "$T/mac/bin/sw_vers"
+printf '#!/bin/sh\necho "CC=/stand-in/clang; export CC"\nexit 3\n' > "$T/shipyard/scripts/cc-env.sh"
+chmod +x "$T/mac/bin/"*
+: > "$T/maclog"
+rc=0; PATH="$T/mac/bin:$PATH" SHIPYARD_SCRIPTS="$T/shipyard/scripts" MAVERICKS_ROOT="$T/repo" \
+  MAVERICKS_BUILD_ROOT="$T/macwork" COMPILER_LOG="$T/maclog" sh "$T/repo/build/build-compiler.sh" >/dev/null 2>"$T/macerr" || rc=$?
+[ "$rc" != 0 ] || fail "build-compiler.sh must fail when cc-env.sh does"
+[ ! -s "$T/maclog" ] || fail "CMake must not run after cc-env.sh failed: $(cat "$T/maclog")"
 echo 'build-compiler: ok'
