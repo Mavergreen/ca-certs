@@ -936,6 +936,47 @@ if [ "$darwin" = yes ]; then
     [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "production_keychain_copies_cleared: exit $rc: $(cat "$T/err")"
     [ ! -e "$O/.tmp-keychains" ] || fail "production_keychain_copies_cleared: $O/.tmp-keychains still there: $(ls -R "$O/.tmp-keychains")"
     echo "ok production_keychain_copies_cleared"
+
+    scenario "production_user_keychain_budget: each user's keychains share one budget, 32 files and 64 MiB in all; a hard link to a keychain already read is not read again; past the budget, one stderr line and the rest are skipped, and the run goes on"
+    tsplist "$UP" "$(tsentry "$T/kc.der" '<array/>')"
+    kbudget() {
+      what="$1" lines="$2" grepfor="$3"
+      rc=0; ( CA_CERTS_USER_HOME="$H"; export CA_CERTS_USER_HOME; prod "$O" --uid "$me" ) || rc=$?
+      [ "$rc" = 0 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = "$lines" ] || fail "production_user_keychain_budget: $what: exit $rc: $(cat "$T/err")"
+      [ -z "$grepfor" ] || grep -qF "$grepfor" "$T/err" || fail "production_user_keychain_budget: $what: stderr: $(cat "$T/err")"
+      grep -qF "$body" "$O/uid/$me/current/keychain-anchors.pem" || fail "production_user_keychain_budget: $what: the first keychain not read"
+      [ ! -e "$O/.tmp-keychains" ] || fail "production_user_keychain_budget: $what: $O/.tmp-keychains left behind"
+    }
+    K="$H/Library/Keychains"
+    mkdir -p "$K"; cp "$SCA" "$K/a.keychain"
+    i=0; while [ "$i" -lt 40 ]; do ln "$K/a.keychain" "$K/l$i.keychain"; i=$((i + 1)); done
+    kbudget "40 hard links to one keychain" 0 ""
+    rm -f "$K"/*
+    i=10; while [ "$i" -lt 43 ]; do cp "$SCA" "$K/a$i.keychain"; i=$((i + 1)); done
+    kbudget "33 keychains" 1 "$K/a42.keychain: past uid $me's keychain budget (32 files, 64 MiB)"
+    rm -f "$K"/*
+    cp "$SCA" "$K/a.keychain"
+    # platform: dd with count=0 and seek makes a file of that size without writing its bytes (sparse where the file system allows)
+    dd if=/dev/zero of="$K/b.keychain" bs=1 count=0 seek=34603008 2>/dev/null && dd if=/dev/zero of="$K/c.keychain" bs=1 count=0 seek=34603008 2>/dev/null \
+      || fail "production_user_keychain_budget: dd"
+    kbudget "two 33 MiB keychains" 1 "$K/c.keychain: past uid $me's keychain budget (32 files, 64 MiB)"
+    echo "ok production_user_keychain_budget"
+
+    scenario "production_keychain_budget_contained: a user whose keychains overrun the budget doesn't hold back a later user's output in the same run"
+    vu="$(dscl . -list /Users UniqueID | awk -v me="$me" '$2 > me { print $1 }' | head -n 1)"
+    if [ -n "$vu" ]; then
+      vuid="$(id -u "$vu")"
+      vguid="$(dscl . -read "/Users/$vu" GeneratedUID | sed 's/^GeneratedUID: *//')"
+      i=0; while [ "$i" -lt 40 ]; do ln "$K/a.keychain" "$K/l$i.keychain"; i=$((i + 1)); done
+      tsplist "$TS/$vguid.plist" "$(tsentry "$FX/root2.der" "$DENY")"
+      rc=0; ( CA_CERTS_USER_HOME="$H"; export CA_CERTS_USER_HOME; prod "$O" ) || rc=$?
+      [ "$rc" = 0 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "past uid $me's keychain budget" "$T/err" \
+        || fail "production_keychain_budget_contained: exit $rc: $(cat "$T/err")"
+      grep -qx "sha256 $(fp sha256 "$FX/root2.der")" "$O/uid/$vuid/current/deny" \
+        || fail "production_keychain_budget_contained: uid/$vuid lacks the Deny of its user (uid $vuid, after uid $me)"
+      echo "ok production_keychain_budget_contained"
+    fi
+    rm -rf "$H"; rm -f "$TS"/*
   fi
 
   scenario "production_strays_removed: production removes a uid/ entry no writer makes and no consumer reads (uid/0501, a crash's uid/<n>.tmp), on every macOS"

@@ -36,8 +36,9 @@ int user_plist_xml(const char *path, uint8_t **xml, size_t *n, struct stat *st, 
 /* The user's keychain files, each ~/Library/Keychains/<name>.keychain (the home from getpwuid, or
  * the test hook CA_CERTS_USER_HOME), in name order: when ~/Library and ~/Library/Keychains are real
  * directories uid owns (user_keychain_dir_enter), each keychain opened without following a symlink
- * that fstat shows to be a regular file owned by uid (user_keychain_ok), and no larger than
- * KEYCHAIN_MAX, is copied (up to its fstat size) into OUTROOT/.tmp-keychains (keychain_tmp_open,
+ * that fstat shows to be a regular file owned by uid (user_keychain_ok), no larger than
+ * KEYCHAIN_MAX and within the user's budget (keychain_budget_take: a file already read is skipped;
+ * past the budget, one stderr line and the rest are skipped), is copied (up to its fstat size) into OUTROOT/.tmp-keychains (keychain_tmp_open,
  * under the writer's lock), and the copy's certificates go through sec_keychain_certs to cb (which
  * copies what it keeps; nonzero stops). A home, a directory or a keychain that can't be read, or
  * fails those checks, is skipped (only CA_CERTS_COMPILE_DEBUG=1 says so); one too large, or a

@@ -2388,6 +2388,34 @@ out:
   return ok;
 }
 
+/* Each user's keychains share one budget: KEYCHAIN_FILES_MAX files and KEYCHAIN_MAX bytes in all,
+ * and a file already taken (same dev and inode: a hard link) is never taken again. */
+static int t_keychain_budget(void) {
+  keychain_budget b; struct stat st; int i;
+  if (KEYCHAIN_FILES_MAX != 32) return 0;
+  memset(&st, 0, sizeof st);
+  keychain_budget_init(&b);
+  st.st_dev = 1; st.st_ino = 7; st.st_size = 1000;
+  if (keychain_budget_take(&b, &st) != KB_TAKE) return 0;
+  for (i = 0; i < 100; i++) if (keychain_budget_take(&b, &st) != KB_SEEN) return 0;   /* links */
+  st.st_dev = 2;                                                                  /* same inode, other device */
+  if (keychain_budget_take(&b, &st) != KB_TAKE) return 0;
+  for (i = 0; i < KEYCHAIN_FILES_MAX - 2; i++) {
+    st.st_ino = 100 + i;
+    if (keychain_budget_take(&b, &st) != KB_TAKE) return 0;
+  }
+  st.st_ino = 99999;
+  if (keychain_budget_take(&b, &st) != KB_SPENT) return 0;                        /* the 33rd file */
+  keychain_budget_init(&b);
+  st.st_ino = 1; st.st_size = KEYCHAIN_MAX / 2;
+  if (keychain_budget_take(&b, &st) != KB_TAKE) return 0;
+  st.st_ino = 2;
+  if (keychain_budget_take(&b, &st) != KB_TAKE) return 0;                         /* exactly KEYCHAIN_MAX */
+  st.st_ino = 3; st.st_size = 1;
+  if (keychain_budget_take(&b, &st) != KB_SPENT) return 0;                        /* one byte over, in all */
+  return 1;
+}
+
 /* keychain_tmp_open fails silently, leaving errno saying why, so its caller's line is the only one. */
 static int t_keychain_tmp_open_quiet(void) {
   char d[] = "/tmp/cakq.XXXXXX", f[256], dir[512], e[] = "/tmp/cakqe.XXXXXX", got[200];
@@ -2561,6 +2589,7 @@ int main(int argc, char **argv) {
   RUN(keychain_dir_owned_real);
   RUN(keychain_copy_bounded);
   RUN(keychain_tmp_cleared);
+  RUN(keychain_budget);
   RUN(keychain_tmp_open_quiet);
   RUN(watchdog_exits);
   RUN(remove_uid_if_error_one_line);

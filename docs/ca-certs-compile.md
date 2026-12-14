@@ -14,7 +14,10 @@ nothing more. A user plist that can't be read for any reason but `ENOENT` (or, n
 or that isn't a regular file, fails the run the same way, and that user's previous build stays current.
 A user's keychains are read from copies in `DIR/.tmp-keychains`, made and removed under the output
 lock; each run first removes any a killed run left. A keychain over 64 MiB is not read, with one
-stderr line, and neither are that user's keychains when the copies can't be made.
+stderr line, and neither are that user's keychains when the copies can't be made. Each user's
+keychains share one budget: 32 files and 64 MiB in all (a user has a handful of keychains, a few MB
+each). A second name for a file already read (a hard link) is skipped. Past the budget, one stderr
+line names the first keychain not read, and the rest of that user's keychains are skipped.
 Production mode takes only an absolute `--out` and `CA_CERTS_TREE`: a relative one is one stderr line
 and exit 1.
 The LaunchDaemon sends stderr to `var/log/ca-certs-compile.log` in the installed tree. When a run's

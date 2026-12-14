@@ -113,6 +113,8 @@ static int cmp_name(const void *a, const void *b) {
 int user_keychain_candidates(long uid, const char *outroot, int (*cb)(span der, void *ctx), void *ctx) {
   struct passwd *pw; const char *home, *hook; char dir[2048], copy[4200], tmp[4096];
   DIR *d; struct dirent *de; char **names = NULL, **nn; int cnt = 0, cap = 0, i, rc = 0, cwd = -1, lk = -1;
+  keychain_budget budget;
+  keychain_budget_init(&budget);
   errno = 0;
   if (!(pw = getpwuid((uid_t)uid)) || !pw->pw_dir || !*pw->pw_dir) {
     if (debugging()) fprintf(stderr, "ca-certs-compile: debug: uid %ld has no home; no keychain candidates\n", uid);
@@ -168,6 +170,18 @@ int user_keychain_candidates(long uid, const char *outroot, int (*cb)(span der, 
       close(fd);
       continue;
     }
+    switch (keychain_budget_take(&budget, &st)) {
+    case KB_TAKE: break;
+    case KB_SEEN:
+      if (debugging()) fprintf(stderr, "ca-certs-compile: debug: %s/%s: a keychain already read; skipped\n", dir, names[i]);
+      close(fd);
+      continue;
+    default:
+      fprintf(stderr, "ca-certs-compile: %s/%s: past uid %ld's keychain budget (%d files, %ld MiB); it and the rest not read\n",
+              dir, names[i], uid, KEYCHAIN_FILES_MAX, KEYCHAIN_MAX >> 20);
+      close(fd);
+      goto done;
+    }
     if (lk < 0 && (lk = keychain_tmp_open(outroot, tmp, sizeof tmp)) < 0) {
       fprintf(stderr, "ca-certs-compile: %s/.tmp-keychains: %s; uid %ld's keychains not read\n", outroot, strerror(errno), uid);
       close(fd);
@@ -182,6 +196,7 @@ int user_keychain_candidates(long uid, const char *outroot, int (*cb)(span der, 
     if (sec_keychain_certs(copy, cb, ctx)) rc = -1;
     unlink(copy);
   }
+done:
   for (i = 0; i < cnt; i++) free(names[i]);
   free(names);
 out:
