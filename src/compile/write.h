@@ -59,10 +59,10 @@ int run_limited(const char *path, char *const argv[], unsigned secs, int *status
 long watchdog_left(void);
 
 /* A user's child's wait status, read: CR_OK (exit 0), CR_STOP (exit CHILD_STOP_RUN: a user's file
- * couldn't be read, so the run stops), CR_USAGE (exit 2: it rejected its arguments), CR_FAILED
- * (any other exit), or CR_DIED (a signal). */
+ * couldn't be read, so the run stops), CR_USAGE (exit 2: it rejected its arguments), CR_NOEXEC
+ * (exit 127: run_limited couldn't exec it), CR_FAILED (any other exit), or CR_DIED (a signal). */
 #define CHILD_STOP_RUN 3
-enum { CR_OK, CR_FAILED, CR_STOP, CR_USAGE, CR_DIED };
+enum { CR_OK, CR_FAILED, CR_STOP, CR_USAGE, CR_DIED, CR_NOEXEC };
 int child_result(int wait_status);
 
 /* The number of the build OUTROOT/SUB/current names (build-<n>), or 0 when there is none. */

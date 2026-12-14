@@ -606,6 +606,9 @@ static int user_child(const users_ctx *c, long uid, unsigned secs) {
     case CR_USAGE:
       fprintf(stderr, "ca-certs-compile: uid %ld: its run rejected its arguments; uid/%ld kept as it was\n", uid, uid);
       return 1;
+    case CR_NOEXEC:
+      fprintf(stderr, "ca-certs-compile: uid %ld: its run could not start; uid/%ld kept as it was\n", uid, uid);
+      return 1;
     default: break;
     }
   }

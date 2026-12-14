@@ -305,6 +305,7 @@ int child_result(int st) {
   case 0: return CR_OK;
   case 2: return CR_USAGE;
   case CHILD_STOP_RUN: return CR_STOP;
+  case 127: return CR_NOEXEC;
   default: return CR_FAILED;
   }
 }

@@ -2602,6 +2602,10 @@ static int t_child_result(void) {
     CHECK(child_result(got) == (st == 0 ? CR_OK : st == 2 ? CR_USAGE : st == 3 ? CR_STOP : CR_FAILED));
   }
   fflush(NULL);
+  if ((p = fork()) == 0) _exit(127);                 /* run_limited's child whose exec failed */
+  if (p < 0 || waitpid(p, &st, 0) != p) return 0;
+  CHECK(child_result(st) == CR_NOEXEC);
+  fflush(NULL);
   if ((p = fork()) == 0) { raise(SIGKILL); _exit(0); }
   if (p < 0 || waitpid(p, &st, 0) != p) return 0;
   CHECK(child_result(st) == CR_DIED);
