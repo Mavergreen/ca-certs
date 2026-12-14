@@ -1637,7 +1637,7 @@ static int t_plist_nonhex_key_ignored(void) {
 
 /* Parses body for domain dom with candidates; 0 and es set, or -1. */
 static int ts_parse(const char *body, enum domain dom, span *cand, int nc, entries *es);
-/* C3: Apple looks a certificate up by its uppercase hex SHA-1, exactly (CFDictionaryGetValue on
+/* Apple looks a certificate up by its uppercase hex SHA-1, exactly (CFDictionaryGetValue on
  * SecTrustSettingsCertHashStrFromData's string). A lowercase or mixed-case key never matches:
  * it adds nothing and is not malformed. */
 static int t_plist_lowercase_key_ignored(void) {
@@ -1671,7 +1671,7 @@ static const char DEFAULT_REC[] =
   "<key>kSecTrustRecordDefaultRootCert</key>\n<dict>\n<key>issuerName</key><data></data>"
   "<key>modDate</key><date>2026-12-13T00:00:00Z</date><key>serialNumber</key><data></data>%s</dict>\n";
 
-/* I2: the trustList key kSecTrustRecordDefaultRootCert is the domain's default-root record. */
+/* The trustList key kSecTrustRecordDefaultRootCert is the domain's default-root record. */
 static int t_plist_default_root_record(void) {
   char body[16384], t[512]; entries es; resolved r; span cand[1];
   snprintf(t, sizeof t, "<key>trustSettings</key><array><dict>%s<key>kSecTrustSettingsResult</key>"
@@ -2278,7 +2278,7 @@ static int t_remove_uid_removes_dir(void) {
   return ok;
 }
 
-/* I3: a user's keychain is read (as root) only when lstat shows a regular file that user owns:
+/* A user's keychain is read (as root) only when its status shows a regular file that user owns:
  * not a symlink, a FIFO or a directory, and not another user's file. */
 static int t_keychain_file_owned_regular(void) {
   char d[] = "/tmp/cakc.XXXXXX", f[256], l[256], sub[256], fifo[256]; struct stat st; FILE *fp; int ok = 0;
