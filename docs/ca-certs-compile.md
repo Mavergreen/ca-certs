@@ -13,11 +13,18 @@ under a 120-second watchdog: a run that outlives it writes one stderr line and e
 nothing more. A user plist that can't be read for any reason but `ENOENT` (or, not as root, `EACCES`),
 or that isn't a regular file, fails the run the same way, and that user's previous build stays current.
 A user's keychains are read from copies in `DIR/.tmp-keychains`, made and removed under the output
-lock; each run first removes any a killed run left. A keychain over 64 MiB is not read, with one
-stderr line, and neither are that user's keychains when the copies can't be made. Each user's
-keychains share one budget: 32 files and 64 MiB in all (a user has a handful of keychains, a few MB
-each). A second name for a file already read (a hard link) is skipped. Past the budget, one stderr
-line names the first keychain not read, and the rest of that user's keychains are skipped.
+lock; each run first removes any a killed run left. Each user's keychains share one budget (a user has a
+handful of keychains, a few MB each, holding tens of certificates):
+- at most 256 `*.keychain` names are considered, in the directory's order, before any is sorted or
+  opened; past that, one stderr line;
+- a second name for a file already read (a hard link) is skipped;
+- a keychain over 64 MiB is not read, and one stderr line names the first such file;
+- at most 32 files and 64 MiB are read in all; past that, one stderr line names the first keychain
+  not read, and the rest are skipped;
+- at most 1024 certificates are taken in all; past that, one stderr line names the user, and the
+  rest are skipped.
+
+When the copies can't be made, that user's keychains are not read, with one stderr line.
 Production mode takes only an absolute `--out` and `CA_CERTS_TREE`: a relative one is one stderr line
 and exit 1.
 The LaunchDaemon sends stderr to `var/log/ca-certs-compile.log` in the installed tree. When a run's

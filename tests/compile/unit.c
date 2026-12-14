@@ -2414,6 +2414,24 @@ static int t_keychain_budget(void) {
   if (keychain_budget_take(&b, &st) != KB_TAKE) return 0;                         /* exactly KEYCHAIN_MAX */
   st.st_ino = 3; st.st_size = 1;
   if (keychain_budget_take(&b, &st) != KB_SPENT) return 0;                        /* one byte over, in all */
+  /* a file over KEYCHAIN_MAX is never read; it counts as a file, and once seen is seen */
+  keychain_budget_init(&b);
+  st.st_ino = 1; st.st_size = (off_t)KEYCHAIN_MAX + 1;
+  if (keychain_budget_take(&b, &st) != KB_TOOBIG || b.n != 1 || b.bytes != 0) return 0;
+  if (keychain_budget_take(&b, &st) != KB_SEEN) return 0;
+  for (i = 0; i < KEYCHAIN_FILES_MAX - 1; i++) {
+    st.st_ino = 10 + i;
+    if (keychain_budget_take(&b, &st) != KB_TOOBIG) return 0;
+  }
+  st.st_ino = 99; st.st_size = 1;
+  if (keychain_budget_take(&b, &st) != KB_SPENT) return 0;                        /* 32 files, all too big */
+  /* at most KEYCHAIN_CERTS_MAX certificates in all */
+  if (KEYCHAIN_CERTS_MAX != 1024) return 0;
+  keychain_budget_init(&b);
+  for (i = 0; i < KEYCHAIN_CERTS_MAX; i++) if (!keychain_budget_cert(&b)) return 0;
+  if (keychain_budget_cert(&b) || keychain_budget_cert(&b)) return 0;
+  /* at most KEYCHAIN_NAMES_MAX names considered */
+  if (KEYCHAIN_NAMES_MAX != 256) return 0;
   return 1;
 }
 

@@ -80,10 +80,21 @@ int keychain_budget_take(keychain_budget *b, const struct stat *st) {
   int i;
   for (i = 0; i < b->n; i++)
     if (b->seen[i].dev == st->st_dev && b->seen[i].ino == st->st_ino) return KB_SEEN;
-  if (b->n == KEYCHAIN_FILES_MAX || st->st_size > (off_t)KEYCHAIN_MAX - b->bytes) return KB_SPENT;
+  if (b->n == KEYCHAIN_FILES_MAX) return KB_SPENT;
+  if (keychain_too_big(st->st_size)) {
+    b->seen[b->n].dev = st->st_dev; b->seen[b->n].ino = st->st_ino; b->n++;
+    return KB_TOOBIG;
+  }
+  if (st->st_size > (off_t)KEYCHAIN_MAX - b->bytes) return KB_SPENT;
   b->seen[b->n].dev = st->st_dev; b->seen[b->n].ino = st->st_ino; b->n++;
   b->bytes += st->st_size;
   return KB_TAKE;
+}
+
+int keychain_budget_cert(keychain_budget *b) {
+  if (b->certs >= KEYCHAIN_CERTS_MAX) return 0;
+  b->certs++;
+  return 1;
 }
 
 int keychain_copy(int fd, off_t size, const char *dir, char *out, size_t outn) {

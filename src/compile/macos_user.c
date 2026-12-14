@@ -110,10 +110,19 @@ static int cmp_name(const void *a, const void *b) {
   return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
+/* cb, for at most KEYCHAIN_CERTS_MAX certificates in all: past that, it stops the keychain's
+ * certificates with full set. */
+struct capctx { int (*cb)(span der, void *ctx); void *ctx; keychain_budget *b; int full; };
+static int cert_cb(span der, void *ctx) {
+  struct capctx *c = ctx;
+  if (!keychain_budget_cert(c->b)) { c->full = 1; return 1; }
+  return c->cb(der, c->ctx);
+}
+
 int user_keychain_candidates(long uid, const char *outroot, int (*cb)(span der, void *ctx), void *ctx) {
   struct passwd *pw; const char *home, *hook; char dir[2048], copy[4200], tmp[4096];
   DIR *d; struct dirent *de; char **names = NULL, **nn; int cnt = 0, cap = 0, i, rc = 0, cwd = -1, lk = -1;
-  keychain_budget budget;
+  keychain_budget budget; struct capctx certs;
   keychain_budget_init(&budget);
   errno = 0;
   if (!(pw = getpwuid((uid_t)uid)) || !pw->pw_dir || !*pw->pw_dir) {
@@ -144,6 +153,10 @@ int user_keychain_candidates(long uid, const char *outroot, int (*cb)(span der, 
   while ((de = readdir(d))) {
     size_t l = strlen(de->d_name); char *s;
     if (de->d_name[0] == '.' || l <= 9 || strcmp(de->d_name + l - 9, ".keychain") != 0) continue;
+    if (cnt == KEYCHAIN_NAMES_MAX) {
+      fprintf(stderr, "ca-certs-compile: %s: over %d keychain names; the rest not read\n", dir, KEYCHAIN_NAMES_MAX);
+      break;
+    }
     if (cnt == cap) {
       int nc = cap ? cap * 2 : 8;
       if (!(nn = realloc(names, (size_t)nc * sizeof *nn))) { rc = -1; break; }
@@ -165,13 +178,14 @@ int user_keychain_candidates(long uid, const char *outroot, int (*cb)(span der, 
       if (fd >= 0) close(fd);
       continue;
     }
-    if (keychain_too_big(st.st_size)) {
-      fprintf(stderr, "ca-certs-compile: %s/%s: over %ld MiB; not read\n", dir, names[i], KEYCHAIN_MAX >> 20);
-      close(fd);
-      continue;
-    }
     switch (keychain_budget_take(&budget, &st)) {
     case KB_TAKE: break;
+    case KB_TOOBIG:
+      if (!budget.said_too_big)
+        fprintf(stderr, "ca-certs-compile: %s/%s: over %ld MiB; not read\n", dir, names[i], KEYCHAIN_MAX >> 20);
+      budget.said_too_big = 1;
+      close(fd);
+      continue;
     case KB_SEEN:
       if (debugging()) fprintf(stderr, "ca-certs-compile: debug: %s/%s: a keychain already read; skipped\n", dir, names[i]);
       close(fd);
@@ -193,7 +207,16 @@ int user_keychain_candidates(long uid, const char *outroot, int (*cb)(span der, 
       continue;
     }
     close(fd);
-    if (sec_keychain_certs(copy, cb, ctx)) rc = -1;
+    certs.cb = cb; certs.ctx = ctx; certs.b = &budget; certs.full = 0;
+    if (sec_keychain_certs(copy, cert_cb, &certs)) {
+      if (!certs.full) rc = -1;
+      else {
+        fprintf(stderr, "ca-certs-compile: uid %ld: past %d certificates in its keychains; the rest not read\n",
+                uid, KEYCHAIN_CERTS_MAX);
+        unlink(copy);
+        goto done;
+      }
+    }
     unlink(copy);
   }
 done:

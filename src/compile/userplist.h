@@ -56,20 +56,27 @@ int user_keychain_dir_enter(const char *home, long uid);
 #include <sys/types.h>
 int keychain_too_big(off_t size);
 
-/* One user's keychain budget: at most KEYCHAIN_FILES_MAX files (a user has a handful; 32 leaves
- * room) and KEYCHAIN_MAX bytes copied in all, each file taken once by its device and inode, so
- * hard links can't make root copy one file again. */
+/* One user's keychain budget: at most KEYCHAIN_NAMES_MAX *.keychain names considered (in the
+ * directory's order, before any sort or open), KEYCHAIN_FILES_MAX files (a user has a handful; 32
+ * leaves room), KEYCHAIN_MAX bytes copied and KEYCHAIN_CERTS_MAX certificates taken in all (a
+ * login keychain holds tens). Each file is taken once by its device and inode, so hard links can't
+ * make root read one file again. */
+#define KEYCHAIN_NAMES_MAX 256
 #define KEYCHAIN_FILES_MAX 32
+#define KEYCHAIN_CERTS_MAX 1024
 typedef struct {
-  int n;
+  int n, certs, said_too_big;
   off_t bytes;
   struct { dev_t dev; ino_t ino; } seen[KEYCHAIN_FILES_MAX];
 } keychain_budget;
-enum { KB_TAKE, KB_SEEN, KB_SPENT };
+enum { KB_TAKE, KB_SEEN, KB_SPENT, KB_TOOBIG };
 void keychain_budget_init(keychain_budget *b);
-/* KB_TAKE (counted), KB_SEEN (a file already taken: skip it), or KB_SPENT (it would pass the
- * budget: skip it and the rest). */
+/* KB_TAKE (counted), KB_SEEN (a file already taken: skip it), KB_TOOBIG (a new file over
+ * KEYCHAIN_MAX: counted as a file, never read), or KB_SPENT (it would pass the budget: skip it and
+ * the rest). */
 int keychain_budget_take(keychain_budget *b, const struct stat *st);
+/* One more certificate: 1 when it is within KEYCHAIN_CERTS_MAX (and counted), else 0. */
+int keychain_budget_cert(keychain_budget *b);
 
 /* Copies at most size bytes (the fstat size when the file was checked) from fd into a new file
  * (0600, created exclusively) in dir, root's own directory; its path into out. 0, or -1 with

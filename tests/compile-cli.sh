@@ -900,12 +900,14 @@ if [ "$darwin" = yes ]; then
     [ ! -e "$O/.tmp-keychains" ] || fail "production_user_keychain_symlinks_refused: $O/.tmp-keychains left behind"
     echo "ok production_user_keychain_symlinks_refused"
 
-    scenario "production_user_keychain_capped: a user's keychain over 64 MiB is not copied or read: one stderr line naming it, the run goes on and reads the user's other keychains, and its copies leave nothing behind"
+    scenario "production_user_keychain_capped: a user's keychain over 64 MiB is not copied or read: one stderr line naming the first, however many there are (here two, one with hard links), the run goes on and reads the user's other keychains, and its copies leave nothing behind"
     mkdir -p "$H/Library/Keychains"
     cp "$SCA" "$H/Library/Keychains/ca.keychain"
     # platform: dd with count=0 and seek makes a file of that size without writing its bytes (sparse where the file system allows)
     dd if=/dev/zero of="$H/Library/Keychains/big.keychain" bs=1 count=0 seek=67108865 2>/dev/null \
+      && dd if=/dev/zero of="$H/Library/Keychains/big2.keychain" bs=1 count=0 seek=67108865 2>/dev/null \
       || fail "production_user_keychain_capped: dd"
+    for l in 1 2 3; do ln "$H/Library/Keychains/big.keychain" "$H/Library/Keychains/big1$l.keychain"; done
     rc=0; ( CA_CERTS_USER_HOME="$H"; export CA_CERTS_USER_HOME; prod "$O" --uid "$me" ) || rc=$?
     [ "$rc" = 0 ] || fail "production_user_keychain_capped: exit $rc: $(cat "$T/err")"
     [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "$H/Library/Keychains/big.keychain: over 64 MiB; not read" "$T/err" \
@@ -916,7 +918,7 @@ if [ "$darwin" = yes ]; then
 
     scenario "production_keychain_tmp_unmakeable: when OUTROOT/.tmp-keychains can't be made, that user's keychains are skipped with one stderr line, and the run still publishes and exits 0"
     if [ "$(id -u)" != 0 ]; then
-      rm "$H/Library/Keychains/big.keychain"
+      rm "$H/Library"/Keychains/big*.keychain
       chmod 555 "$O"
       rc=0; ( CA_CERTS_USER_HOME="$H"; export CA_CERTS_USER_HOME; prod "$O" --uid "$me" ) || rc=$?
       chmod 755 "$O"
@@ -952,7 +954,8 @@ if [ "$darwin" = yes ]; then
     i=0; while [ "$i" -lt 40 ]; do ln "$K/a.keychain" "$K/l$i.keychain"; i=$((i + 1)); done
     kbudget "40 hard links to one keychain" 0 ""
     rm -f "$K"/*
-    i=10; while [ "$i" -lt 43 ]; do cp "$SCA" "$K/a$i.keychain"; i=$((i + 1)); done
+    cp "$SCA" "$K/a10.keychain"
+    i=11; while [ "$i" -lt 43 ]; do printf 'not a keychain %s\n' "$i" > "$K/a$i.keychain"; i=$((i + 1)); done
     kbudget "33 keychains" 1 "$K/a42.keychain: past uid $me's keychain budget (32 files, 64 MiB)"
     rm -f "$K"/*
     cp "$SCA" "$K/a.keychain"
@@ -975,7 +978,22 @@ if [ "$darwin" = yes ]; then
       grep -qx "sha256 $(fp sha256 "$FX/root2.der")" "$O/uid/$vuid/current/deny" \
         || fail "production_keychain_budget_contained: uid/$vuid lacks the Deny of its user (uid $vuid, after uid $me)"
       echo "ok production_keychain_budget_contained"
+      rm -f "$TS/$vguid.plist"
     fi
+
+    scenario "production_user_keychain_certs_capped: at most 1024 certificates in all from a user's keychains; past that, one stderr line naming the user, and the rest are not read"
+    rm -f "$K"/*
+    i=10; while [ "$i" -lt 22 ]; do cp "$SCA" "$K/a$i.keychain"; i=$((i + 1)); done
+    kbudget "12 keychains of 88 certificates" 1 "uid $me: past 1024 certificates in its keychains; the rest not read"
+    echo "ok production_user_keychain_certs_capped"
+
+    scenario "production_user_keychain_names_capped: at most 256 *.keychain names are considered for a user, before any is sorted or opened; past that, one stderr line"
+    rm -f "$K"/*
+    i=0; while [ "$i" -lt 300 ]; do ln -s /nonexistent "$K/s$i.keychain"; i=$((i + 1)); done
+    rc=0; ( CA_CERTS_USER_HOME="$H"; export CA_CERTS_USER_HOME; prod "$O" --uid "$me" ) || rc=$?
+    [ "$rc" = 0 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "$K: over 256 keychain names; the rest not read" "$T/err" \
+      || fail "production_user_keychain_names_capped: exit $rc: $(cat "$T/err")"
+    echo "ok production_user_keychain_names_capped"
     rm -rf "$H"; rm -f "$TS"/*
   fi
 
