@@ -13,7 +13,8 @@ under a 120-second watchdog: a run that outlives it writes one stderr line and e
 nothing more. A user plist that can't be read for any reason but `ENOENT` (or, not as root, `EACCES`),
 or that isn't a regular file, fails the run the same way, and that user's previous build stays current.
 The LaunchDaemon sends stderr to `var/log/ca-certs-compile.log` in the installed tree. When a run's
-stderr is that file and it has grown past 1 MiB, the run empties it first.
+stderr is that file and it has grown past 1 MiB, the run first cuts it to its last 64 KiB, whole
+lines only.
 
 Portable mode runs on any host, for tests. It starts when any of `--entries`, `--admin-plist`,
 `--system-plist` or `--user-plist` is given, and then needs `--bundle`, `--distrust`, `--blocked` and `--out`:

@@ -310,15 +310,40 @@ static char *joinpath(const char *a, const char *b) {
 }
 
 /* The daemon's stderr (its plist's StandardErrorPath) is tree's var/log/ca-certs-compile.log, which
- * nothing rotates: when stderr is that very file and it has grown past 1 MiB, empty it before this
- * run writes. Any other stderr is left alone. */
+ * nothing rotates: when stderr is that very file and it has grown past 1 MiB, cut it to its last
+ * 64 KiB, from the first whole line in them, before this run writes. Any other stderr is left
+ * alone. launchd opens the file anew, appending, for every run. */
 #define DAEMON_LOG_MAX (1024L * 1024L)
+#define DAEMON_LOG_KEEP 65536
 static void trim_daemon_log(const char *tree) {
   struct stat fs, ls; char *log = joinpath(tree, "var/log/ca-certs-compile.log");
-  if (log && fstat(2, &fs) == 0 && S_ISREG(fs.st_mode) && fs.st_size > DAEMON_LOG_MAX
-      && lstat(log, &ls) == 0 && S_ISREG(ls.st_mode) && ls.st_dev == fs.st_dev && ls.st_ino == fs.st_ino
-      && ftruncate(2, 0) == 0)
-    (void)lseek(2, 0, SEEK_SET);
+  static char keep[DAEMON_LOG_KEEP + 1];
+  int fd = -1; ssize_t got = 0; size_t from = 0;
+  if (!log || fstat(2, &fs) != 0 || !S_ISREG(fs.st_mode) || fs.st_size <= DAEMON_LOG_MAX) goto out;
+  if ((fd = open(log, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)) < 0 || fstat(fd, &ls) != 0) goto out;
+  if (!S_ISREG(ls.st_mode) || ls.st_dev != fs.st_dev || ls.st_ino != fs.st_ino) goto out;
+  /* one byte more than kept, to tell whether the kept part starts a line */
+  if (lseek(fd, fs.st_size - (DAEMON_LOG_KEEP + 1), SEEK_SET) < 0) goto out;
+  while (got < DAEMON_LOG_KEEP + 1) {
+    ssize_t r = read(fd, keep + got, (size_t)(DAEMON_LOG_KEEP + 1 - got));
+    if (r <= 0) break;
+    got += r;
+  }
+  if (got != DAEMON_LOG_KEEP + 1) goto out;
+  from = 1;
+  if (keep[0] != '\n') {
+    while (from < (size_t)got && keep[from] != '\n') from++;
+    from++;
+  }
+  if (ftruncate(2, 0) != 0) goto out;
+  (void)lseek(2, 0, SEEK_SET);
+  while (from < (size_t)got) {
+    ssize_t w = write(2, keep + from, (size_t)got - from);
+    if (w <= 0) break;
+    from += (size_t)w;
+  }
+out:
+  if (fd >= 0) close(fd);
   free(log);
 }
 

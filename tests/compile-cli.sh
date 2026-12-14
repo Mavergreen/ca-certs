@@ -890,7 +890,7 @@ if [ "$darwin" = yes ]; then
   [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "production_test_hooks_debug_line: without debug: exit $rc: $(cat "$T/err")"
   echo "ok production_test_hooks_debug_line"
 
-  scenario "production_daemon_log_trimmed: when stderr is the tree's var/log/ca-certs-compile.log, the daemon's log, and it has grown past 1 MiB, the run empties it first; any other stderr, or a smaller log, is left alone"
+  scenario "production_daemon_log_trimmed: when stderr is the tree's var/log/ca-certs-compile.log, the daemon's log, and it has grown past 1 MiB, the run first cuts it to its last 64 KiB, whole lines; any other stderr, or a smaller log, is left alone"
   mkdir -p "$PT/var/log"
   L="$PT/var/log/ca-certs-compile.log"
   plog() {  # stderr appended to $1, as launchd's StandardErrorPath is
@@ -900,14 +900,18 @@ if [ "$darwin" = yes ]; then
       ( watchdog "$p" >/dev/null 2>&1 </dev/null & ) || fail "could not start a watchdog"
       wait "$p" )
   }
-  big() { : > "$1"; i=0; while [ "$i" -lt 1025 ]; do printf '%01023d\n' 0 >> "$1"; i=$((i + 1)); done; }
+  big() { : > "$1"; i=0; while [ "$i" -lt 1025 ]; do printf '%01022d\n' "$i" >> "$1"; i=$((i + 1)); done; printf 'the last line\n' >> "$1"; }
   big "$L"; big "$T/other.log"
-  [ "$(wc -c < "$L" | tr -d ' ')" = 1049600 ] || fail "production_daemon_log_trimmed: could not make a log past 1 MiB"
+  sz="$(wc -c < "$L" | tr -d ' ')"
+  [ "$sz" -gt 1048576 ] || fail "production_daemon_log_trimmed: could not make a log past 1 MiB"
+  # spec: src/compile/main.c trim_daemon_log -- the last 65536 bytes, from the first whole line in them
+  tail -c 65536 "$L" | sed 1d > "$T/want-tail"
+  osz="$(wc -c < "$T/other.log" | tr -d ' ')"
   rc=0; plog "$L" || rc=$?
   [ "$rc" = 0 ] || fail "production_daemon_log_trimmed: exit $rc: $(tail -c 2000 "$L")"
-  [ ! -s "$L" ] || fail "production_daemon_log_trimmed: the daemon's log holds $(wc -c < "$L" | tr -d ' ') bytes, not emptied"
+  cmp -s "$L" "$T/want-tail" || fail "production_daemon_log_trimmed: the daemon's log holds $(wc -c < "$L" | tr -d ' ') bytes, not its last whole lines within 64 KiB ($(wc -c < "$T/want-tail" | tr -d ' '))"
   rc=0; plog "$T/other.log" || rc=$?
-  [ "$rc" = 0 ] && [ "$(wc -c < "$T/other.log" | tr -d ' ')" = 1049600 ] \
+  [ "$rc" = 0 ] && [ "$(wc -c < "$T/other.log" | tr -d ' ')" = "$osz" ] \
     || fail "production_daemon_log_trimmed: another file as stderr: exit $rc, $(wc -c < "$T/other.log" | tr -d ' ') bytes"
   printf 'an earlier line\n' > "$L"
   rc=0; plog "$L" || rc=$?
