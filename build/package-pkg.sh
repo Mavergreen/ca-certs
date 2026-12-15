@@ -27,11 +27,8 @@ D="${CA_BUILD:?}/data"
 ST="$CA_BUILD/stage"; SCR="$CA_BUILD/scripts"
 rm -rf "$ST" "$SCR"
 mkdir -p "$ST" "$OUT"
-set --
-for f in $(cd "$MAVERICKS_ROOT/trust-cases" && grep -rIl /usr/local/mavergreen .); do
-  set -- "$@" --pkg-only "$MAVERICKS_ROOT/trust-cases/${f#./}=share/ca-certs/trust-cases/${f#./}"
-done
-sh "$SHIPYARD/stage_pkg_from_archive.sh" --repo "$MAVERICKS_ROOT" "$@" \
+sh "$SHIPYARD/stage_pkg_from_archive.sh" --repo "$MAVERICKS_ROOT" \
+  --pkg-only "$MAVERICKS_ROOT/trust-cases=share/ca-certs/trust-cases" \
   --pkg-only "$MAVERICKS_ROOT/payload/libexec/ca-certs-apply=libexec/ca-certs-apply" \
   --pkg-only "$MAVERICKS_ROOT/payload/libexec/ca-certs-lib.sh=libexec/ca-certs-lib.sh" \
   --pkg-only "$MAVERICKS_ROOT/payload/libexec/mavergreen/pre-uninstall=libexec/mavergreen/pre-uninstall" \

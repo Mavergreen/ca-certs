@@ -2,9 +2,8 @@
 # platform: host-agnostic -- Shipyard stages and archives; GNU tar on Linux, bsdtar on macOS
 #   usage: package-archive.sh --version V --out DIR
 #          Stages the ca-certs tree from $CA_BUILD/data and its compiler, as the pkg installs it but
-#          without the applier, the uninstall hook, the contract bundle, the LaunchDaemon and the
-#          trust-cases files that name /usr/local/mavergreen (those name an install location, and
-#          build/package-pkg.sh adds them back), then runs
+#          without the applier, the uninstall hook, the contract bundle, the LaunchDaemon and
+#          trust-cases/ (the pkg's alone: build/package-pkg.sh adds them), then runs
 #          build/compile-store.sh over it to ship var/trust/system/build-0 with current -> build-0.
 #          Fails unless every AquaTransport root is covered (build/aquatransport-covered.sh). Archives
 #          it as DIR/ca-certs-V-macos-universal.tar.gz, one top directory ca-certs-V/, and prints that
@@ -37,12 +36,6 @@ cp "$MAVERICKS_ROOT"/aquatransport-withdrawn/*.pem "$P/share/ca-certs/aquatransp
 cp "$D/ca-certificates.crt" "$D/ca-certificates.sha1" "$P/share/ca-certs/"
 cp "$MAVERICKS_ROOT/THIRD-PARTY-NOTICES.txt" "$P/share/ca-certs/"
 sh "$MAVERICKS_ROOT/build/derive-upstream-version.sh" > "$P/share/ca-certs/nss-version"
-# spec: trust-cases/README -- the pkg installs the whole table directory, unchanged
-TC="$MAVERICKS_ROOT/trust-cases"
-[ -f "$TC/README" ] || build_die "no trust-cases to ship"
-cp -R "$TC" "$P/share/ca-certs/trust-cases"
-# spec: the archive names no /usr/local/mavergreen -- trust-cases files that do (CONSUMER.md, lib.sh, README) are the pkg's alone; build/package-pkg.sh adds them back
-grep -rIl /usr/local/mavergreen "$P/share/ca-certs/trust-cases" | while read -r f; do rm -f "$f"; done
 [ -x "$CA_BUILD/ca-certs-compile" ] && [ -x "$CA_BUILD/compile-host" ] || build_die "no compiler; run build/build-compiler.sh"
 cp "$CA_BUILD/ca-certs-compile" "$P/libexec/ca-certs-compile"
 chmod 755 "$P/libexec/ca-certs-compile"

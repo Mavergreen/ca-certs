@@ -46,7 +46,7 @@ scenario archive_carries_the_fixture_and_compiler
 [ -f "$T/via/ca-certs-$V/share/ca-certs/mavericks-109-roots/SystemTrustSettings.plist" ] || fail "no mavericks-109-roots fixture"
 [ -x "$T/via/ca-certs-$V/libexec/ca-certs-compile" ] || fail "no libexec/ca-certs-compile"
 [ -d "$T/via/ca-certs-$V/var/log" ] || fail "no var/log"
-[ -f "$T/via/ca-certs-$V/share/ca-certs/trust-cases/run-compiler-table.sh" ] || fail "no trust-cases"
+[ ! -e "$T/via/ca-certs-$V/share/ca-certs/trust-cases" ] || fail "trust-cases ships in the pkg only, not in the archive"
 
 scenario two_builds_are_byte_identical
 cmp -s "$T/one/$A" "$T/two/$A" || fail "two builds of the archive differ"
