@@ -72,12 +72,13 @@ esac
 
 scenario pkg_has_build0
 sys="$tree/var/trust/system"
-[ -h "$sys/current" ] || fail "var/trust/system/current must be a symlink: consumers read the shipped bootstrap output through it"
-[ "$(readlink "$sys/current")" = build-0 ] \
-  || fail "var/trust/system/current must read exactly build-0 (got $(readlink "$sys/current")): the writer keeps only the build current names verbatim, so anything else loses build-0 at the first compile"
+# spec: build/postinstall-hook.sh -- the pkg ships the seed build-0 but no system/current: Installer would lay a
+#       shipped link over an upgrade's installed current, publishing the seed over a stricter store
+[ ! -e "$sys/current" ] && [ ! -h "$sys/current" ] || fail "the pkg must not carry var/trust/system/current: an upgrade would publish the seed over the installed store"
+grep -q '^\./usr/local/mavergreen/ca-certs/var/trust/system/current	' "$T/list" && fail "the pkg's payload list names var/trust/system/current"
 b0="$sys/build-0"
 [ -d "$b0" ] && [ ! -h "$b0" ] || fail "no var/trust/system/build-0 directory"
-[ "$(ls -A "$sys" | LC_ALL=C sort | tr '\n' ' ')" = "build-0 current " ] || fail "var/trust/system must hold only build-0 and current, holds: $(ls -A "$sys" | tr '\n' ' ')"
+[ "$(ls -A "$sys" | LC_ALL=C sort | tr '\n' ' ')" = "build-0 " ] || fail "var/trust/system must hold only build-0, holds: $(ls -A "$sys" | tr '\n' ' ')"
 [ "$(ls -A "$tree/var/trust" | LC_ALL=C sort | tr '\n' ' ')" = "system " ] \
   || fail "var/trust must ship only system/ (no .lock, no uid/), holds: $(ls -A "$tree/var/trust" | tr '\n' ' ')"
 [ "$(cat "$b0/format")" = "mavergreen-trust 2" ] || fail "build-0's format must be the single line 'mavergreen-trust 2'"
@@ -210,31 +211,56 @@ diff -r "$T/arch/ca-certs-$V/share/ca-certs" "$tree/share/ca-certs" > "$T/share.
 scenario pkg_postinstall_failure_is_loud
 grep -qF '[ "$_rc" -eq 0 ]' "$post" || fail "the postinstall must end the hook with [ \"\$_rc\" -eq 0 ], so a failed apply fails the install"
 
-scenario pkg_upgrade_over_a_later_build_does_not_return_to_the_seed
+scenario "pkg_postinstall_seeds_current_only_when_absent: a fresh install gets current -> build-0; an upgrade keeps its own, even when the apply fails"
+# platform: shipyard's generated postinstall runs the hook in "(\n:\n<hook>\n) || { echo ...: postinstall hook failed"; take the shipped hook from it
+awk '$0 == "(" { buf = ""; inb = 1; first = 1; next }
+     inb && first { first = 0; if ($0 != ":") inb = 0; next }
+     inb && /^\) \|\| \{ echo ".*: postinstall hook failed"/ { printf "%s", buf; found = 1; exit }
+     inb { buf = buf $0 "\n" }
+     END { exit !found }' "$post" > "$T/hook.sh" || fail "could not find build/postinstall-hook.sh in the postinstall"
+grep -q 'ca-certs-apply' "$T/hook.sh" && grep -q '_ca_sys' "$T/hook.sh" || fail "the postinstall's hook is not build/postinstall-hook.sh: $(head -3 "$T/hook.sh")"
 HOSTC="${CA_BUILD:-/nonexistent}/compile-host"
+vol() {  # $1=name, $2=the installed current's build number, or "" for a fresh disk: lays the payload's tree over it
+  VOL="$T/$1"; vt="$VOL/usr/local/mavergreen/ca-certs"; vs="$vt/var/trust/system"
+  mkdir -p "$vs"
+  if [ -n "$2" ]; then cp -R "$tree/var/trust/system/build-0" "$vs/build-$2"; ln -s "build-$2" "$vs/current"; fi
+  # platform: Installer lays the payload's files over the installed ones
+  cp -RP "$tree/." "$vt/"
+  # the apply: records the current it finds, then compiles as the real one does on the running system, or fails
+  printf '%s\n' '#!/bin/sh' 't="$(cd "$(dirname "$0")/.." && pwd)"' \
+    '{ readlink "$t/var/trust/system/current" || echo "(no current)"; } > "$t/apply-saw"' \
+    'case "${STUB_APPLY:-ok}" in' '  fail) exit 1 ;;' \
+    '  compile) exec "$HOSTC" --entries /dev/null --bundle "$t/share/ca-certs/ca-certificates.crt" --distrust "$t/share/ca-certs/distrust" --blocked "$t/share/ca-certs/blocked" --out "$t/var/trust" --contract-tree "$t" ;;' \
+    'esac' > "$vt/libexec/ca-certs-apply"
+  chmod 755 "$vt/libexec/ca-certs-apply"
+}
+posthook() {  # $1=STUB_APPLY: runs the shipped hook on $VOL, never on this machine's own volume; launchctl is false
+  case "$VOL" in "$T"/?*) ;; *) fail "refusing to run the hook outside $T" ;; esac
+  env ROOT="$VOL" LAUNCHCTL=false CA_CERTS_BOOTED_ROOT="$T" STUB_APPLY="$1" HOSTC="$HOSTC" sh "$T/hook.sh" > "$T/hook.out" 2>&1
+}
+cur() { readlink "$vs/current" || echo "(no current)"; }
+vol fresh ""
+posthook ok || fail "the postinstall failed on a fresh disk: $(head -3 "$T/hook.out")"
+[ "$(cur)" = build-0 ] || fail "a fresh install must point system/current at build-0, got $(cur)"
+[ "$(cat "$vt/apply-saw")" = build-0 ] || fail "current must read build-0 before the apply compiles, the apply saw $(cat "$vt/apply-saw")"
+vol upgrade 3
+posthook ok || fail "the postinstall failed on an upgrade: $(head -3 "$T/hook.out")"
+[ "$(cur)" = build-3 ] || fail "an upgrade must keep the installed current -> build-3, got $(cur)"
+[ "$(cat "$vt/apply-saw")" = build-3 ] || fail "the upgrade's apply must find the installed current -> build-3, saw $(cat "$vt/apply-saw")"
+vol failed 3
+if posthook fail; then fail "a failed apply must fail the postinstall"; fi
+[ "$(cur)" = build-3 ] || fail "a failed apply must leave the installed current -> build-3, got $(cur)"
 if [ ! -x "$HOSTC" ]; then
   echo "  (no $HOSTC -- skipping the upgrade compile)"
 else
-  inst="$T/inst"; mkdir -p "$inst/var/trust"
-  cp -R "$tree/var/trust/system" "$inst/var/trust/system"
-  mv "$inst/var/trust/system/build-0" "$inst/var/trust/system/build-3"
-  rm "$inst/var/trust/system/current"; ln -s build-3 "$inst/var/trust/system/current"
-  [ "$(readlink "$inst/var/trust/system/current")" = build-3 ] || fail "could not stage the installed tree"
-  # platform: Installer lays the payload's files over the installed ones, replacing the current link with the payload's
-  rm "$inst/var/trust/system/current"
-  cp -R "$tree/share" "$inst/share"
-  cp -RP "$tree/var/trust/system/build-0" "$inst/var/trust/system/build-0"
-  ln -s build-0 "$inst/var/trust/system/current"
-  mkdir -p "$inst/etc/openssl/certs"; cp "$tree/etc/openssl/certs/ca-certificates.crt" "$inst/etc/openssl/certs/"
-  "$HOSTC" --entries /dev/null --bundle "$inst/share/ca-certs/ca-certificates.crt" --distrust "$inst/share/ca-certs/distrust" \
-    --blocked "$inst/share/ca-certs/blocked" --out "$inst/var/trust" --contract-tree "$inst" > "$T/up.out" 2>&1 \
-    || fail "the apply's compile failed: $(head -3 "$T/up.out")"
-  now="$(readlink "$inst/var/trust/system/current")"
+  vol compiled 3
+  posthook compile || fail "the upgrade's compile failed: $(head -3 "$T/hook.out")"
+  now="$(cur)"
   case "$now" in
     build-[0-9]*) ;;
     *) fail "after the upgrade's compile system/current must name a build, not: $now" ;;
   esac
   [ "${now#build-}" -gt 3 ] || fail "the upgrade's compile must leave system/current newer than the installed build-3, not $now"
-  [ -d "$inst/var/trust/system/$now" ] || fail "system/current names $now, which is not there"
+  [ -d "$vs/$now" ] || fail "system/current names $now, which is not there"
 fi
 echo "package-pkg: ok ($n roots, $nd denied certificates in build-0)"

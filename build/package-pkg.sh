@@ -2,7 +2,8 @@
 # platform: host-agnostic -- Shipyard stages and packages with Stevedore
 #   usage: package-pkg.sh --version V --archive FILE --updater APP --out DIR
 #          Derives the pkg from FILE, the standalone archive build/package-archive.sh made, with
-#          shipyard's stage_pkg_from_archive.sh: the archive's tree, seed store included, plus what only
+#          shipyard's stage_pkg_from_archive.sh: the archive's tree, its seed build-0 included but not its
+#          system/current link (the postinstall makes that on a fresh install), plus what only
 #          the pkg carries (the applier, its library, the uninstall hook, the contract bundle at
 #          etc/openssl/certs/ and the compile LaunchDaemon). Lets shipyard write the install scripts and
 #          manifest, and builds DIR/ca-certs-V.pkg with the family's install floor. Copies roots.txt to
@@ -36,6 +37,12 @@ sh "$SHIPYARD/stage_pkg_from_archive.sh" --repo "$MAVERICKS_ROOT" \
   "$ARCH" "$MAVERICKS_ROOT/packaging/ca-certs.standalone-bundled" "$ST" \
   || build_die "could not derive the pkg tree from $ARCH"
 P="$ST/usr/local/mavergreen/ca-certs"
+# spec: tests/package-pkg.sh pkg_has_build0 -- the pkg carries the seed build-0 but not the archive's
+#       system/current: Installer would lay that link over an upgrade's installed current. The
+#       postinstall points current at build-0 only where none exists (build/postinstall-hook.sh)
+[ "$(readlink "$P/var/trust/system/current" 2>/dev/null)" = build-0 ] && [ -d "$P/var/trust/system/build-0" ] \
+  || build_die "the archive's var/trust/system must hold build-0 and current -> build-0"
+rm "$P/var/trust/system/current" || build_die "could not leave system/current out of the pkg"
 chmod 755 "$P/libexec/ca-certs-apply" "$P/libexec/mavergreen/pre-uninstall"
 chmod 644 "$P/libexec/ca-certs-lib.sh" "$P/etc/openssl/certs/ca-certificates.crt"
 mkdir -p "$ST/Library/LaunchDaemons"
