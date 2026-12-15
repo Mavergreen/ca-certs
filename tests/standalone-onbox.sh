@@ -40,7 +40,7 @@ if grep -q '^/' "$U/inputs"; then fail "inputs name an absolute path: $(grep '^/
 echo "ok standalone_onbox_writes_uid"
 
 scenario "uid/$me's keychain anchors are system/current's, less what its deny denies"
-blocks() { awk '/-----BEGIN CERTIFICATE-----/ { b = "" } { b = b $0 "\n" } /-----END CERTIFICATE-----/ { printf "%s", b > (d "/" ++n ".pem") }' d="$2" "$1"; }
+blocks() { awk '/-----BEGIN CERTIFICATE-----/ { b = "" } { b = b $0 "\n" } /-----END CERTIFICATE-----/ { f = d "/" ++n ".pem"; printf "%s", b > f; close(f) }' d="$2" "$1"; }
 mkdir "$T/sys" "$T/usr"
 blocks "$S/keychain-anchors.pem" "$T/sys"
 blocks "$U/keychain-anchors.pem" "$T/usr"
