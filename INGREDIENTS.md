@@ -78,7 +78,7 @@ those pages with its own spelling (`nss_3_130.html`, `nss_3_126_1.html`), so the
 - macos-runner:release.yml:modern-smoke: the arm64 proof for the arm64 ca-certs-compile slice, which launches natively only on Apple Silicon, and whose production mode reads only a real macOS's trust settings; the job runs only in a publishing run. Exit: a static proof of a C arm64 slice from Linux, as pure-Go slices have, or ca-certs no longer shipping an arm64 slice.
 - arm64:usr/local/mavergreen/ca-certs/libexec/ca-certs-compile: runs as a LaunchDaemon on Apple Silicon Macs, which may lack Rosetta; arm64 family toolchains read its outputs
 
-The standalone archive's trust store is Mavericks' own roots (the pinned fixture in `ingredients/mavericks-109-roots/`), the Mozilla bundle and ca-certs' own data, which covers AquaTransport's list, all compiled at build time. The user's own roots and Never Trust marks, and any machine-local AquaTransport settings, apply only after `libexec/ca-certs-compile --standalone` is run from the unpacked tree. Revisit trigger: a user of the standalone form reports a missing user-added root or an ignored Never Trust.
+The standalone archive's trust store is Mavericks' own roots (the pinned fixture in `ingredients/mavericks-109-roots/`), the Mozilla bundle and ca-certs' own data, which covers AquaTransport's list, all compiled at build time. The user's own roots and Never Trust marks, and the admin trust settings (AquaTransport's are admin settings, so they apply; the compiler knows nothing of AquaTransport), apply only after `libexec/ca-certs-compile --standalone` is run from the unpacked tree. Revisit trigger: a user of the standalone form reports a missing user-added root or an ignored Never Trust.
 
 ## What other products can rely on
 

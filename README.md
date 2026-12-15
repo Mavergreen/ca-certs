@@ -24,14 +24,16 @@ and `var/trust/system/current` holds it.
 What the archive trusts: Mavericks' own roots, the Mozilla bundle, and ca-certs' Never Trust lists,
 which cover AquaTransport's.
 
-Roots you add and Never Trust marks you set in your own keychains, and AquaTransport settings on your
-Mac, are not in it. They apply after you run `libexec/ca-certs-compile --standalone` from the unpacked
-tree. It reads your keychains and the user and admin trust settings, never the system keychain, and
-writes only `var/trust/uid/<your uid>/` in that tree. If a trust setting can't be read, it stops with
-an error and leaves what was there. Rerun it after each keychain change.
+Roots you add and Never Trust marks you set in your own keychains, and your admin trust settings, are
+not in it. They apply after you run `libexec/ca-certs-compile --standalone` from the unpacked tree. It
+reads your keychains and your user and admin trust settings (AquaTransport's are admin settings, so
+they apply), never the system keychain, and writes only `var/trust/uid/<your uid>/` in that tree. If a
+trust setting can't be read, it stops with an error and leaves what was there. Rerun it after each
+keychain change.
 
 The archive holds the compiled store and the tools, not `trust-cases/`: that ships in the package
-only. Products that need the trust tests pin them from this repo's git tag.
+only. Products that need the trust tests run them against `trust-cases/CONSUMER.md`'s installed copy at
+`/usr/local/mavergreen/ca-certs/share/ca-certs/trust-cases/` or a checkout.
 
-The package is the form that stays current: it recompiles this Mac's trust when it is installed and when trust settings change
-The archive does not.
+The package is the form that stays current: it recompiles this Mac's trust when it is installed and when trust
+settings change. The archive does not.
