@@ -220,12 +220,13 @@ awk '$0 == "(" { buf = ""; inb = 1; first = 1; next }
      END { exit !found }' "$post" > "$T/hook.sh" || fail "could not find build/postinstall-hook.sh in the postinstall"
 grep -q 'ca-certs-apply' "$T/hook.sh" && grep -q '_ca_sys' "$T/hook.sh" || fail "the postinstall's hook is not build/postinstall-hook.sh: $(head -3 "$T/hook.sh")"
 HOSTC="${CA_BUILD:-/nonexistent}/compile-host"
-vol() {  # $1=name, $2=the installed current's build, or "" when fresh: the payload over it, its apply a recording stub
+vol() {  # $1=name, $2=the installed current's build number, or "" for a fresh disk: lays the payload's tree over it
   VOL="$T/$1"; vt="$VOL/usr/local/mavergreen/ca-certs"; vs="$vt/var/trust/system"
   mkdir -p "$vs"
   if [ -n "$2" ]; then cp -R "$tree/var/trust/system/build-0" "$vs/build-$2"; ln -s "build-$2" "$vs/current"; fi
   # platform: Installer lays the payload's files over the installed ones
   cp -RP "$tree/." "$vt/"
+  # the apply: records the current it finds, then compiles as the real one does on the running system, or fails
   printf '%s\n' '#!/bin/sh' 't="$(cd "$(dirname "$0")/.." && pwd)"' \
     '{ readlink "$t/var/trust/system/current" || echo "(no current)"; } > "$t/apply-saw"' \
     'case "${STUB_APPLY:-ok}" in' '  fail) exit 1 ;;' \

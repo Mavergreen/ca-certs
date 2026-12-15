@@ -14,7 +14,8 @@ mkdir "$T/seam"; compile_seam "$T/seam"
 export CA_CERTS_COMPILE="$T/seam/compile" LAUNCHCTL="$R/tests/fake-launchctl/launchctl"
 JOB=dev.mavergreen.ca-certs.compile
 n=0
-fresh() {  # a volume with ca-certs' payload laid down, as the installer leaves it before the postinstall: build-0, no current
+fresh() {  # a volume with ca-certs' payload laid down, as the installer leaves it before the postinstall:
+           # the seed build-0 and no system/current, which the pkg does not carry
   n=$((n + 1)); ROOT="$T/root$n"; SEC="$T/sec$n"
   TREE="$ROOT/usr/local/mavergreen/ca-certs"; VAR="$ROOT/usr/local/mavergreen/var/ca-certs"
   PLIST="$ROOT/Library/LaunchDaemons/$JOB.plist"; SYS="$TREE/var/trust/system"
