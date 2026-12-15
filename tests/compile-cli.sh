@@ -823,7 +823,7 @@ else
   diff -r "$T/sa-seed" "$ST/var/trust/system" >/dev/null || fail "standalone_space_in_path: system/ changed"
   grep -q "^share/ca-certs/ca-certificates.crt [0-9]* [0-9]*\$" "$U/inputs" || fail "standalone_space_in_path: inputs: $(cat "$U/inputs")"
   grep -q "^share/ca-certs/mavericks-109-roots/SystemTrustSettings.plist " "$U/inputs" || fail "standalone_space_in_path: no fixture in inputs"
-  if grep -q "^$T/a b/\|^$T/linked/" "$U/inputs"; then fail "standalone_space_in_path: an absolute tree path in inputs"; fi
+  if grep -qE "^$T/a b/|^$T/linked/" "$U/inputs"; then fail "standalone_space_in_path: an absolute tree path in inputs"; fi
   [ ! -e "$ST/var/trust/.tmp-keychains" ] || fail "standalone_space_in_path: keychain copies left"
   echo "ok standalone_space_in_path"
 
