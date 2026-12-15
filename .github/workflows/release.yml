@@ -371,8 +371,6 @@ jobs:
           DIST: ${{ github.workspace }}/dist
         run: |
           set -eu
-          # platform: a macos-* runner's openssl is LibreSSL; Homebrew's openssl@3 is preinstalled
-          OPENSSL="$(brew --prefix openssl@3)/bin/openssl"; export OPENSSL
           for test in tests/*.sh; do
             grep -q '^# platform: macOS-only' "$test" || continue
             # spec: tests/acceptance-onbox.sh -- installed-system tests run below and in the Mavericks VM.
