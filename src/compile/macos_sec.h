@@ -13,12 +13,13 @@
  * on allocation failure (out stays freeable with entries_free). */
 int sec_read_system(entries *out);
 
-/* The admin domain's trust settings (system 0), or the system domain's own records (system 1:
- * SystemTrustSettings.plist, which SecTrustSettings.cpp's CreateTrustSettings reads directly), from
- * SecTrustSettingsCreateExternalRepresentation, which needs no root: 1 with the bytes in a fresh
- * *xml (*n long; free it), 0 when there are none (errSecNoTrustSettings), -1 when the call fails
- * (err says how), -2 on allocation failure. */
-int sec_export(int system, uint8_t **xml, size_t *n, char *err, size_t errlen);
+/* The admin domain's trust settings (SEC_ADMIN), the system domain's own records (SEC_SYSTEM:
+ * SystemTrustSettings.plist, which SecTrustSettings.cpp's CreateTrustSettings reads directly), or
+ * the invoking user's (SEC_USER), from SecTrustSettingsCreateExternalRepresentation, which needs
+ * no root: 1 with the bytes in a fresh *xml (*n long; free it), 0 when there are none
+ * (errSecNoTrustSettings), -1 when the call fails (err says how), -2 on allocation failure. */
+enum sec_domain { SEC_ADMIN, SEC_SYSTEM, SEC_USER };
+int sec_export(enum sec_domain d, uint8_t **xml, size_t *n, char *err, size_t errlen);
 
 /* The admin domain's candidate certificates from Security.framework, in order, to cb (which
  * copies what it keeps; nonzero stops): the certificates of SecTrustSettingsCopyCertificates(admin),
@@ -26,6 +27,9 @@ int sec_export(int system, uint8_t **xml, size_t *n, char *err, size_t errlen);
  * skipped (only CA_CERTS_COMPILE_DEBUG=1 says so): a missing candidate can only turn a Deny into
  * sha1-only, which fails closed. 0, or -1 when cb failed. */
 int sec_admin_candidates(int (*cb)(span der, void *ctx), void *ctx);
+/* The first half of that alone, the user-and-admin-only read --standalone makes: the certificates
+ * of SecTrustSettingsCopyCertificates(admin), never the System keychain's. 0, or -1 when cb failed. */
+int sec_admin_certs(int (*cb)(span der, void *ctx), void *ctx);
 
 /* Every certificate in the keychain file at path, opened with SecKeychainOpen and searched alone
  * with SecItemCopyMatching, to cb as above. A keychain that can't be opened or searched gives

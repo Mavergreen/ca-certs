@@ -1,5 +1,6 @@
-/* The Security.framework reader: the system domain's certificates, the admin domain's external
- * representation, and the candidate certificates of the admin domain and of a keychain file. Darwin only: the portable builds
+/* The Security.framework reader: the system domain's certificates, the admin, system and user
+ * domains' external representations, and the candidate certificates of the admin domain and of a
+ * keychain file. Darwin only: the portable builds
  * leave macos_*.c out. Uses only APIs present on 10.9. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,11 +62,12 @@ int sec_read_system(entries *out) {
   return rc;
 }
 
-int sec_export(int system, uint8_t **xml, size_t *n, char *err, size_t errlen) {
+int sec_export(enum sec_domain d, uint8_t **xml, size_t *n, char *err, size_t errlen) {
   CFDataRef data = NULL; OSStatus st; size_t len;
   *xml = NULL; *n = 0;
-  st = SecTrustSettingsCreateExternalRepresentation(system ? kSecTrustSettingsDomainSystem
-                                                           : kSecTrustSettingsDomainAdmin, &data);
+  st = SecTrustSettingsCreateExternalRepresentation(d == SEC_SYSTEM ? kSecTrustSettingsDomainSystem
+                                                    : d == SEC_USER ? kSecTrustSettingsDomainUser
+                                                    : kSecTrustSettingsDomainAdmin, &data);
   if (st == errSecNoTrustSettings) { if (data) CFRelease(data); return 0; }
   if (st != errSecSuccess || !data) {
     snprintf(err, errlen, "SecTrustSettingsCreateExternalRepresentation failed (OSStatus %d)", (int)st);
@@ -111,12 +113,16 @@ out:
   return rc;
 }
 
-int sec_admin_candidates(int (*cb)(span der, void *ctx), void *ctx) {
+int sec_admin_certs(int (*cb)(span der, void *ctx), void *ctx) {
   OSStatus st; CFArrayRef certs = copy_certs(kSecTrustSettingsDomainAdmin, &st); int rc;
   if (st != errSecSuccess && st != errSecNoTrustSettings && debugging())
     fprintf(stderr, "ca-certs-compile: debug: admin certificates unreadable (OSStatus %d); no candidates from them\n", (int)st);
   rc = each_cert(certs, "admin", cb, ctx);
   if (certs) CFRelease(certs);
-  if (rc) return -1;
+  return rc ? -1 : 0;
+}
+
+int sec_admin_candidates(int (*cb)(span der, void *ctx), void *ctx) {
+  if (sec_admin_certs(cb, ctx)) return -1;
   return sec_keychain_certs(system_keychain, cb, ctx);
 }

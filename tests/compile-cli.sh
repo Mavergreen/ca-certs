@@ -743,6 +743,181 @@ if [ "$(id -u)" != 0 ]; then
   echo "ok gc_failure_after_publish"
 fi
 
+# spec: src/compile/main.c standalone, src/compile/standalone.c -- --standalone compiles the invoking user's output in
+#       the unpacked tree it runs from, over the tree's Mavericks fixture; its admin and user domains are test hooks here
+scenario "setup: a standalone tree, its compiler at libexec/, the Mavericks fixture, the bundle (root2), inter.der withdrawn, and its seed compiled as build/compile-store.sh does"
+me="$(id -u)"
+stree() {
+  ( umask 022
+    mkdir -p "$1/libexec" "$1/share/ca-certs/distrust" "$1/share/ca-certs/blocked" "$1/var/trust" || exit 1
+    cp "$B" "$1/libexec/ca-certs-compile" || exit 1
+    cp -R "$R/ingredients/mavericks-109-roots" "$1/share/ca-certs/" || exit 1
+    cp "$T/bundle.pem" "$1/share/ca-certs/ca-certificates.crt" || exit 1
+    cp "$T/distrust/inter.pem" "$1/share/ca-certs/distrust/" || exit 1
+    w="$(mktemp -d "$T/seed.XXXXXX")" || exit 1
+    ln -s "$1/share/ca-certs/mavericks-109-roots/certs" "$w/certs" || exit 1
+    for c in "$1"/share/ca-certs/mavericks-109-roots/certs/*.der; do printf 'entry=system certs/%s []\n' "${c##*/}"; done > "$w/entries"
+    FXT="$1/share/ca-certs/mavericks-109-roots"
+    "$B" --entries "$w/entries" --system-plist "$FXT/SystemTrustSettings.plist" --system-certs "$FXT/certs" \
+      --bundle "$1/share/ca-certs/ca-certificates.crt" --distrust "$1/share/ca-certs/distrust" \
+      --blocked "$1/share/ca-certs/blocked" --out "$1/var/trust" ) || fail "could not make a standalone tree at $1"
+}
+mkdir -p "$T/sa-none" "$T/sa-ucerts"
+tsplist "$T/sa-empty.plist"
+SAP="$T/sa-empty.plist" SAC="$T/sa-none" SUP="$T/sa-empty.plist" SUC="$T/sa-none"
+srun() {  # $1: the tree; the rest: its arguments, --standalone by default; the domains from SAP/SAC and SUP/SUC
+  tree="$1"; shift
+  [ $# -gt 0 ] || set -- --standalone
+  ( B="$tree/libexec/ca-certs-compile"
+    CA_CERTS_STANDALONE_ADMIN_PLIST="$SAP" CA_CERTS_STANDALONE_ADMIN_CERTS="$SAC"
+    CA_CERTS_STANDALONE_USER_PLIST="$SUP" CA_CERTS_STANDALONE_USER_CERTS="$SUC"
+    export CA_CERTS_STANDALONE_ADMIN_PLIST CA_CERTS_STANDALONE_ADMIN_CERTS CA_CERTS_STANDALONE_USER_PLIST CA_CERTS_STANDALONE_USER_CERTS
+    bounded "$T/stdout" "$T/err" "$@" )
+}
+same_lines() { [ "$(LC_ALL=C sort "$1")" = "$(LC_ALL=C sort "$2")" ]; }
+
+scenario "standalone_usage_exits_2: --standalone takes no other argument"
+ST="$T/sa-usage"; stree "$ST"
+for args in "--standalone --out $T/elsewhere" "--out $T/elsewhere --standalone" "--standalone --standalone" \
+            "--standalone --uid $me" "--standalone x" "--entries $T/case/entries --standalone"; do
+  # shellcheck disable=SC2086
+  rc=0; srun "$ST" $args || rc=$?
+  [ "$rc" = 2 ] && [ -s "$T/err" ] || fail "standalone_usage_exits_2: '$args' exit $rc: $(cat "$T/err")"
+done
+[ ! -e "$ST/var/trust/uid" ] && [ ! -e "$T/elsewhere" ] || fail "standalone_usage_exits_2: wrote output"
+echo "ok standalone_usage_exits_2"
+
+if [ "$me" = 0 ]; then
+  scenario "standalone_refuses_root: root uses the installed product; one stderr line, exit 1"
+  ST="$T/sa-root"; stree "$ST"
+  rc=0; srun "$ST" || rc=$?
+  [ "$rc" = 1 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -q 'root' "$T/err" \
+    || fail "standalone_refuses_root: exit $rc: $(cat "$T/err")"
+  [ ! -e "$ST/var/trust/uid" ] || fail "standalone_refuses_root: wrote uid/"
+  echo "ok standalone_refuses_root"
+  echo "skip: the rest of --standalone's cases need a user other than root"
+else
+  # platform: off macOS the mode has no Security.framework to read its admin and user domains from: only the test hooks stand in
+  if [ "$darwin" = no ]; then
+    scenario "standalone_not_available_without_hooks: one stderr line, exit 1, nothing written"
+    ST="$T/sa-nohooks"; stree "$ST"
+    rc=0; ( SAP="" SAC="" SUP="" SUC=""; srun "$ST" ) || rc=$?
+    [ "$rc" = 1 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -q 'not available in this build' "$T/err" \
+      || fail "standalone_not_available_without_hooks: exit $rc: $(cat "$T/err")"
+    [ ! -e "$ST/var/trust/uid" ] || fail "standalone_not_available_without_hooks: wrote uid/"
+    echo "ok standalone_not_available_without_hooks"
+  fi
+
+  scenario "standalone_space_in_path: unpacked under a path with a space, reached through a symlinked parent, it writes <tree>/var/trust/uid/<uid>/current; with no admin or user settings, its trust is the seed's; inputs name the tree's files relative to it"
+  ST="$T/a b/ca-certs-1"; stree "$ST"
+  ln -s "$T/a b" "$T/linked"
+  cp -R "$ST/var/trust/system" "$T/sa-seed"
+  rc=0; srun "$T/linked/ca-certs-1" || rc=$?
+  [ "$rc" = 0 ] && [ ! -s "$T/err" ] && [ ! -s "$T/stdout" ] || fail "standalone_space_in_path: exit $rc: $(cat "$T/err")"
+  U="$ST/var/trust/uid/$me/current"
+  complete "$U"
+  [ "$(target "$U")" = build-1 ] || fail "standalone_space_in_path: current -> $(target "$U")"
+  for f in keychain-anchors.pem bundle-anchors.pem deny; do
+    same_lines "$U/$f" "$ST/var/trust/system/current/$f" || fail "standalone_space_in_path: $f differs from the seed's"
+  done
+  diff -r "$T/sa-seed" "$ST/var/trust/system" >/dev/null || fail "standalone_space_in_path: system/ changed"
+  grep -q "^share/ca-certs/ca-certificates.crt [0-9]* [0-9]*\$" "$U/inputs" || fail "standalone_space_in_path: inputs: $(cat "$U/inputs")"
+  grep -q "^share/ca-certs/mavericks-109-roots/SystemTrustSettings.plist " "$U/inputs" || fail "standalone_space_in_path: no fixture in inputs"
+  if grep -q "^$T/a b/\|^$T/linked/" "$U/inputs"; then fail "standalone_space_in_path: an absolute tree path in inputs"; fi
+  [ ! -e "$ST/var/trust/.tmp-keychains" ] || fail "standalone_space_in_path: keychain copies left"
+  echo "ok standalone_space_in_path"
+
+  scenario "standalone_layers_admin_and_user: an admin Deny of a fixture root and a user TrustRoot of root.der land in uid/<uid>/, and not in system/"
+  ST="$T/sa-layers"; stree "$ST"
+  SEED="$ST/var/trust/system/current"
+  ADENY=""
+  for c in "$ST"/share/ca-certs/mavericks-109-roots/certs/*.der; do
+    if ! grep -q "$(fp sha256 "$c")" "$SEED/deny"; then ADENY="$c"; break; fi
+  done
+  [ -n "$ADENY" ] || fail "standalone_layers_admin_and_user: every fixture root is denied already"
+  tsplist "$T/sa-admin.plist" "$(tsentry "$ADENY" "$DENY")"
+  cp "$FX/root.der" "$T/sa-ucerts/"
+  tsplist "$T/sa-user.plist" "$(tsentry "$FX/root.der" '<array/>')"
+  rc=0; ( SAP="$T/sa-admin.plist" SUP="$T/sa-user.plist" SUC="$T/sa-ucerts"; srun "$ST" ) || rc=$?
+  [ "$rc" = 0 ] && [ ! -s "$T/err" ] || fail "standalone_layers_admin_and_user: exit $rc: $(cat "$T/err")"
+  U="$ST/var/trust/uid/$me/current"
+  complete "$U"
+  deny3 "$ADENY" > "$T/sa-want"
+  while IFS= read -r l; do grep -qxF "$l" "$U/deny" || fail "standalone_layers_admin_and_user: deny lacks $l"; done < "$T/sa-want"
+  if grep -qF "$(pem "$ADENY" | sed -n 2p)" "$U/keychain-anchors.pem"; then fail "standalone_layers_admin_and_user: the denied root is still anchored"; fi
+  grep -qF "$(sed -n 2p "$T/root.pem")" "$U/keychain-anchors.pem" || fail "standalone_layers_admin_and_user: the user's root is not anchored"
+  if grep -qF "$(sed -n 2p "$T/root.pem")" "$SEED/keychain-anchors.pem"; then fail "standalone_layers_admin_and_user: system/ changed"; fi
+  echo "ok standalone_layers_admin_and_user"
+
+  scenario "standalone_refuses_unsafe_tree: a tree, or a path in it, that is group- or world-writable or not a real directory is refused with one stderr line naming the rule, exit 1, and uid/ untouched"
+  ST="$T/sa-unsafe"; stree "$ST"
+  srun "$ST" || fail "standalone_refuses_unsafe_tree: first run: $(cat "$T/err")"
+  ls -lR "$ST/var/trust" > "$T/sa-before"
+  for how in tree-gw tree-ow var-gw trust-gw certs-gw trust-link var-file; do
+    case "$how" in
+      tree-gw) chmod g+w "$ST"; why=writable ;;
+      tree-ow) chmod o+w "$ST"; why=writable ;;
+      var-gw) chmod g+w "$ST/var"; why=writable ;;
+      trust-gw) chmod g+w "$ST/var/trust"; why=writable ;;
+      certs-gw) chmod g+w "$ST/share/ca-certs/mavericks-109-roots/certs"; why=writable ;;
+      trust-link) mv "$ST/var/trust" "$T/sa-moved"; ln -s "$T/sa-moved" "$ST/var/trust"; why=symlink ;;
+      var-file) mv "$ST/var" "$T/sa-moved-var"; : > "$ST/var"; why="not a directory" ;;
+    esac
+    rc=0; srun "$ST" || rc=$?
+    [ "$rc" = 1 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -q "$why" "$T/err" \
+      || fail "standalone_refuses_unsafe_tree: $how: exit $rc: $(cat "$T/err")"
+    case "$how" in
+      trust-link) rm "$ST/var/trust"; mv "$T/sa-moved" "$ST/var/trust" ;;
+      var-file) rm "$ST/var"; mv "$T/sa-moved-var" "$ST/var" ;;
+      *) chmod go-w "$ST" "$ST/var" "$ST/var/trust" "$ST/share/ca-certs/mavericks-109-roots/certs" ;;
+    esac
+    ls -lR "$ST/var/trust" > "$T/sa-after"
+    cmp -s "$T/sa-before" "$T/sa-after" || fail "standalone_refuses_unsafe_tree: $how: var/trust changed"
+  done
+  echo "ok standalone_refuses_unsafe_tree"
+
+  scenario "standalone_concurrent_runs: runs at once all exit 0, serialized by the output lock; current is always a complete build"
+  ST="$T/sa-conc"; stree "$ST"
+  pids=""
+  for i in 1 2 3 4; do
+    ( CA_CERTS_STANDALONE_ADMIN_PLIST="$SAP" CA_CERTS_STANDALONE_ADMIN_CERTS="$SAC"
+      CA_CERTS_STANDALONE_USER_PLIST="$SUP" CA_CERTS_STANDALONE_USER_CERTS="$SUC"
+      export CA_CERTS_STANDALONE_ADMIN_PLIST CA_CERTS_STANDALONE_ADMIN_CERTS CA_CERTS_STANDALONE_USER_PLIST CA_CERTS_STANDALONE_USER_CERTS
+      exec "$ST/libexec/ca-certs-compile" --standalone ) >"$T/sc$i.out" 2>"$T/sc$i.err" &
+    pids="$pids $!"
+  done
+  for p in $pids; do ( watchdog "$p" >/dev/null 2>&1 </dev/null & ) || fail "could not start a watchdog"; done
+  for p in $pids; do wait "$p" || fail "standalone_concurrent_runs: a run failed: $(cat "$T"/sc*.err)"; done
+  U="$ST/var/trust/uid/$me"
+  complete "$U/current"
+  for d in "$U"/build-*; do complete "$d"; done
+  [ "$(cd "$U" && echo build-*)" = "build-3 build-4" ] || fail "standalone_concurrent_runs: $(cd "$U" && echo build-*)"
+  echo "ok standalone_concurrent_runs"
+
+  scenario "standalone_killed_keeps_current: a run killed (SIGKILL) once its tmp build is written leaves current on the previous build; the next run clears it"
+  ST="$T/sa-kill"; stree "$ST"
+  srun "$ST" || fail "standalone_killed_keeps_current: first run: $(cat "$T/err")"
+  U="$ST/var/trust/uid/$me"
+  ( CA_CERTS_COMPILE_HANG_AFTER=inputs
+    CA_CERTS_STANDALONE_ADMIN_PLIST="$SAP" CA_CERTS_STANDALONE_ADMIN_CERTS="$SAC"
+    CA_CERTS_STANDALONE_USER_PLIST="$SUP" CA_CERTS_STANDALONE_USER_CERTS="$SUC"
+    export CA_CERTS_COMPILE_HANG_AFTER CA_CERTS_STANDALONE_ADMIN_PLIST CA_CERTS_STANDALONE_ADMIN_CERTS CA_CERTS_STANDALONE_USER_PLIST CA_CERTS_STANDALONE_USER_CERTS
+    exec "$ST/libexec/ca-certs-compile" --standalone ) >"$T/sk.out" 2>"$T/sk.err" &
+  kp=$!
+  ( watchdog "$kp" >/dev/null 2>&1 </dev/null & ) || fail "could not start a watchdog"
+  i=0; while [ ! -f "$U/build-2.tmp/inputs" ]; do
+    i=$((i + 1)); [ "$i" -le 300 ] || { kill -9 "$kp"; fail "standalone_killed_keeps_current: no tmp build: $(cat "$T/sk.err")"; }
+    sleep 0.1
+  done
+  kill -9 "$kp"; wait "$kp" 2>/dev/null || :
+  [ "$(target "$U/current")" = build-1 ] || fail "standalone_killed_keeps_current: current -> $(target "$U/current")"
+  complete "$U/current"
+  srun "$ST" || fail "standalone_killed_keeps_current: next run: $(cat "$T/err")"
+  [ "$(target "$U/current")" = build-2 ] && [ "$(cd "$U" && echo *.tmp)" = "*.tmp" ] \
+    || fail "standalone_killed_keeps_current: after: current -> $(target "$U/current"), $(cd "$U" && echo *)"
+  echo "ok standalone_killed_keeps_current"
+fi
+
 scenario "production mode's user domain (Darwin): the Trust Settings directory is a test hook, CA_CERTS_TRUST_SETTINGS_DIR, beside CA_CERTS_TREE; this user's own GeneratedUID names the plist"
 # platform: macOS-only -- reads this Mac's trust settings (system, admin) and this user's keychains
 if [ "$darwin" = yes ]; then

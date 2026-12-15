@@ -39,6 +39,39 @@ The LaunchDaemon sends stderr to `var/log/ca-certs-compile.log` in the installed
 stderr is that file and it has grown past 1 MiB, the run first cuts it to its last 64 KiB, whole
 lines only.
 
+    ca-certs-compile --standalone
+
+Standalone mode compiles the invoking user's trust inside an unpacked archive, without root. It
+takes no other argument (exit 2 otherwise). Its tree is the parent of the directory the program is
+in (`libexec/` in the archive), found from the program's own path with every symlink resolved, so a
+path with a space or a symlinked parent directory is fine. It never falls back to the installed tree.
+It reads:
+- the system domain from the tree's Mavericks fixture, `share/ca-certs/mavericks-109-roots/`: its
+  certificates as the system roots, and its `SystemTrustSettings.plist` as the system domain's
+  records. It never reads the host's system keychain or system trust settings;
+- the admin domain and the invoking user's domain from Security.framework, with candidates as
+  production's per-user run has them: the user's keychains (the same caps), then the admin domain's
+  certificates, the fixture's roots, the bundle, distrust and blocked;
+- the bundle, `distrust/` and `blocked/` from the tree's `share/ca-certs/`.
+
+It writes only `var/trust/uid/<uid>/current/` for the invoking user's uid, under the tree's output lock,
+with the same rename publication as production, and the same 120-second watchdog. It does not touch
+`var/trust/system/`, the store the archive ships. Its `inputs` name the tree's files relative to the
+tree. It always writes the user's output, with or without user settings, because the admin domain
+applies to it too.
+It exits 0 on success and 1, with one stderr line, on any failure:
+- run as root (root uses the installed product);
+- a tree that breaks openssl35's rule. The tree, `share/`, `share/ca-certs/`, the fixture and its
+  `certs/` and `SystemTrustSettings.plist`, and the program's directory must exist. Its
+  `ca-certificates.crt`, `distrust/`, `blocked/`, `var/`, `var/trust/`, `var/trust/uid/` and
+  `var/trust/uid/<uid>/` may be missing. Each that exists must be a real directory (or a regular
+  file) and not a symlink, owned by root or by the invoking user, and neither group- nor
+  world-writable. An archive unpacked under umask 002 fails this, and nothing is written;
+- any read or write that fails.
+
+Off macOS, the mode runs only with all four `CA_CERTS_STANDALONE_*` test hooks below set. Without
+them it exits 1 with one stderr line saying it is not available in this build.
+
 Portable mode runs on any host, for tests. It starts when any of `--entries`, `--admin-plist`,
 `--system-plist` or `--user-plist` is given, and then needs `--bundle`, `--distrust`, `--blocked` and `--out`:
 
@@ -75,6 +108,15 @@ Environment:
 - `CA_CERTS_COMPILE`: a test seam of `ca-certs-apply`, not of the compiler. It names a compiler that this host
   runs in place of `libexec/ca-certs-compile`, in portable mode on the tree, with the admin domain read
   through the `security` export.
+- `CA_CERTS_COMPILE_HANG_AFTER=<file>`: a test hook. The writer hangs once it has written that file of
+  a build (for example `inputs`), holding the output lock, for a test to kill it there.
+  `CA_CERTS_COMPILE_FAIL_AFTER=<file>` stops there instead, without publishing.
+- `CA_CERTS_STANDALONE_ADMIN_PLIST`, `CA_CERTS_STANDALONE_ADMIN_CERTS`: test hooks, set together. In
+  standalone mode, an admin trust-settings plist and a directory of candidate certificates, read as
+  `--admin-plist` and `--admin-certs` are, stand in for Security.framework's admin domain.
+- `CA_CERTS_STANDALONE_USER_PLIST`, `CA_CERTS_STANDALONE_USER_CERTS`: test hooks, set together. In
+  standalone mode, the user's trust-settings plist and candidate certificates stand in for
+  Security.framework's user domain and the user's keychains.
 - `CA_CERTS_TREE`: a test hook. Production mode reads its inputs from, and by default
   writes to, this tree instead of `/usr/local/mavergreen/ca-certs`. With `--out`, the tree supplies only
   the inputs.

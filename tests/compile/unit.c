@@ -17,6 +17,7 @@
 #include "../../src/compile/plist_xml.h"
 #include "../../src/compile/tsplist.h"
 #include "../../src/compile/userplist.h"
+#include "../../src/compile/standalone.h"
 #include <fcntl.h>
 #include <signal.h>
 #include <unistd.h>
@@ -2689,6 +2690,95 @@ static int t_remove_uid_if_error_one_line(void) {
   return 1;
 }
 
+/* --standalone's tree rule, openssl35's (patch 0004): a real directory (or, where a file is read, a
+ * regular file), owned by root or by the invoking user, writable only by its owner. */
+static int t_standalone_path_rule(void) {
+  struct stat st; long me = 501;
+  memset(&st, 0, sizeof st);
+  st.st_mode = S_IFDIR | 0755; st.st_uid = 501;
+  CHECK(standalone_path_rule(&st, 0, me) == SR_OK);
+  st.st_uid = 0;
+  CHECK(standalone_path_rule(&st, 0, me) == SR_OK);                  /* root's */
+  st.st_uid = 502;
+  CHECK(standalone_path_rule(&st, 0, me) == SR_OWNER);               /* another user's */
+  st.st_uid = 501; st.st_mode = S_IFDIR | 0775;
+  CHECK(standalone_path_rule(&st, 0, me) == SR_WRITABLE);            /* umask 002 */
+  st.st_mode = S_IFDIR | 0757;
+  CHECK(standalone_path_rule(&st, 0, me) == SR_WRITABLE);
+  st.st_mode = S_IFDIR | 0700;
+  CHECK(standalone_path_rule(&st, 0, me) == SR_OK);
+  st.st_mode = S_IFLNK | 0755;
+  CHECK(standalone_path_rule(&st, 0, me) == SR_SYMLINK);
+  CHECK(standalone_path_rule(&st, 1, me) == SR_SYMLINK);
+  st.st_mode = S_IFREG | 0644;
+  CHECK(standalone_path_rule(&st, 0, me) == SR_TYPE);                /* a file where a directory goes */
+  CHECK(standalone_path_rule(&st, 1, me) == SR_OK);
+  st.st_mode = S_IFREG | 0664;
+  CHECK(standalone_path_rule(&st, 1, me) == SR_WRITABLE);
+  st.st_mode = S_IFDIR | 0755;
+  CHECK(standalone_path_rule(&st, 1, me) == SR_TYPE);
+  return 1;
+}
+
+/* The tree is the parent of the program's own directory. */
+static int t_standalone_tree_of(void) {
+  char *t = NULL, *d = NULL; int ok = 0;
+  if (standalone_tree_of("/a b/ca-certs-1/libexec/ca-certs-compile", &t, &d) != 0) goto out;
+  if (strcmp(t, "/a b/ca-certs-1") != 0 || strcmp(d, "/a b/ca-certs-1/libexec") != 0) goto out;
+  free(t); free(d); t = d = NULL;
+  if (standalone_tree_of("/libexec/ca-certs-compile", &t, &d) != -1) goto out;   /* no tree above / */
+  if (standalone_tree_of("/ca-certs-compile", &t, &d) != -1) goto out;
+  if (standalone_tree_of("ca-certs-compile", &t, &d) != -1) goto out;
+  ok = 1;
+out:
+  free(t); free(d);
+  return ok;
+}
+
+/* Each path the mode uses is held to the rule; the first that fails is named with the rule. */
+static int t_standalone_tree_check(void) {
+  char d[] = "/tmp/castree.XXXXXX", p[512], err[1024]; const char *dirs[] = {
+    "libexec", "share", "share/ca-certs", "share/ca-certs/mavericks-109-roots",
+    "share/ca-certs/mavericks-109-roots/certs" };
+  long me = (long)getuid(); int i, ok = 0; FILE *f;
+  if (!mkdtemp(d) || chmod(d, 0755) != 0) return 0;
+  for (i = 0; i < (int)(sizeof dirs / sizeof dirs[0]); i++) {
+    snprintf(p, sizeof p, "%s/%s", d, dirs[i]);
+    if (mkdir(p, 0755) != 0 || chmod(p, 0755) != 0) goto out;
+  }
+  snprintf(p, sizeof p, "%s/libexec", d);
+  if (standalone_tree_check(d, p, me, err, sizeof err) != -1 || !strstr(err, "SystemTrustSettings.plist")) goto out;
+  snprintf(p, sizeof p, "%s/share/ca-certs/mavericks-109-roots/SystemTrustSettings.plist", d);
+  if (!(f = fopen(p, "w"))) goto out;
+  fclose(f);
+  if (chmod(p, 0644) != 0) goto out;
+  snprintf(p, sizeof p, "%s/libexec", d);
+  if (standalone_tree_check(d, p, me, err, sizeof err) != 0) { fprintf(stderr, "%s\n", err); goto out; }
+  /* the optional ones, when present, are held to it too */
+  snprintf(p, sizeof p, "%s/var", d);
+  if (mkdir(p, 0775) != 0 || chmod(p, 0775) != 0) goto out;
+  snprintf(p, sizeof p, "%s/libexec", d);
+  if (standalone_tree_check(d, p, me, err, sizeof err) != -1) goto out;
+  snprintf(p, sizeof p, "%s/var", d);
+  if (!strstr(err, p) || !strstr(err, "writable")) goto out;
+  if (chmod(p, 0755) != 0) goto out;
+  snprintf(p, sizeof p, "%s/var/trust", d);
+  if (symlink("/tmp", p) != 0) goto out;
+  snprintf(p, sizeof p, "%s/libexec", d);
+  if (standalone_tree_check(d, p, me, err, sizeof err) != -1 || !strstr(err, "symlink")) goto out;
+  snprintf(p, sizeof p, "%s/var/trust", d);
+  unlink(p);
+  if (!(f = fopen(p, "w"))) goto out;
+  fclose(f);
+  snprintf(p, sizeof p, "%s/libexec", d);
+  if (standalone_tree_check(d, p, me, err, sizeof err) != -1 || !strstr(err, "not a directory")) goto out;
+  ok = 1;
+out:
+  snprintf(p, sizeof p, "rm -rf '%s'", d);
+  if (system(p) != 0) ok = 0;
+  return ok;
+}
+
 #define RUN(name) do { if (t_##name()) printf("ok %s\n", #name); else { printf("not ok %s\n", #name); failures++; } } while (0)
 
 int main(int argc, char **argv) {
@@ -2796,5 +2886,8 @@ int main(int argc, char **argv) {
   RUN(current_build);
   RUN(watchdog_exits);
   RUN(remove_uid_if_error_one_line);
+  RUN(standalone_path_rule);
+  RUN(standalone_tree_of);
+  RUN(standalone_tree_check);
   return failures ? 1 : 0;
 }
