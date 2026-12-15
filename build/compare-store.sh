@@ -51,7 +51,8 @@ missing() {  # $1=file: report it if either store lacks it
 }
 status=0
 if [ "$mode" = --exact ]; then
-  for f in format deny keychain-anchors.pem bundle-anchors.pem inputs; do
+  files="format deny keychain-anchors.pem bundle-anchors.pem inputs"
+  for f in $files; do
     if missing "$f"; then status=1; continue; fi
     cmp -s "$SA/$f" "$SB/$f" && continue
     echo "compare-store: $f differs:"
