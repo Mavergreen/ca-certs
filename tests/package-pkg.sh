@@ -84,7 +84,9 @@ b0="$sys/build-0"
 for f in keychain-anchors.pem bundle-anchors.pem deny inputs; do
   [ -f "$b0/$f" ] || fail "build-0 has no $f"
 done
-[ ! -s "$b0/keychain-anchors.pem" ] || fail "build-0 is compiled with no keychain, so keychain-anchors.pem must be empty"
+fx="$tree/share/ca-certs/mavericks-109-roots"
+[ -d "$fx/certs" ] && [ -f "$fx/SystemTrustSettings.plist" ] || fail "the pkg must carry the Mavericks roots fixture as share/ca-certs/mavericks-109-roots/"
+[ "$(grep -c 'BEGIN CERTIFICATE' "$b0/keychain-anchors.pem")" -gt 0 ] || fail "build-0 is compiled with the Mavericks roots as its system domain, so keychain-anchors.pem must hold them"
 grep -q 'BEGIN CERTIFICATE' "$b0/bundle-anchors.pem" || fail "build-0's bundle-anchors.pem holds no certificate"
 if [ "$(grep -c -v -E '^(sha256 [0-9a-f]{64}|sha1 [0-9a-f]{40}|tbs-sha256 [0-9a-f]{64})$' "$b0/deny")" -ne 0 ]; then
   fail "build-0's deny has a line other than 'sha256 <hex>', 'sha1 <hex>' or 'tbs-sha256 <hex>'"
@@ -133,21 +135,23 @@ cmp -s "$T/anchors.sorted" "$T/anchors.want" \
 awk -F '\t' '$1 ~ /^\.\/usr\/local\/mavergreen\/ca-certs\/var\/trust\// && $2 ~ /^100/ && $2 != "100644" { bad = 1 } END { exit bad }' "$T/list" \
   || fail "every file under var/trust must be mode 0644, as the compiler writes them"
 
-scenario pkg_build0_inputs_installed_paths
+scenario pkg_build0_inputs_tree_relative
 epoch="$(sh "$SHIPYARD/source-date-epoch.sh" 2>/dev/null)" || fail "no SOURCE_DATE_EPOCH or commit time to check build-0's inputs against"
 ni=0
 while read -r path size mtime; do
   case "$path" in
-    /usr/local/mavergreen/ca-certs/share/ca-certs/*) ;;
-    *) fail "build-0's inputs must name each file where the pkg installs it, under /usr/local/mavergreen/ca-certs/share/ca-certs/, not: $path" ;;
+    /*|*/usr/local/mavergreen*) fail "build-0's inputs must name each file relative to the tree, not: $path" ;;
+    share/ca-certs/*) ;;
+    *) fail "build-0's inputs must name files under share/ca-certs/, not: $path" ;;
   esac
-  f="$T/root/${path#/}"
+  f="$tree/$path"
   [ -f "$f" ] || fail "build-0's inputs names $path, which the payload does not install"
   [ "$size" = "$(wc -c < "$f" | tr -d ' ')" ] || fail "build-0's inputs gives $path size $size, the payload's is $(wc -c < "$f" | tr -d ' ')"
   [ "$mtime" = "$epoch" ] || fail "build-0's inputs gives $path mtime $mtime, but the payload stamps every file $epoch (SOURCE_DATE_EPOCH): a freshness check would always find build-0 stale"
   ni=$((ni + 1))
 done < "$b0/inputs"
-[ "$ni" = "$((nd + 1))" ] || fail "build-0's inputs must list the bundle and every distrust and blocked certificate ($((nd + 1))), lists $ni"
+nf="$(ls "$fx/certs" | grep -c '\.der$')"
+[ "$ni" = "$((nd + 1 + nf + 1))" ] || fail "build-0's inputs must list the bundle, every distrust and blocked certificate and the fixture's plist and $nf certificates ($((nd + 1 + nf + 1))), lists $ni"
 
 scenario pkg_has_trust_cases
 tc="$tree/share/ca-certs/trust-cases"

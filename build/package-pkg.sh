@@ -5,8 +5,10 @@
 #          install scripts and manifest, and builds DIR/ca-certs-V.pkg with the family's install
 #          floor. Copies roots.txt to DIR for the release notes of the next release. Needs
 #          build/build-compiler.sh first: ships its compiler, and runs its compile-host once over the
-#          staged bundle and deny lists to ship var/trust/system/build-0, the bootstrap output. Its
-#          inputs file names them as installed, stamped with the payload's SOURCE_DATE_EPOCH. Ships
+#          staged bundle, deny lists and Mavericks roots fixture (build/compile-store.sh) to ship
+#          var/trust/system/build-0, the bootstrap output. Its inputs file names them relative to the
+#          tree, stamped with the payload's SOURCE_DATE_EPOCH. Fails unless every AquaTransport root is
+#          covered (build/aquatransport-covered.sh). Ships
 #          trust-cases/, whole and unchanged, as share/ca-certs/trust-cases/. Its preinstall stops
 #          the compile daemon (build/preinstall-hook.sh); its postinstall applies and loads it again.
 # spec: tests/package-pkg.sh
@@ -53,22 +55,13 @@ chmod 755 "$P/libexec/ca-certs-compile"
 EPOCH="$(sh "$SHIPYARD/source-date-epoch.sh")" || build_die "no SOURCE_DATE_EPOCH to stamp the payload with"
 SOURCE_DATE_EPOCH="$EPOCH"; export SOURCE_DATE_EPOCH
 S="$P/share/ca-certs"
-set -- "$S/ca-certificates.crt"
-for f in "$S"/distrust/*.pem "$S"/blocked/*.pem; do [ ! -f "$f" ] || set -- "$@" "$f"; done
-perl -e '$t = shift; utime($t, $t, @ARGV) == @ARGV or die "utime: $!\n"' "$EPOCH" "$@" \
-  || build_die "could not stamp build-0's inputs"
-T="$P/var/trust"; mkdir -p "$P/var"
+T="$P/var/trust"
 # platform: launchd does not create the directory of a job's StandardErrorPath (var/log/ca-certs-compile.log here)
 mkdir -p "$P/var/log"; chmod 755 "$P/var/log"
-"$CA_BUILD/compile-host" --entries /dev/null --bundle "$S/ca-certificates.crt" \
-  --distrust "$S/distrust" --blocked "$S/blocked" --out "$T" \
-  --inputs-prefix "$P=/usr/local/mavergreen/ca-certs" || build_die "the compiler could not write build-0"
-[ "$(readlink "$T/system/current")" = build-1 ] && [ -d "$T/system/build-1" ] \
-  || build_die "the compiler's first build is not system/build-1"
-mv "$T/system/build-1" "$T/system/build-0"
-rm "$T/system/current"
-ln -s build-0 "$T/system/current"
-rm -f "$T/.lock"
+cp -R "$MAVERICKS_ROOT/ingredients/mavericks-109-roots" "$S/mavericks-109-roots"
+sh "$MAVERICKS_ROOT/build/compile-store.sh" "$P" || build_die "could not compile build-0"
+sh "$MAVERICKS_ROOT/build/aquatransport-covered.sh" "$S/aquatransport-roots.txt" "$S/ca-certificates.crt" "$T/system/current" \
+  || build_die "AquaTransport's roots are not covered by the bundle and the deny lists"
 mkdir -p "$ST/Library/LaunchDaemons"
 cp "$MAVERICKS_ROOT/payload/Library/LaunchDaemons/dev.mavergreen.ca-certs.compile.plist" "$ST/Library/LaunchDaemons/"
 chmod 644 "$ST/Library/LaunchDaemons/dev.mavergreen.ca-certs.compile.plist"
