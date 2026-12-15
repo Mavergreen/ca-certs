@@ -247,6 +247,7 @@ jobs:
   #       the trust store exactly. A skip (77) fails here: this job exists so that it runs. publish
   #       waits for it. A fork's pull request gets no secrets, so cannot boot the guest, and never
   #       publishes: it skips this.
+  # spec: build/capture-109-roots.sh --check -- the guest is the source of record for ingredients/mavericks-109-roots
   # spec: tests/compile-onbox.sh -- then, on the system acceptance-onbox.sh's uninstall restored, the
   #       pkg's own compiler as root against the guest's trust settings: an admin Deny, and the
   #       ssh user's (vagrant's) user domain held against Security.framework. A skip (77) fails here too.
@@ -313,6 +314,7 @@ jobs:
               CA_CERTS_ONBOX_USER_DUMP="$PWD/onbox/onbox_user_dump" CA_CERTS_ONBOX_USER="$(id -un)" \
               CA_CERTS_ONBOX_AUTHDB=1 sh tests/compile-onbox.sh || status=$?
             [ "$status" -eq 0 ] || { echo "compile-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
+            sh build/capture-109-roots.sh --check ingredients/mavericks-109-roots
 
   # spec: tests/acceptance-onbox.sh, docs/TRUST-POLICY.md #10 -- the same acceptance on the newest
   #       macOS on Intel, where the product installs the bundle and changes no trust settings: the

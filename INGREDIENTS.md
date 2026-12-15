@@ -33,6 +33,7 @@ the nightly `reconcile.yml`, or at once by `workflow_dispatch local_release=true
 - withdrawn: withdrawn.md
 - aquatransport-roots: aquatransport-roots.txt
 - blocked: blocked.md
+- mavericks-109-roots: ingredients/mavericks-109-roots/PROVENANCE
 
 `withdrawn.md` is declared because a change to it is a change to what machines trust, and should
 ship. Its certificates in `withdrawn/` are pinned by the fingerprints `withdrawn.md` lists

@@ -178,7 +178,8 @@ compile_stub() {  # $1=dir; $2=exit status: a tests/compile-onbox.sh that record
     "$1" "$1" "$2" > "$1/tests/compile-onbox.sh"
 }
 acceptance() {  # $1=step script; $2=stub exit status; $3=1 to stage a previous pkg; $4=hw.optional.arm64 ('' = no such oid); $5=WANT_ARM64; $6=compile-onbox stub exit status (default 0)
-  rm -rf "$ONB/g"; mkdir -p "$ONB/g/dist" "$ONB/g/tests" "$ONB/g/previous"
+  rm -rf "$ONB/g"; mkdir -p "$ONB/g/dist" "$ONB/g/tests" "$ONB/g/previous" "$ONB/g/build"
+  printf '#!/bin/sh\necho "$*" > "%s/g/capture-args"\nexit %s\n' "$ONB" "${CAPTURE_STATUS:-0}" > "$ONB/g/build/capture-109-roots.sh"
   : > "$ONB/g/dist/ca-certs-9.9.9-mavericks.2.pkg"; : > "$ONB/g/dist/roots.txt"; : > "$ONB/g/dist/ca-certs.xml"
   [ "$3" != 1 ] || : > "$ONB/g/previous/ca-certs-9.9.9-mavericks.1.pkg"
   printf '#!/bin/sh\necho acceptance >> "%s/g/order"\nprintf "%%s|%%s\\n" "${CA_CERTS_ONBOX:-}" "$*" > "%s/g/args"\nexit %s\n' "$ONB" "$ONB" "$2" > "$ONB/g/tests/acceptance-onbox.sh"
@@ -216,6 +217,14 @@ rc=0; acceptance "$ONB/guest.sh" 0 0 1 1 1 || rc=$?
 rc=0; acceptance "$ONB/guest.sh" 1 0 1 1 || rc=$?
 [ "$rc" -ne 0 ] || fail "guest: acceptance-onbox.sh failing must fail the step"
 [ ! -e "$ONB/g/compile-args" ] || fail "guest: compile-onbox.sh must not run after acceptance-onbox.sh failed: its uninstall may not have restored the system"
+
+scenario "the guest step checks the fixture against the guest's own system, and a difference fails the step"
+rc=0; acceptance "$ONB/guest.sh" 0 0 1 1 || rc=$?
+[ "$rc" -eq 0 ] || fail "guest: the step must pass when the fixture matches, exited $rc: $(cat "$ONB/g/log")"
+[ "$(cat "$ONB/g/capture-args")" = "--check ingredients/mavericks-109-roots" ] \
+  || fail "guest: want capture-109-roots.sh --check ingredients/mavericks-109-roots, got: $(cat "$ONB/g/capture-args")"
+rc=0; CAPTURE_STATUS=1 acceptance "$ONB/guest.sh" 0 0 1 1 || rc=$?
+[ "$rc" -ne 0 ] || fail "guest: capture-109-roots.sh --check failing must fail the step"
 
 scenario "the macOS compile-onbox step thins the pkg's compiler to SLICE and runs compile-onbox.sh on it as root; a skip fails it"
 mkdir -p "$ONB/shipyard"
