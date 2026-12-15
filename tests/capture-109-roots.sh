@@ -88,4 +88,44 @@ rc=0; FAKE_PRODUCT_VERSION=10.9.4 sh "$G" "$T/fx2" > "$T/out" 2>&1 || rc=$?
 [ "$rc" -ne 0 ] || fail "the capture must refuse 10.9.4"
 [ ! -e "$T/fx2" ] || fail "a refused capture must write nothing"
 
+scenario "the committed fixture matches its PROVENANCE: every file listed is there, nothing else is, each DER hashes to its name, and the plist to its sha256 line"
+# spec: ingredients/mavericks-109-roots/PROVENANCE -- declared state covers the whole fixture only if a content
+#       change must move PROVENANCE; a hand edit of the plist or of a DER's bytes does not, so this holds it offline
+consistent() {  # $1=fixture dir: prints the first inconsistency and returns 1, or returns 0
+  P1="$1/PROVENANCE"
+  [ -f "$P1" ] || { echo "no PROVENANCE"; return 1; }
+  sed -n 's/^file //p' "$P1" | LC_ALL=C sort > "$T/listed"
+  [ -s "$T/listed" ] || { echo "PROVENANCE lists no file"; return 1; }
+  ( cd "$1" && find . -type f ! -name PROVENANCE | sed 's|^\./||' | LC_ALL=C sort ) > "$T/present" || return 1
+  cmp -s "$T/listed" "$T/present" || { echo "listed and present files differ: $(LC_ALL=C diff "$T/listed" "$T/present" | grep '^[<>]' | head -3 | tr '\n' ' ')"; return 1; }
+  while IFS= read -r f; do
+    case "$f" in
+      certs/*.der) h="${f#certs/}"; h="${h%.der}"
+        [ "$(shasum -a 256 < "$1/$f" | awk '{ print $1 }')" = "$h" ] || { echo "$f does not hash to its name"; return 1; } ;;
+      SystemTrustSettings.plist) ;;
+      *) echo "PROVENANCE lists an unexpected file: $f"; return 1 ;;
+    esac
+  done < "$T/listed"
+  want="$(sed -n 's|^sha256 \([0-9a-f]\{64\}\) .*/SystemTrustSettings\.plist$|\1|p' "$P1")"
+  [ -n "$want" ] || { echo "PROVENANCE has no sha256 line for SystemTrustSettings.plist"; return 1; }
+  [ "$(shasum -a 256 < "$1/SystemTrustSettings.plist" | awk '{ print $1 }')" = "$want" ] \
+    || { echo "SystemTrustSettings.plist does not hash to PROVENANCE's sha256 line"; return 1; }
+}
+FX="$R/ingredients/mavericks-109-roots"
+why="$(consistent "$FX")" || fail "the committed fixture: $why"
+[ "$(wc -l < "$T/listed" | tr -d ' ')" -gt 1 ] || fail "the committed fixture lists no certificate"
+cp -R "$FX" "$T/fxc"
+first="$(sed -n 's/^file \(certs\/.*\)/\1/p' "$T/fxc/PROVENANCE" | head -n 1)"
+printf 'x' >> "$T/fxc/$first"
+consistent "$T/fxc" > /dev/null && fail "a DER edited in place must be caught"
+rm -rf "$T/fxc"; cp -R "$FX" "$T/fxc"
+echo '<!-- edited -->' >> "$T/fxc/SystemTrustSettings.plist"
+consistent "$T/fxc" > /dev/null && fail "an edited plist must be caught"
+rm -rf "$T/fxc"; cp -R "$FX" "$T/fxc"
+cp "$T/fxc/$first" "$T/fxc/certs/extra.der"
+consistent "$T/fxc" > /dev/null && fail "a file PROVENANCE does not list must be caught"
+rm -rf "$T/fxc"; cp -R "$FX" "$T/fxc"
+rm "$T/fxc/$first"
+consistent "$T/fxc" > /dev/null && fail "a listed file that is missing must be caught"
+
 echo "capture-109-roots: ok"
