@@ -1,6 +1,6 @@
 /* ca-certs-compile: the spec's "Command line". Portable mode (--entries, --admin-plist or
  * --user-plist) runs anywhere; production mode (none of them) reads Security.framework and is
- * macOS-only. */
+ * macOS-only; --standalone compiles the invoking user's output in the unpacked tree it runs from. */
 #define _POSIX_C_SOURCE 200809L
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE
@@ -19,6 +19,7 @@
 #include "entries.h"
 #include "pem.h"
 #include "resolve.h"
+#include "standalone.h"
 #include "tsplist.h"
 #include "write.h"
 #ifdef __APPLE__
@@ -33,6 +34,7 @@
 
 static const char usage_text[] =
   "usage: ca-certs-compile [--uid N] [--out DIR]\n"
+  "       ca-certs-compile --standalone\n"
   "       ca-certs-compile [--entries FILE] [--admin-plist FILE --admin-certs DIR]\n"
   "                        [--system-plist FILE --system-certs DIR]\n"
   "                        [--user-plist FILE --user-certs DIR --uid N]\n"
@@ -129,7 +131,8 @@ static int slurp_fd(int fd, uint8_t **out, size_t *n) {
 }
 
 /* --inputs-prefix FROM=TO: an input under FROM is named under TO instead (packaging names the
- * staged files where they will be installed). NULL: names stay as read. */
+ * staged files where they will be installed); --standalone's TO is "", naming an input under its
+ * tree relative to it. NULL: names stay as read. */
 static const char *inputs_from = NULL, *inputs_to = NULL;
 static size_t inputs_from_len = 0;
 
@@ -139,6 +142,7 @@ static int add_input(strs *inputs, const char *path, const struct stat *st) {
   if (inputs_from && strncmp(path, inputs_from, inputs_from_len) == 0
       && (path[inputs_from_len] == '/' || path[inputs_from_len] == '\0')) {
     pre = inputs_to; rest = path + inputs_from_len;
+    if (!*pre && *rest == '/') rest++;   /* --standalone: named relative to the tree */
   }
   n = strlen(pre) + strlen(rest) + 64;
   if ((s = malloc(n))) snprintf(s, n, "%s%s %lld %lld", pre, rest, (long long)st->st_size, (long long)st->st_mtime);
@@ -303,14 +307,52 @@ static int parse_uid(const char *s, long *uid) {
   return 0;
 }
 
-#ifdef __APPLE__
-static const char default_tree[] = "/usr/local/mavergreen/ca-certs";
-
 static char *joinpath(const char *a, const char *b) {
   size_t n = strlen(a) + strlen(b) + 2; char *s = malloc(n);
   if (s) snprintf(s, n, "%s/%s", a, b);
   return s;
 }
+
+/* All of a plist's candidates, in order: first (the user's keychains, or none), the admin
+ * candidates from Security.framework (sc), the system roots in es, then cands (the bundle,
+ * distrust and blocked). A fresh array (*n long; free it) borrowing their DERs, which stay put
+ * while es grows, each being its own allocation; NULL with *n 0 when there are none or memory
+ * ran out (*oom says which). */
+static span *all_candidates(const spans *first, const spans *sc, const entries *es, span *cands,
+                            int ncands, int *n, int *oom) {
+  span *all = NULL; int i, k = 0, sys = 0, nf = first ? first->n : 0;
+  *n = 0; *oom = 0;
+  for (i = 0; i < es->n; i++) sys += es->e[i].dom == D_SYSTEM && es->e[i].der.n > 0;
+  if (nf + sc->n + sys + ncands == 0) return NULL;
+  if (!(all = malloc((size_t)(nf + sc->n + sys + ncands) * sizeof *all))) { *oom = 1; return NULL; }
+  for (i = 0; i < nf; i++) all[k++] = first->v[i];
+  for (i = 0; i < sc->n; i++) all[k++] = sc->v[i];
+  for (i = 0; i < es->n; i++) if (es->e[i].dom == D_SYSTEM && es->e[i].der.n > 0) all[k++] = es->e[i].der;
+  for (i = 0; i < ncands; i++) all[k++] = cands[i];
+  *n = k;
+  return all;
+}
+
+static int debug_on(void) {
+  const char *v = getenv("CA_CERTS_COMPILE_DEBUG");
+  return v && strcmp(v, "1") == 0;
+}
+
+/* The whole run, Security.framework calls and the users' keychains included, is bounded: a hang
+ * dies with nothing more published, and the next run starts clean. */
+static void arm_watchdog(void) {
+  /* CA_CERTS_COMPILE_WATCHDOG (a test hook): fewer seconds than 120 for the watchdog */
+  const char *w = getenv("CA_CERTS_COMPILE_WATCHDOG"); long ws = w && *w ? atol(w) : 0;
+  if (ws > 0 && ws < 120) {
+    if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: CA_CERTS_COMPILE_WATCHDOG=%ld (a test hook) stands in for 120\n", ws);
+    watchdog_arm((unsigned)ws);
+  } else {
+    watchdog_arm(120);
+  }
+}
+
+#ifdef __APPLE__
+static const char default_tree[] = "/usr/local/mavergreen/ca-certs";
 
 /* The daemon's stderr (its plist's StandardErrorPath) is tree's var/log/ca-certs-compile.log, which
  * nothing rotates: when stderr is that very file and it has grown past 1 MiB, cut it to its last
@@ -397,58 +439,66 @@ static void debug_admin(const entries *es) {
   }
 }
 
-/* All of a plist's candidates, in order: first (the user's keychains, or none), the admin
- * candidates from Security.framework (sc), the system roots in es, then cands (the bundle,
- * distrust and blocked). A fresh array (*n long; free it) borrowing their DERs, which stay put
- * while es grows, each being its own allocation; NULL with *n 0 when there are none or memory
- * ran out (*oom says which). */
-static span *all_candidates(const spans *first, const spans *sc, const entries *es, span *cands,
-                            int ncands, int *n, int *oom) {
-  span *all = NULL; int i, k = 0, sys = 0, nf = first ? first->n : 0;
-  *n = 0; *oom = 0;
-  for (i = 0; i < es->n; i++) sys += es->e[i].dom == D_SYSTEM && es->e[i].der.n > 0;
-  if (nf + sc->n + sys + ncands == 0) return NULL;
-  if (!(all = malloc((size_t)(nf + sc->n + sys + ncands) * sizeof *all))) { *oom = 1; return NULL; }
-  for (i = 0; i < nf; i++) all[k++] = first->v[i];
-  for (i = 0; i < sc->n; i++) all[k++] = sc->v[i];
-  for (i = 0; i < es->n; i++) if (es->e[i].dom == D_SYSTEM && es->e[i].der.n > 0) all[k++] = es->e[i].der;
-  for (i = 0; i < ncands; i++) all[k++] = cands[i];
-  *n = k;
-  return all;
+static const char *export_name(enum sec_domain d) {
+  return d == SEC_SYSTEM ? "system" : d == SEC_USER ? "user" : "admin";
 }
 
-/* The admin domain (the spec's "Amendment (2026-12-13)") or the system domain's own records: its
- * external representation, through the plist path, as domain d, with candidates from
- * Security.framework (sc: the admin certificates, then the System keychain), the system roots
- * already in es, and then cands (the bundle, distrust and blocked). An export that
- * fails, or that Apple would refuse to load, contributes nothing and gets one stderr line. 0, or
- * -1 when memory ran out. */
-static int read_export(int system, entries *es, const spans *sc, span *cands, int ncands) {
-  span *all = NULL, x; uint8_t *xml = NULL; size_t xn; char err[512]; int n, oom, rc = -1;
-  const char *what = system ? "system" : "admin";
-  switch (sec_export(system, &xml, &xn, err, sizeof err)) {
+/* A domain's external representation (sec_export): 1 with it in *xml, 0 when there is none or
+ * (production) the export failed (one stderr line), -1 when memory ran out. With standalone set, a
+ * failed export fails the run instead (standalone_export_action): -2, with one stderr line. */
+static int get_export(enum sec_domain d, uint8_t **xml, size_t *xn, int standalone) {
+  char err[512]; const char *what = export_name(d); int got = sec_export(d, xml, xn, err, sizeof err);
+  if (standalone) {
+    switch (standalone_export_action(got)) {
+    case SX_APPLY: return 1;
+    case SX_NONE: return 0;
+    case SX_FAIL:
+      fprintf(stderr, "ca-certs-compile: --standalone: %s trust settings unreadable: %s; uid/%ld kept as it was\n",
+              what, err, (long)getuid());
+      return -2;
+    default: return -1;
+    }
+  }
+  switch (got) {
   case 0: return 0;
-  case 1: break;
+  case 1: return 1;
   case -1: fprintf(stderr, "ca-certs-compile: %s export: %s; %s trust skipped\n", what, err, what); return 0;
   default: return -1;
   }
-  all = all_candidates(NULL, sc, es, cands, ncands, &n, &oom);
-  if (oom) goto out;
+}
+
+/* An export's records into es, through the plist path, as d's domain, with candidates first (the
+ * user's keychains, or none), then sc, the system roots already in es, and then cands. One that
+ * Apple would refuse to load contributes nothing and gets one stderr line. 0, or -1 when memory
+ * ran out. */
+static int apply_export(enum sec_domain d, const uint8_t *xml, size_t xn, const spans *first,
+                        entries *es, const spans *sc, span *cands, int ncands) {
+  span *all, x; char err[512]; int n, oom, rc = -1;
+  all = all_candidates(first, sc, es, cands, ncands, &n, &oom);
+  if (oom) return -1;
   x.p = xml; x.n = xn;
-  switch (tsplist_entries(x, system ? D_SYSREC : D_ADMIN, all, n, es, err, sizeof err)) {
+  switch (tsplist_entries(x, d == SEC_SYSTEM ? D_SYSREC : d == SEC_USER ? D_USER : D_ADMIN, all, n, es, err, sizeof err)) {
   case 0: break;
-  case 1: fprintf(stderr, "ca-certs-compile: %s export: domain void: %s\n", what, err); break;
+  case 1: fprintf(stderr, "ca-certs-compile: %s export: domain void: %s\n", export_name(d), err); break;
   default: goto out;
   }
   rc = 0;
 out:
-  free(all); free(xml);
+  free(all);
   return rc;
 }
 
-static int debug_on(void) {
-  const char *v = getenv("CA_CERTS_COMPILE_DEBUG");
-  return v && strcmp(v, "1") == 0;
+/* The admin domain (the spec's "Amendment (2026-12-13)") or the system domain's own records: its
+ * external representation, through the plist path, with candidates from Security.framework (sc:
+ * the admin certificates, then the System keychain), the system roots already in es, and then
+ * cands (the bundle, distrust and blocked). An export that fails, or that Apple would refuse to
+ * load, contributes nothing and gets one stderr line. 0, or -1 when memory ran out. */
+static int read_export(enum sec_domain d, entries *es, const spans *sc, span *cands, int ncands) {
+  uint8_t *xml = NULL; size_t xn; int got = get_export(d, &xml, &xn, 0), rc;
+  if (got <= 0) return got;
+  rc = apply_export(d, xml, xn, NULL, es, sc, cands, ncands);
+  free(xml);
+  return rc;
 }
 
 /* What every user's output shares: system and admin entries in es, and the rest of resolve's
@@ -697,6 +747,183 @@ static int production_users(const users_ctx *c, const char *tsdir, long only) {
 }
 #endif
 
+/* --- --standalone --- */
+
+/* This program's own path, every symlink resolved: a fresh string, or NULL. */
+static char *self_path(const char *argv0) {
+#ifdef __APPLE__
+  char b[4096]; uint32_t sz = sizeof b;
+  (void)argv0;
+  return _NSGetExecutablePath(b, &sz) == 0 ? realpath(b, NULL) : NULL;
+#elif defined(__linux__)
+  /* the kernel's link already has every symlink resolved */
+  char b[4096], *p; ssize_t n = readlink("/proc/self/exe", b, sizeof b - 1);
+  (void)argv0;
+  if (n <= 0 || n >= (ssize_t)sizeof b - 1) return NULL;
+  b[n] = '\0';
+  if ((p = malloc((size_t)n + 1))) memcpy(p, b, (size_t)n + 1);
+  return p;
+#else
+  (void)argv0;   /* no portable way to know: the test hooks' hosts are Darwin and Linux */
+  return NULL;
+#endif
+}
+
+/* A test hook's value, or NULL when it is unset or empty; CA_CERTS_COMPILE_DEBUG=1 names it. */
+static const char *standalone_hook(const char *name, const char *stands_for) {
+  const char *v = getenv(name);
+  if (!v || !*v) return NULL;
+  if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: %s=%s (a test hook) stands in for %s\n", name, v, stands_for);
+  return v;
+}
+
+/* --standalone (docs/ca-certs-compile.md): the invoking user's output, TREE/var/trust/uid/<uid>/,
+ * in the tree this program runs from (TREE/<dir>/ca-certs-compile), over the tree's own system
+ * domain: the Mavericks fixture as the system roots and records, then the admin and user domains
+ * (Security.framework, or the CA_CERTS_STANDALONE_* test hooks), with the tree's bundle, distrust
+ * and blocked. Never the host's system keychain or system trust settings. 0, or 1 with one stderr
+ * line. */
+static int standalone(const char *argv0) {
+  long me = (long)getuid();
+  char *exe = NULL, *tree = NULL, *exedir = NULL, *bundle = NULL, *distrust = NULL, *blocked = NULL,
+       *fxplist = NULL, *fxcerts = NULL, *out = NULL, *itext = NULL, err[1024], sub[64];
+  const char *ap, *ac, *up, *uc;
+  entries ents; resolved r; spans fx = { NULL, 0, 0 }, ca = { NULL, 0, 0 }, bcerts = { NULL, 0, 0 },
+    sc = { NULL, 0, 0 }, kc = { NULL, 0, 0 };
+  strs inputs = { NULL, 0, 0 }; span *cands = NULL, *all = NULL, bt; uint8_t *btext = NULL; size_t blen = 0;
+  int bok = 0, i, n, oom, nc, rc = 1;
+#ifdef __APPLE__
+  uint8_t *uxml = NULL, *axml = NULL; size_t uxn = 0, axn = 0; int ugot, agot;
+#endif
+  memset(&ents, 0, sizeof ents);
+  memset(&r, 0, sizeof r);
+  if (getuid() == 0 || geteuid() == 0) {
+    fprintf(stderr, "ca-certs-compile: --standalone is not for root: root uses the installed product\n");
+    return 1;
+  }
+  if (!(exe = self_path(argv0)) || standalone_tree_of(exe, &tree, &exedir)) {
+    fprintf(stderr, "ca-certs-compile: --standalone: cannot find the tree this program is in%s%s\n",
+            exe ? ": " : "", exe ? exe : "");
+    goto out;
+  }
+  if (standalone_tree_check(tree, exedir, me, err, sizeof err)) {
+    fprintf(stderr, "ca-certs-compile: --standalone: %s; a tree must be real directories owned by root or uid %ld"
+            " and writable by their owner alone; nothing written\n", err, me);
+    goto out;
+  }
+  ap = standalone_hook("CA_CERTS_STANDALONE_ADMIN_PLIST", "the admin domain");
+  ac = standalone_hook("CA_CERTS_STANDALONE_ADMIN_CERTS", "the admin domain's certificates");
+  up = standalone_hook("CA_CERTS_STANDALONE_USER_PLIST", "the user's domain");
+  uc = standalone_hook("CA_CERTS_STANDALONE_USER_CERTS", "the user's keychains");
+  if (!ap != !ac) { fprintf(stderr, "ca-certs-compile: CA_CERTS_STANDALONE_ADMIN_PLIST and CA_CERTS_STANDALONE_ADMIN_CERTS go together\n"); goto out; }
+  if (!up != !uc) { fprintf(stderr, "ca-certs-compile: CA_CERTS_STANDALONE_USER_PLIST and CA_CERTS_STANDALONE_USER_CERTS go together\n"); goto out; }
+#ifndef __APPLE__
+  if (!ap || !up) {
+    fprintf(stderr, "ca-certs-compile: --standalone is not available in this build: it reads the admin and user trust domains from Security.framework\n");
+    goto out;
+  }
+#endif
+  arm_watchdog();
+  if (!(bundle = joinpath(tree, "share/ca-certs/ca-certificates.crt"))
+      || !(distrust = joinpath(tree, "share/ca-certs/distrust"))
+      || !(blocked = joinpath(tree, "share/ca-certs/blocked"))
+      || !(fxplist = joinpath(tree, STANDALONE_FIXTURE "/SystemTrustSettings.plist"))
+      || !(fxcerts = joinpath(tree, STANDALONE_FIXTURE "/certs"))
+      || !(out = joinpath(tree, "var/trust"))) goto oom;
+  inputs_from = tree; inputs_from_len = strlen(tree); inputs_to = "";
+  /* a killed run's keychain copies go, whatever this run reads */
+  (void)keychain_tmp_clear(out);
+
+  /* the system roots: the fixture's certificates, as build/compile-store.sh's system entries */
+  if (read_cert_dir("fixture", fxcerts, 1, 0, &fx, &inputs)) goto out;
+  for (i = 0; i < fx.n; i++) if (!entries_add_der(&ents, D_SYSTEM, fx.v[i].p, fx.v[i].n)) goto oom;
+  if (read_bundle(bundle, &btext, &blen, &bok, &inputs)) goto out;
+  if (read_cert_dir("--distrust", distrust, 1, 1, &ca, &inputs)) goto out;
+  if (read_cert_dir("--blocked", blocked, 1, 1, &ca, &inputs)) goto out;
+  if (bok) {
+    bt.p = btext; bt.n = blen;
+    if (pem_each_cert(bt, spans_cb, &bcerts) < 0) goto oom;
+  }
+  nc = bcerts.n + ca.n;
+  if (nc > 0 && !(cands = malloc((size_t)nc * sizeof *cands))) goto oom;
+  for (i = 0; i < bcerts.n; i++) cands[i] = bcerts.v[i];
+  for (i = 0; i < ca.n; i++) cands[bcerts.n + i] = ca.v[i];
+
+  /* the admin domain, then the system domain's records (the fixture's), as production orders them */
+  if (ap) {
+    all = all_candidates(NULL, &sc, &ents, cands, nc, &n, &oom);
+    if (oom) goto oom;
+    if (read_plist("CA_CERTS_STANDALONE_ADMIN_PLIST", ap, "CA_CERTS_STANDALONE_ADMIN_CERTS", ac, D_ADMIN,
+                   all, n, &ents, &inputs)) goto out;
+    free(all); all = NULL;
+  }
+#ifdef __APPLE__
+  else {
+    /* a domain that can't be read fails the run: publishing without its Denies would fail open */
+    switch (sec_admin_certs(spans_cb, &sc, err, sizeof err)) {
+    case 0: break;
+    case 1:
+      fprintf(stderr, "ca-certs-compile: --standalone: admin certificates unreadable: %s; uid/%ld kept as it was\n", err, me);
+      goto out;
+    default: goto oom;
+    }
+    if ((agot = get_export(SEC_ADMIN, &axml, &axn, 1)) == -2) goto out;
+    if (agot < 0) goto oom;
+    if (agot && apply_export(SEC_ADMIN, axml, axn, NULL, &ents, &sc, cands, nc)) goto oom;
+  }
+#endif
+  all = all_candidates(NULL, &sc, &ents, cands, nc, &n, &oom);
+  if (oom) goto oom;
+  if (read_plist("fixture", fxplist, "fixture", fxcerts, D_SYSREC, all, n, &ents, &inputs)) goto out;
+  free(all); all = NULL;
+  if (add_cands(&ents, sc.v, sc.n)) goto oom;
+
+  /* the invoking user's domain, its candidates the user's keychains first, as production's per-user run has them */
+  if (up) {
+    all = all_candidates(NULL, &sc, &ents, cands, nc, &n, &oom);
+    if (oom) goto oom;
+    if (read_plist("CA_CERTS_STANDALONE_USER_PLIST", up, "CA_CERTS_STANDALONE_USER_CERTS", uc, D_USER,
+                   all, n, &ents, &inputs)) goto out;
+    free(all); all = NULL;
+  }
+#ifdef __APPLE__
+  else {
+    if ((ugot = get_export(SEC_USER, &uxml, &uxn, 1)) == -2) goto out;
+    if (ugot < 0) goto oom;
+    if (ugot) {
+      switch (user_keychain_candidates(me, out, spans_cb, &kc)) {
+      case 0: break;
+      case 1: goto out;   /* it said why */
+      default: goto oom;
+      }
+      if (apply_export(SEC_USER, uxml, uxn, &kc, &ents, &sc, cands, nc)) goto oom;
+      if (add_cands(&ents, kc.v, kc.n)) goto oom;
+    }
+  }
+#endif
+
+  bt.p = btext; bt.n = blen;
+  if (!(itext = inputs_text(inputs.v, inputs.n, NULL, 0))) goto oom;
+  if (resolve(&ents, bt, bok, ca.v, ca.n, 1, &r) != 0) goto oom;
+  snprintf(sub, sizeof sub, "uid/%ld", me);
+  rc = write_build(out, sub, &r, itext) == 0 ? 0 : 1;
+  goto out;
+oom:
+  fprintf(stderr, "ca-certs-compile: out of memory\n");
+out:
+  resolved_free(&r);
+  entries_free(&ents);
+  spans_free(&fx); spans_free(&ca); spans_free(&bcerts); spans_free(&sc); spans_free(&kc);
+  strs_free(&inputs);
+  free(cands); free(all); free(btext); free(itext);
+  free(exe); free(tree); free(exedir); free(bundle); free(distrust); free(blocked);
+  free(fxplist); free(fxcerts); free(out);
+#ifdef __APPLE__
+  free(uxml); free(axml);
+#endif
+  return rc;
+}
+
 int main(int argc, char **argv) {
   /* Options, each taking one value. Add a flag by adding a row. */
   const char *o_entries = NULL, *o_bundle = NULL, *o_distrust = NULL, *o_blocked = NULL,
@@ -724,6 +951,12 @@ int main(int argc, char **argv) {
 #endif
 
   for (i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--standalone") == 0) {
+      if (argc != 2) return usage("--standalone takes no other argument", NULL);
+      return standalone(argv[0]);
+    }
+  }
+  for (i = 1; i < argc; i++) {
     for (k = 0; k < nopts && strcmp(argv[i], opts[k].name) != 0; k++) {}
     if (k == nopts) return usage("unknown argument: ", argv[i]);
     if (i + 1 >= argc) return usage("missing value for ", argv[i]);
@@ -749,18 +982,7 @@ int main(int argc, char **argv) {
     if (o_iprefix) return usage("production mode takes no ", "--inputs-prefix");
     if (o_ctree) return usage("production mode takes no ", "--contract-tree");
     production = 1;
-    /* The whole run, Security.framework calls and the users' keychains included, is bounded: a
-     * hang dies with nothing more published, and launchd's next run starts clean. */
-    {
-      /* CA_CERTS_COMPILE_WATCHDOG (a test hook): fewer seconds than 120 for the watchdog */
-      const char *w = getenv("CA_CERTS_COMPILE_WATCHDOG"); long ws = w && *w ? atol(w) : 0;
-      if (ws > 0 && ws < 120) {
-        if (debug_on()) fprintf(stderr, "ca-certs-compile: debug: CA_CERTS_COMPILE_WATCHDOG=%ld (a test hook) stands in for 120\n", ws);
-        watchdog_arm((unsigned)ws);
-      } else {
-        watchdog_arm(120);
-      }
-    }
+    arm_watchdog();
 #else
     return usage("production mode (no --entries, --admin-plist, --system-plist or --user-plist) is not available in this build", NULL);
 #endif
@@ -846,8 +1068,8 @@ int main(int argc, char **argv) {
 #ifdef __APPLE__
     if (production) {
       if (sec_admin_candidates(spans_cb, &sc)) goto oom;
-      if (read_export(0, &ents, &sc, cands, bcerts.n + ca.n)) goto oom;
-      if (read_export(1, &ents, &sc, cands, bcerts.n + ca.n)) goto oom;
+      if (read_export(SEC_ADMIN, &ents, &sc, cands, bcerts.n + ca.n)) goto oom;
+      if (read_export(SEC_SYSTEM, &ents, &sc, cands, bcerts.n + ca.n)) goto oom;
       if (add_cands(&ents, sc.v, sc.n)) goto oom;
       debug_admin(&ents);
     }

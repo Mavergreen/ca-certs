@@ -1,5 +1,6 @@
-/* The Security.framework reader: the system domain's certificates, the admin domain's external
- * representation, and the candidate certificates of the admin domain and of a keychain file. Darwin only: the portable builds
+/* The Security.framework reader: the system domain's certificates, the admin, system and user
+ * domains' external representations, and the candidate certificates of the admin domain and of a
+ * keychain file. Darwin only: the portable builds
  * leave macos_*.c out. Uses only APIs present on 10.9. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,8 +16,9 @@ static int debugging(void) {
   return v && strcmp(v, "1") == 0;
 }
 
-/* Each SecCertificate of certs (a CFArray, or NULL) to cb, as its DER. 0, or -1 when cb fails. */
-static int each_cert(CFTypeRef certs, const char *what, int (*cb)(span der, void *ctx), void *ctx) {
+/* Each SecCertificate of certs (a CFArray, or NULL) to cb, as its DER. 0, or -1 when cb fails; with
+ * strict, 1 at a certificate whose data can't be had (otherwise it is skipped). */
+static int each_cert_strict(CFTypeRef certs, const char *what, int strict, int (*cb)(span der, void *ctx), void *ctx) {
   CFIndex i, n;
   if (!certs || CFGetTypeID(certs) != CFArrayGetTypeID()) return 0;
   n = CFArrayGetCount((CFArrayRef)certs);
@@ -25,6 +27,7 @@ static int each_cert(CFTypeRef certs, const char *what, int (*cb)(span der, void
     CFDataRef data; span der; int rc;
     if (!cert || CFGetTypeID(cert) != SecCertificateGetTypeID()) continue;
     if (!(data = SecCertificateCopyData((SecCertificateRef)cert))) {
+      if (strict) return 1;
       if (debugging()) fprintf(stderr, "ca-certs-compile: debug: %s: a certificate without data; skipped\n", what);
       continue;
     }
@@ -34,6 +37,10 @@ static int each_cert(CFTypeRef certs, const char *what, int (*cb)(span der, void
     if (rc) return -1;
   }
   return 0;
+}
+
+static int each_cert(CFTypeRef certs, const char *what, int (*cb)(span der, void *ctx), void *ctx) {
+  return each_cert_strict(certs, what, 0, cb, ctx);
 }
 
 /* SecTrustSettingsCopyCertificates(d), or NULL (no settings, or a failure: *st says which). */
@@ -61,11 +68,12 @@ int sec_read_system(entries *out) {
   return rc;
 }
 
-int sec_export(int system, uint8_t **xml, size_t *n, char *err, size_t errlen) {
+int sec_export(enum sec_domain d, uint8_t **xml, size_t *n, char *err, size_t errlen) {
   CFDataRef data = NULL; OSStatus st; size_t len;
   *xml = NULL; *n = 0;
-  st = SecTrustSettingsCreateExternalRepresentation(system ? kSecTrustSettingsDomainSystem
-                                                           : kSecTrustSettingsDomainAdmin, &data);
+  st = SecTrustSettingsCreateExternalRepresentation(d == SEC_SYSTEM ? kSecTrustSettingsDomainSystem
+                                                    : d == SEC_USER ? kSecTrustSettingsDomainUser
+                                                    : kSecTrustSettingsDomainAdmin, &data);
   if (st == errSecNoTrustSettings) { if (data) CFRelease(data); return 0; }
   if (st != errSecSuccess || !data) {
     snprintf(err, errlen, "SecTrustSettingsCreateExternalRepresentation failed (OSStatus %d)", (int)st);
@@ -108,6 +116,18 @@ out:
   if (q) CFRelease(q);
   if (list) CFRelease(list);
   CFRelease(kc);
+  return rc;
+}
+
+int sec_admin_certs(int (*cb)(span der, void *ctx), void *ctx, char *err, size_t errlen) {
+  OSStatus st; CFArrayRef certs = copy_certs(kSecTrustSettingsDomainAdmin, &st); int rc;
+  if (st != errSecSuccess && st != errSecNoTrustSettings) {
+    snprintf(err, errlen, "SecTrustSettingsCopyCertificates failed (OSStatus %d)", (int)st);
+    return 1;
+  }
+  rc = each_cert_strict(certs, "admin", 1, cb, ctx);
+  if (certs) CFRelease(certs);
+  if (rc == 1) snprintf(err, errlen, "an admin certificate whose data can't be read");
   return rc;
 }
 

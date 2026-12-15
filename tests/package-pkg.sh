@@ -84,7 +84,9 @@ b0="$sys/build-0"
 for f in keychain-anchors.pem bundle-anchors.pem deny inputs; do
   [ -f "$b0/$f" ] || fail "build-0 has no $f"
 done
-[ ! -s "$b0/keychain-anchors.pem" ] || fail "build-0 is compiled with no keychain, so keychain-anchors.pem must be empty"
+fx="$tree/share/ca-certs/mavericks-109-roots"
+[ -d "$fx/certs" ] && [ -f "$fx/SystemTrustSettings.plist" ] || fail "the pkg must carry the Mavericks roots fixture as share/ca-certs/mavericks-109-roots/"
+[ "$(grep -c 'BEGIN CERTIFICATE' "$b0/keychain-anchors.pem")" -gt 0 ] || fail "build-0 is compiled with the Mavericks roots as its system domain, so keychain-anchors.pem must hold them"
 grep -q 'BEGIN CERTIFICATE' "$b0/bundle-anchors.pem" || fail "build-0's bundle-anchors.pem holds no certificate"
 if [ "$(grep -c -v -E '^(sha256 [0-9a-f]{64}|sha1 [0-9a-f]{40}|tbs-sha256 [0-9a-f]{64})$' "$b0/deny")" -ne 0 ]; then
   fail "build-0's deny has a line other than 'sha256 <hex>', 'sha1 <hex>' or 'tbs-sha256 <hex>'"
@@ -103,11 +105,31 @@ for pem in "$tree"/share/ca-certs/distrust/*.pem "$tree"/share/ca-certs/blocked/
 done
 [ "$nd" -gt 0 ] || fail "no distrust or blocked certificates to check build-0's deny against"
 LC_ALL=C sort -u "$T/denied-all" > "$T/denied"
-nu="$(wc -l < "$T/denied" | tr -d ' ')"
-[ "$(grep -c -E '^(sha256|sha1) ' "$b0/deny")" = "$((2 * nu))" ] \
-  || fail "build-0's deny must hold exactly a sha256 and a sha1 line for each of the $nu distinct distrust and blocked certificates ($((2 * nu)) lines), holds $(grep -c -E '^(sha256|sha1) ' "$b0/deny")"
-[ "$(grep -c '^tbs-sha256 ' "$b0/deny")" = "$nu" ] \
-  || fail "build-0's deny must hold one tbs-sha256 line for each of the $nu distinct distrust and blocked certificates, holds $(grep -c '^tbs-sha256 ' "$b0/deny")"
+# spec: ingredients/mavericks-109-roots/PROVENANCE -- build-0 compiles the fixture, so its deny adds a sha1 line per Deny entry of the plist
+sha1s_listed="$T/sha1-listed"; : > "$sha1s_listed"
+for pem in "$tree"/share/ca-certs/distrust/*.pem "$tree"/share/ca-certs/blocked/*.pem; do
+  [ -f "$pem" ] || continue
+  printf '%s\n' "$(fp sha1 "$pem")" >> "$sha1s_listed"
+done
+awk '/^\t\t<key>[0-9A-F]+<\/key>$/ { k = $0; sub(/^\t\t<key>/, "", k); sub(/<\/key>$/, "", k); k = tolower(k) }
+     /kSecTrustSettingsResult/ { r = 1; next }
+     r && /<integer>3<\/integer>/ { print k }
+     { r = 0 }' "$fx/SystemTrustSettings.plist" > "$T/plist-deny"
+[ -s "$T/plist-deny" ] || fail "found no Deny entry in the fixture's SystemTrustSettings.plist to check build-0's deny against"
+cat "$sha1s_listed" "$T/plist-deny" | LC_ALL=C sort -u > "$T/sha1-want"
+sed -n 's/^sha1 //p' "$b0/deny" | LC_ALL=C sort -u > "$T/sha1-have"
+cmp -s "$T/sha1-want" "$T/sha1-have" \
+  || fail "build-0's deny must hold a sha1 line for each distrust and blocked certificate and each Deny entry of the fixture's plist, and no other; these differ: $(LC_ALL=C diff "$T/sha1-want" "$T/sha1-have" | grep '^[<>]' | head -3 | tr '\n' ' ')"
+sed -n 's/^sha256 //p' "$b0/deny" | LC_ALL=C sort -u > "$T/sha256-have"
+LC_ALL=C comm -23 "$T/sha256-have" "$T/denied" > "$T/sha256-extra"
+while read -r h; do
+  [ -f "$fx/certs/$h.der" ] && [ "$(shasum -a 256 < "$fx/certs/$h.der" | awk '{ print $1 }')" = "$h" ] \
+    || fail "build-0's deny has a sha256 line that is neither a distrust or blocked certificate's nor a fixture certificate's: $h"
+done < "$T/sha256-extra"
+LC_ALL=C comm -13 "$T/sha256-have" "$T/denied" | grep -q . && fail "build-0's deny lacks a sha256 line for a distrust or blocked certificate"
+n256="$(wc -l < "$T/sha256-have" | tr -d ' ')"
+[ "$(grep -c '^tbs-sha256 ' "$b0/deny")" = "$n256" ] \
+  || fail "build-0's deny must hold one tbs-sha256 line for each of its $n256 sha256 lines, holds $(grep -c '^tbs-sha256 ' "$b0/deny")"
 fps() {
   rm -rf "$T/split"; mkdir "$T/split"
   awk -v d="$T/split" '/-----BEGIN CERTIFICATE-----/ { n++; f = d "/" n ".pem" } f { print > f } /-----END CERTIFICATE-----/ { close(f); f = "" }' "$1"
@@ -133,21 +155,23 @@ cmp -s "$T/anchors.sorted" "$T/anchors.want" \
 awk -F '\t' '$1 ~ /^\.\/usr\/local\/mavergreen\/ca-certs\/var\/trust\// && $2 ~ /^100/ && $2 != "100644" { bad = 1 } END { exit bad }' "$T/list" \
   || fail "every file under var/trust must be mode 0644, as the compiler writes them"
 
-scenario pkg_build0_inputs_installed_paths
+scenario pkg_build0_inputs_tree_relative
 epoch="$(sh "$SHIPYARD/source-date-epoch.sh" 2>/dev/null)" || fail "no SOURCE_DATE_EPOCH or commit time to check build-0's inputs against"
 ni=0
 while read -r path size mtime; do
   case "$path" in
-    /usr/local/mavergreen/ca-certs/share/ca-certs/*) ;;
-    *) fail "build-0's inputs must name each file where the pkg installs it, under /usr/local/mavergreen/ca-certs/share/ca-certs/, not: $path" ;;
+    /*|*/usr/local/mavergreen*) fail "build-0's inputs must name each file relative to the tree, not: $path" ;;
+    share/ca-certs/*) ;;
+    *) fail "build-0's inputs must name files under share/ca-certs/, not: $path" ;;
   esac
-  f="$T/root/${path#/}"
+  f="$tree/$path"
   [ -f "$f" ] || fail "build-0's inputs names $path, which the payload does not install"
   [ "$size" = "$(wc -c < "$f" | tr -d ' ')" ] || fail "build-0's inputs gives $path size $size, the payload's is $(wc -c < "$f" | tr -d ' ')"
   [ "$mtime" = "$epoch" ] || fail "build-0's inputs gives $path mtime $mtime, but the payload stamps every file $epoch (SOURCE_DATE_EPOCH): a freshness check would always find build-0 stale"
   ni=$((ni + 1))
 done < "$b0/inputs"
-[ "$ni" = "$((nd + 1))" ] || fail "build-0's inputs must list the bundle and every distrust and blocked certificate ($((nd + 1))), lists $ni"
+nf="$(ls "$fx/certs" | grep -c '\.der$')"
+[ "$ni" = "$((nd + 1 + nf + 1))" ] || fail "build-0's inputs must list the bundle, every distrust and blocked certificate and the fixture's plist and $nf certificates ($((nd + 1 + nf + 1))), lists $ni"
 
 scenario pkg_has_trust_cases
 tc="$tree/share/ca-certs/trust-cases"
@@ -169,4 +193,48 @@ grep -A1 '<key>StandardErrorPath</key>' "$T/root/$ld" | grep -q '<string>/usr/lo
   || fail "$ld must send stderr to var/log/ca-certs-compile.log"
 [ "$(awk -F '\t' '$1 == "./usr/local/mavergreen/ca-certs/var/log" { print $2 " " $3 "/" $4 }' "$T/list")" = "40755 0/0" ] \
   || fail "the pkg must ship var/log, root:wheel 0755, for the daemon's stderr"
+scenario pkg_seed_is_the_archives
+V="${PKG##*/ca-certs-}"; V="${V%.pkg}"
+ARCH="$(dirname "$PKG")/ca-certs-$V-macos-universal.tar.gz"
+[ -f "$ARCH" ] || fail "no $ARCH beside the pkg: the pkg is derived from the archive"
+mkdir "$T/arch"
+tar -xzf "$ARCH" -C "$T/arch"
+[ "$(readlink "$T/arch/ca-certs-$V/var/trust/system/current")" = build-0 ] || fail "the archive's system/current must read build-0"
+diff -r "$T/arch/ca-certs-$V/var/trust/system/build-0" "$tree/var/trust/system/build-0" > "$T/seed.diff" 2>&1 \
+  || fail "the pkg's build-0 must be the archive's, byte for byte: $(head -3 "$T/seed.diff")"
+diff -r "$T/arch/ca-certs-$V/share/ca-certs" "$tree/share/ca-certs" > "$T/share.diff" 2>&1 || :
+[ "$(grep -v '^Only in ' "$T/share.diff" | wc -l | tr -d ' ')" = 0 ] \
+  && [ "$(cat "$T/share.diff")" = "Only in $tree/share/ca-certs: trust-cases" ] \
+  || fail "the pkg's share/ca-certs must be the archive's plus trust-cases/ alone: $(head -3 "$T/share.diff")"
+
+scenario pkg_postinstall_failure_is_loud
+grep -qF '[ "$_rc" -eq 0 ]' "$post" || fail "the postinstall must end the hook with [ \"\$_rc\" -eq 0 ], so a failed apply fails the install"
+
+scenario pkg_upgrade_over_a_later_build_does_not_return_to_the_seed
+HOSTC="${CA_BUILD:-/nonexistent}/compile-host"
+if [ ! -x "$HOSTC" ]; then
+  echo "  (no $HOSTC -- skipping the upgrade compile)"
+else
+  inst="$T/inst"; mkdir -p "$inst/var/trust"
+  cp -R "$tree/var/trust/system" "$inst/var/trust/system"
+  mv "$inst/var/trust/system/build-0" "$inst/var/trust/system/build-3"
+  rm "$inst/var/trust/system/current"; ln -s build-3 "$inst/var/trust/system/current"
+  [ "$(readlink "$inst/var/trust/system/current")" = build-3 ] || fail "could not stage the installed tree"
+  # platform: Installer lays the payload's files over the installed ones, replacing the current link with the payload's
+  rm "$inst/var/trust/system/current"
+  cp -R "$tree/share" "$inst/share"
+  cp -RP "$tree/var/trust/system/build-0" "$inst/var/trust/system/build-0"
+  ln -s build-0 "$inst/var/trust/system/current"
+  mkdir -p "$inst/etc/openssl/certs"; cp "$tree/etc/openssl/certs/ca-certificates.crt" "$inst/etc/openssl/certs/"
+  "$HOSTC" --entries /dev/null --bundle "$inst/share/ca-certs/ca-certificates.crt" --distrust "$inst/share/ca-certs/distrust" \
+    --blocked "$inst/share/ca-certs/blocked" --out "$inst/var/trust" --contract-tree "$inst" > "$T/up.out" 2>&1 \
+    || fail "the apply's compile failed: $(head -3 "$T/up.out")"
+  now="$(readlink "$inst/var/trust/system/current")"
+  case "$now" in
+    build-[0-9]*) ;;
+    *) fail "after the upgrade's compile system/current must name a build, not: $now" ;;
+  esac
+  [ "${now#build-}" -gt 3 ] || fail "the upgrade's compile must leave system/current newer than the installed build-3, not $now"
+  [ -d "$inst/var/trust/system/$now" ] || fail "system/current names $now, which is not there"
+fi
 echo "package-pkg: ok ($n roots, $nd denied certificates in build-0)"

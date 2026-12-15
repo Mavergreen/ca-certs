@@ -538,5 +538,9 @@ current without each product running a launchd job of its own.
   root, only for certificate bytes, only when each is a regular file the user owns, and under a
   two-minute watchdog.
 
+The standalone archive's system store stands in for the host's system domain with a pinned capture of
+Mavericks 10.9's own roots and trust settings (`ingredients/mavericks-109-roots/`), so every build host
+compiles the same store.
+
 **Reconsider when:** a product needs trust constraints beyond TLS server use, or the per-user
 plist is confirmed to work on current macOS.

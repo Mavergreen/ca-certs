@@ -1,0 +1,1 @@
+The standalone archive of CA Certificates now ships with its trust compiled in; run its compiler to apply your own keychain changes.

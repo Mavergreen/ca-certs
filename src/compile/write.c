@@ -201,6 +201,7 @@ static int make_dirs(const char *outroot, const char *sub) {
 
 static int build_files(const char *tmp, const resolved *r, const char *inputs_text, int *stopped) {
   const char *fail_after = getenv("CA_CERTS_COMPILE_FAIL_AFTER");
+  const char *hang_after = getenv("CA_CERTS_COMPILE_HANG_AFTER");
   buf kc = { NULL, 0, 0, 0 }, bd = { NULL, 0, 0, 0 }, dn = { NULL, 0, 0, 0 };
   struct { const char *name; const char *p; size_t n; } f[5];
   int i, rc = 0;
@@ -219,6 +220,9 @@ static int build_files(const char *tmp, const resolved *r, const char *inputs_te
       fprintf(stderr, "ca-certs-compile: stopping after %s (CA_CERTS_COMPILE_FAIL_AFTER)\n", f[i].name);
       *stopped = 1; rc = -1; goto out;
     }
+    /* CA_CERTS_COMPILE_HANG_AFTER (a test hook): hang, lock held, once that file is written, for a
+     * test to kill the run there */
+    if (hang_after && strcmp(hang_after, f[i].name) == 0) for (;;) pause();
   }
 out:
   free(kc.p); free(bd.p); free(dn.p);

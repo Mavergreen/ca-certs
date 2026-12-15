@@ -178,11 +178,15 @@ compile_stub() {  # $1=dir; $2=exit status: a tests/compile-onbox.sh that record
     "$1" "$1" "$2" > "$1/tests/compile-onbox.sh"
 }
 acceptance() {  # $1=step script; $2=stub exit status; $3=1 to stage a previous pkg; $4=hw.optional.arm64 ('' = no such oid); $5=WANT_ARM64; $6=compile-onbox stub exit status (default 0)
-  rm -rf "$ONB/g"; mkdir -p "$ONB/g/dist" "$ONB/g/tests" "$ONB/g/previous"
+  rm -rf "$ONB/g"; mkdir -p "$ONB/g/dist" "$ONB/g/tests" "$ONB/g/previous" "$ONB/g/build"
+  printf '#!/bin/sh\necho "$*" > "%s/g/capture-args"\nexit %s\n' "$ONB" "${CAPTURE_STATUS:-0}" > "$ONB/g/build/capture-109-roots.sh"
   : > "$ONB/g/dist/ca-certs-9.9.9-mavericks.2.pkg"; : > "$ONB/g/dist/roots.txt"; : > "$ONB/g/dist/ca-certs.xml"
   [ "$3" != 1 ] || : > "$ONB/g/previous/ca-certs-9.9.9-mavericks.1.pkg"
   printf '#!/bin/sh\necho acceptance >> "%s/g/order"\nprintf "%%s|%%s\\n" "${CA_CERTS_ONBOX:-}" "$*" > "%s/g/args"\nexit %s\n' "$ONB" "$ONB" "$2" > "$ONB/g/tests/acceptance-onbox.sh"
   compile_stub "$ONB/g" "${6:-0}"
+  : > "$ONB/g/dist/ca-certs-9.9.9-mavericks.2-macos-universal.tar.gz"
+  printf '#!/bin/sh\necho installed >> "%s/g/proof-order"\nprintf "%%s|%%s\\n" "${CA_CERTS_ONBOX:-}" "$*" > "%s/g/installed-args"\nexit %s\n' "$ONB" "$ONB" "${INSTALLED_STATUS:-0}" > "$ONB/g/tests/installed-store-onbox.sh"
+  printf '#!/bin/sh\necho standalone >> "%s/g/proof-order"\nprintf "%%s|%%s|%%s\\n" "${CA_CERTS_ONBOX:-}" "${CA_CERTS_ONBOX_ADMIN_DENY:-}" "$*" > "%s/g/standalone-args"\nexit %s\n' "$ONB" "$ONB" "${STANDALONE_STATUS:-0}" > "$ONB/g/tests/standalone-onbox.sh"
   ( cd "$ONB/g" && PATH="$ONB/bin:$PATH" FAKE_ARM64="$4" WANT_ARM64="$5" sh -e "$1" ) > "$ONB/g/log" 2>&1
 }
 for step in guest macos; do
@@ -216,6 +220,83 @@ rc=0; acceptance "$ONB/guest.sh" 0 0 1 1 1 || rc=$?
 rc=0; acceptance "$ONB/guest.sh" 1 0 1 1 || rc=$?
 [ "$rc" -ne 0 ] || fail "guest: acceptance-onbox.sh failing must fail the step"
 [ ! -e "$ONB/g/compile-args" ] || fail "guest: compile-onbox.sh must not run after acceptance-onbox.sh failed: its uninstall may not have restored the system"
+
+scenario "the guest step checks the fixture against the guest's own system, and a difference fails the step"
+rc=0; acceptance "$ONB/guest.sh" 0 0 1 1 || rc=$?
+[ "$rc" -eq 0 ] || fail "guest: the step must pass when the fixture matches, exited $rc: $(cat "$ONB/g/log")"
+[ "$(cat "$ONB/g/capture-args")" = "--check ingredients/mavericks-109-roots" ] \
+  || fail "guest: want capture-109-roots.sh --check ingredients/mavericks-109-roots, got: $(cat "$ONB/g/capture-args")"
+rc=0; ( CAPTURE_STATUS=1; export CAPTURE_STATUS; acceptance "$ONB/guest.sh" 0 0 1 1 ) || rc=$?
+[ "$rc" -ne 0 ] || fail "guest: capture-109-roots.sh --check failing must fail the step"
+
+scenario "the guest step compares the installed store with the archive's, then runs --standalone as the ssh user, before the fixture check; a skip or failure fails it"
+rc=0; acceptance "$ONB/guest.sh" 0 0 1 1 || rc=$?
+[ "$rc" -eq 0 ] || fail "guest: with every proof passing, the step must pass, exited $rc: $(cat "$ONB/g/log")"
+[ "$(cat "$ONB/g/proof-order")" = "$(printf 'installed\nstandalone')" ] || fail "guest: want installed-store-onbox.sh, then standalone-onbox.sh, got: $(cat "$ONB/g/proof-order")"
+[ "$(cat "$ONB/g/installed-args")" = "1|dist/ca-certs-9.9.9-mavericks.2.pkg dist/ca-certs-9.9.9-mavericks.2-macos-universal.tar.gz" ] \
+  || fail "guest: installed-store-onbox.sh wants CA_CERTS_ONBOX=1, the pkg and the archive, got: $(cat "$ONB/g/installed-args")"
+[ "$(cat "$ONB/g/standalone-args")" = "1|1|dist/ca-certs-9.9.9-mavericks.2-macos-universal.tar.gz" ] \
+  || fail "guest: standalone-onbox.sh wants CA_CERTS_ONBOX=1, CA_CERTS_ONBOX_ADMIN_DENY=1 (its admin-Deny proof may not skip on the guest) and the archive, got: $(cat "$ONB/g/standalone-args")"
+step_run on-mavericks 'uses: Mavergreen/mavericks-vm@v1' | grep -E 'standalone-onbox\.sh|installed-store-onbox\.sh' | grep -q 'sudo' \
+  && fail "guest: standalone-onbox.sh refuses root, and the installed-store test runs sudo itself: neither may be run under sudo"
+rc=0; ( INSTALLED_STATUS=77; export INSTALLED_STATUS; acceptance "$ONB/guest.sh" 0 0 1 1 ) || rc=$?
+[ "$rc" -ne 0 ] || fail "guest: installed-store-onbox.sh exiting 77 (a skip) must fail the step"
+rc=0; ( INSTALLED_STATUS=1; export INSTALLED_STATUS; acceptance "$ONB/guest.sh" 0 0 1 1 ) || rc=$?
+[ "$rc" -ne 0 ] || fail "guest: a differing installed store must fail the step"
+rc=0; ( STANDALONE_STATUS=77; export STANDALONE_STATUS; acceptance "$ONB/guest.sh" 0 0 1 1 ) || rc=$?
+[ "$rc" -ne 0 ] || fail "guest: standalone-onbox.sh exiting 77 (a skip) must fail the step"
+rc=0; ( STANDALONE_STATUS=1; export STANDALONE_STATUS; acceptance "$ONB/guest.sh" 0 0 1 1 ) || rc=$?
+[ "$rc" -ne 0 ] || fail "guest: standalone-onbox.sh failing must fail the step"
+[ ! -e "$ONB/g/capture-args" ] || fail "guest: the fixture check must not run after a failed standalone proof"
+
+scenario "the macOS repo-test loop skips the two onbox tests that need CA_CERTS_ONBOX=1, which exit 77 without it"
+for t in installed-store-onbox standalone-onbox; do
+  step_run on-macos 'name: macOS repo tests and Apple package oracle' | grep -qE "^ *case \"\\\$test\" in .*tests/$t\.sh.*\) continue ;; esac\$" \
+    || fail "on-macos's repo-test loop must skip tests/$t.sh: it exits 77 without CA_CERTS_ONBOX=1, and the loop would fail on it"
+done
+
+scenario "on-macos and modern-smoke time out no later than 35 minutes, and each runs the archive's own --run check"
+for j in on-macos modern-smoke; do
+  job "$j" | grep -qxF '    timeout-minutes: 35' || fail "$j must set timeout-minutes: 35, room for the rebuild and the archive proofs"
+done
+step_run on-macos 'name: The standalone archive runs on this runner' > "$ONB/run-macos.sh"
+step_run modern-smoke 'name: The standalone archive runs on this runner' > "$ONB/run-smoke.sh"
+[ -s "$ONB/run-macos.sh" ] || fail "on-macos needs a step named 'The standalone archive runs on this runner'"
+cmp -s "$ONB/run-macos.sh" "$ONB/run-smoke.sh" || fail "on-macos and modern-smoke must run one archive --run step"
+grep -qF 'check-standalone-archive.sh" --run "$archive"' "$ONB/run-macos.sh" || fail "the archive step must run check-standalone-archive.sh --run on the dist archive"
+grep -qF 'ca-certs-*-macos-universal.tar.gz' "$ONB/run-macos.sh" || fail "the archive step must take the dist archive by its name"
+
+scenario "on-macos rebuilds the store from the checkout and compares all five files with the dist archive's"
+REB="$(step_run on-macos "name: Rebuild the store here and compare it with the archive's")"
+[ -n "$REB" ] || fail "on-macos needs a step named \"Rebuild the store here and compare it with the archive's\""
+for need in 'build/build-bundle.sh' 'build/build-compiler.sh' 'build/package-archive.sh --version "$VER"' 'build/compare-store.sh --exact' '"dist/ca-certs-$VER-macos-universal.tar.gz"'; do
+  printf '%s\n' "$REB" | grep -qF "$need" || fail "the rebuild step must run: $need"
+done
+job on-macos | awk '/name: Rebuild the store here/ { f = 1 } f && /^ +VER:/ { print; exit } f && /^      - / && !/Rebuild/ { exit }' \
+  | grep -qF 'needs.ver.outputs.full' || fail "the rebuild step must take VER from needs.ver.outputs.full through env:"
+grep -qE -- '--exact' "$R/build/compare-store.sh" && grep -q '"format deny keychain-anchors.pem bundle-anchors.pem inputs"' "$R/build/compare-store.sh" \
+  || fail "build/compare-store.sh --exact must compare all five files"
+
+scenario "modern-smoke runs --standalone on the arm64 slice as the runner user, after shipyard is installed and before compile-onbox"
+SA="$(step_run modern-smoke "name: The archive's compiler, standalone, as the runner user")"
+[ -n "$SA" ] || fail "modern-smoke needs a step named \"The archive's compiler, standalone, as the runner user\""
+printf '%s\n' "$SA" | grep -qF 'hw.optional.arm64' || fail "modern-smoke's standalone step must check the arm64 hardware it relies on"
+printf '%s\n' "$SA" | grep -qF 'CA_CERTS_ONBOX=1 sh tests/standalone-onbox.sh "$archive"' || fail "modern-smoke must run tests/standalone-onbox.sh on the archive with CA_CERTS_ONBOX=1"
+printf '%s\n' "$SA" | grep -q sudo && fail "standalone-onbox.sh refuses root: modern-smoke must run it as the runner user"
+printf '%s\n' "$SA" | grep -q CA_CERTS_ONBOX_ADMIN_DENY && fail "modern-smoke must not set CA_CERTS_ONBOX_ADMIN_DENY: only the disposable guest may change its admin trust settings"
+printf '%s\n' "$SA" | grep -qF '77 is a skip' || fail "modern-smoke must fail a skip (77) of standalone-onbox.sh"
+job modern-smoke | grep -E '^      - (name|uses):' | awk '
+  /Install shipyard/ { i = NR } /The standalone archive runs on this runner/ { c = NR }
+  /The archive.s compiler, standalone/ { s = NR } /The shipped compiler on this runner/ { o = NR }
+  END { exit !(i && c && s && o && i < c && c < s && s < o) }' \
+  || fail "modern-smoke must order: Install shipyard, the archive --run check, the standalone proof, then compile-onbox last"
+
+scenario "the build job's strict repo-test step exports CA_BUILD, so tests/package-pkg.sh's upgrade scenario compiles instead of skipping"
+STRICT="$(step_run build 'name: Every portable repo test runs on Linux')"
+printf '%s\n' "$STRICT" | grep -qF '. build/lib.sh' || fail "the strict step must source build/lib.sh, which exports CA_BUILD"
+printf '%s\n' "$STRICT" | awk '/build\/lib.sh/ { l = NR } /run-repo-tests.sh/ { r = NR } END { exit !(l && r && l < r) }' \
+  || fail "the strict step must source build/lib.sh before run-repo-tests.sh"
+printf '%s\n' "$STRICT" | grep -qF -- '--strict-host' || fail "the strict step must keep run-repo-tests.sh --strict-host"
 
 scenario "the macOS compile-onbox step thins the pkg's compiler to SLICE and runs compile-onbox.sh on it as root; a skip fails it"
 mkdir -p "$ONB/shipyard"

@@ -34,6 +34,10 @@ compiles. It ships as `share/ca-certs/trust-cases/CONSUMER.md`, with the consume
      such check (Go: `InsecureSkipVerify` with neither callback; OpenSSL: `SSL_VERIFY_NONE`) verifies
      nothing, and is left as upstream. This holds in both directions: a server that requests client
      certificates without verifying them, and pins instead, gets the same leaf veto and broken-store failure.
+   - **Resuming a TLS session is a verification.** A consumer that resumes, client or server, re-checks the
+     session's peer chain against the deny list it holds now, and refuses on a broken store, before accepting
+     the resumption; otherwise it falls back to a full handshake. A consumer that cannot re-check refuses to
+     resume. A session verified under an earlier build never carries that verdict past a reload.
    - **Unparseable certificates.** A presented certificate the stack cannot parse is refused under every
      stack. On the connection path, the product checks its raw bytes against `deny` (SHA-256, SHA-1, and the
      tbsCertificate lifted leniently), so that the refusal reads "denied" when one of them matches. Library
@@ -44,6 +48,7 @@ compiles. It ships as `share/ca-certs/trust-cases/CONSUMER.md`, with the consume
    ca-certs is missing.
 7. **Optional freshness check.** A consumer may compare `inputs` with the file status of the inputs and
    report that the build is stale. It never runs the compiler: that needs root, and the LaunchDaemon does it.
+   A relative path in `inputs` is relative to the tree, the directory that holds `var/`.
 
 The contract is versioned by `format`. It is bumped when the output files' syntax or meaning
 changes, or when a consumer rule changes so that a conforming consumer would accept a build it

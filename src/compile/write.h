@@ -12,7 +12,8 @@
  * and still 0: the publish succeeded). SUB is "system" or "uid/<n>". Directories are
  * chmod 0755 (OUTROOT only when this creates it) and files 0644, whatever the umask.
  * CA_CERTS_COMPILE_FAIL_AFTER=<file> (a test hook) stops after writing that file, without
- * publishing. 0 on success, -1 with a message on stderr. */
+ * publishing; CA_CERTS_COMPILE_HANG_AFTER=<file> (a test hook) hangs there, holding the lock, for
+ * a test to kill. 0 on success, -1 with a message on stderr. */
 int write_build(const char *outroot, const char *sub, const resolved *r, const char *inputs_text);
 
 /* Removes OUTROOT/uid/<uid> under the same lock: renamed to uid/<uid>.tmp first, so a reader
