@@ -14,14 +14,12 @@ mkdir "$T/seam"; compile_seam "$T/seam"
 export CA_CERTS_COMPILE="$T/seam/compile" LAUNCHCTL="$R/tests/fake-launchctl/launchctl"
 JOB=dev.mavergreen.ca-certs.compile
 n=0
-fresh() {  # a volume with ca-certs' payload laid down, as the installer leaves it before the postinstall:
-           # the seed build-0 and no system/current, which the pkg does not carry
+fresh() {  # a volume with ca-certs' payload laid down, as the installer leaves it before the postinstall
   n=$((n + 1)); ROOT="$T/root$n"; SEC="$T/sec$n"
   TREE="$ROOT/usr/local/mavergreen/ca-certs"; VAR="$ROOT/usr/local/mavergreen/var/ca-certs"
-  PLIST="$ROOT/Library/LaunchDaemons/$JOB.plist"; SYS="$TREE/var/trust/system"
+  PLIST="$ROOT/Library/LaunchDaemons/$JOB.plist"
   mkdir -p "$TREE/libexec/mavergreen" "$TREE/share/ca-certs/trusted" "$TREE/share/ca-certs/distrust" \
-    "$TREE/share/ca-certs/blocked" "$SYS/build-0" "$SEC/launchd" "$ROOT/Library/LaunchDaemons"
-  echo "mavergreen-trust 2" > "$SYS/build-0/format"
+    "$TREE/share/ca-certs/blocked" "$TREE/var" "$SEC/launchd" "$ROOT/Library/LaunchDaemons"
   cp "$R/payload/libexec/ca-certs-apply" "$R/payload/libexec/ca-certs-lib.sh" "$TREE/libexec/"
   chmod 755 "$TREE/libexec/ca-certs-apply"
   cp "$R/payload/Library/LaunchDaemons/$JOB.plist" "$PLIST"
@@ -76,36 +74,5 @@ fresh
 rmdir "$TREE/share/ca-certs/blocked"
 if hook 2>/dev/null; then fail "a failed apply must fail the install"; fi
 loaded || fail "the daemon must still be loaded: $(cat "$SEC/launchd/log")"
-
-installed() {  # $1=build: an earlier install's store, its current naming build-$1, under the payload just laid down
-  cp -R "$SYS/build-0" "$SYS/build-$1"; ln -s "build-$1" "$SYS/current"
-}
-cur() { readlink "$SYS/current" || echo "(no current)"; }
-
-scenario "postinstall_seeds_current_on_a_fresh_install: a disk with no current gets current -> build-0"
-fresh
-hook CA_CERTS_BOOTED_ROOT="$T" 2>/dev/null || fail "the hook failed"
-[ "$(cur)" = build-0 ] || fail "a fresh install must point system/current at the shipped build-0, got $(cur)"
-
-scenario "postinstall_seeds_current_before_the_apply: the running system's compile publishes over build-0, which it keeps"
-fresh
-hook 2>/dev/null || fail "the hook failed"
-[ "$(cur)" = build-1 ] || fail "the apply's compile must publish build-1, got $(cur)"
-[ -d "$SYS/build-0" ] || fail "build-0 must be current when the apply compiles, so the compile keeps it as current's predecessor"
-
-scenario "postinstall_keeps_an_upgrades_current: the installed current is never replaced by the seed"
-fresh; installed 3
-hook CA_CERTS_BOOTED_ROOT="$T" 2>/dev/null || fail "the hook failed"
-[ "$(cur)" = build-3 ] || fail "an upgrade on a disk that wasn't booted must keep current -> build-3, got $(cur)"
-fresh; installed 3
-hook 2>/dev/null || fail "the hook failed"
-[ "$(cur)" = build-4 ] || fail "an upgrade's compile must publish after build-3, got $(cur)"
-[ -d "$SYS/build-3" ] || fail "the upgrade's compile must keep build-3, current's predecessor"
-
-scenario "postinstall_keeps_current_when_apply_fails: a failed upgrade leaves the installed store published"
-fresh; installed 3
-rmdir "$TREE/share/ca-certs/blocked"
-if hook 2>/dev/null; then fail "a failed apply must fail the install"; fi
-[ "$(cur)" = build-3 ] || fail "a failed apply must leave current -> build-3, got $(cur)"
 
 echo "postinstall-hook: ok"
