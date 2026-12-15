@@ -11,7 +11,6 @@ CERTS="$R/trust-cases/certs"
 fp() { openssl x509 -noout -fingerprint "-$1" -in "$CERTS/$2.pem" | sed 's/.*=//' | tr -d :; }
 lc() { printf '%s\n' "$1" | tr 'A-F' 'a-f'; }
 
-# a tree under a path with a space: bundle r1 and r2; r5 is a distrust file; the store denies r5's SHA-256 only
 tree="$T/a tree"; s="$tree/share/ca-certs"; st="$tree/var/trust/system"
 mkdir -p "$s/distrust" "$st/build-0"
 ln -s build-0 "$st/current"

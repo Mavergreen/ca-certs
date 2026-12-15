@@ -12,7 +12,6 @@ trap 'rm -rf "$T"' EXIT
 SDE=1700000000; export SOURCE_DATE_EPOCH="$SDE"
 CERTS="$R/trust-cases/certs"
 
-# a staged tree under a path with a space: a two-root fixture, a bundle of r3, one distrust and one blocked
 mktree() {  # $1=the tree's parent directory
   t="$1/a tree"; s="$t/share/ca-certs"; fx="$s/mavericks-109-roots"
   mkdir -p "$fx/certs" "$s/distrust" "$s/blocked"

@@ -1,5 +1,5 @@
 #!/bin/sh
-# platform: Mac OS X 10.9.5 only -- security(1) reads SystemRootCertificates.keychain and the plist sits beside it, as on the maintainer's box and the CI guest
+# platform: macOS-only -- security(1) reads SystemRootCertificates.keychain and the plist sits beside it, as on the maintainer's box and the CI guest
 #   usage: capture-109-roots.sh OUTDIR
 #          Writes the Mavericks fixture into OUTDIR: certs/<sha256>.der for every root of
 #          SystemRootCertificates.keychain, SystemTrustSettings.plist copied byte for byte, and
@@ -47,7 +47,7 @@ awk -v d="$T/pem" '
 ' "$T/all.pem"
 for p in "$T"/pem/*.pem; do
   [ -f "$p" ] || die "$KC holds no certificates"
-  grep -v -e '^-----' "$p" | openssl base64 -d > "$T/one.der" || die "a certificate in $KC does not decode"
+  grep -v -e '^-----' "$p" | base64 --decode > "$T/one.der" || die "a certificate in $KC does not decode"
   [ -s "$T/one.der" ] || die "a certificate in $KC is empty"
   cp "$T/one.der" "$out/certs/$(sha256 "$T/one.der").der"
 done
@@ -57,7 +57,7 @@ cp "$PL" "$out/SystemTrustSettings.plist"
   printf 'captured %s\n' "$(date -u +%Y-%m-%d)"
   printf 'sha256 %s %s\n' "$(sha256 "$KC")" "$KC"
   printf 'sha256 %s %s\n' "$(sha256 "$PL")" "$PL"
-  (cd "$out" && find . -type f ! -name PROVENANCE | sed 's|^\./||' | LC_ALL=C sort | sed 's/^/file /')
+  (cd "$out" && find . -type f ! -name PROVENANCE | sed 's|^\./||' | LC_ALL=C sort | sed 's/^/file /') || exit 1
 } > "$out/PROVENANCE"
 
 if [ -n "$check" ]; then
