@@ -86,8 +86,8 @@ for f in keychain-anchors.pem bundle-anchors.pem deny inputs; do
 done
 [ ! -s "$b0/keychain-anchors.pem" ] || fail "build-0 is compiled with no keychain, so keychain-anchors.pem must be empty"
 grep -q 'BEGIN CERTIFICATE' "$b0/bundle-anchors.pem" || fail "build-0's bundle-anchors.pem holds no certificate"
-if grep -v -E '^(sha256 [0-9a-f]{64}|sha1 [0-9a-f]{40})$' "$b0/deny" | grep -q .; then
-  fail "build-0's deny has a line other than 'sha256 <hex>' or 'sha1 <hex>'"
+if [ "$(grep -c -v -E '^(sha256 [0-9a-f]{64}|sha1 [0-9a-f]{40}|tbs-sha256 [0-9a-f]{64})$' "$b0/deny")" -ne 0 ]; then
+  fail "build-0's deny has a line other than 'sha256 <hex>', 'sha1 <hex>' or 'tbs-sha256 <hex>'"
 fi
 LC_ALL=C sort -u -c "$b0/deny" 2>/dev/null || fail "build-0's deny must be sorted without duplicates"
 fp() { openssl x509 -noout -fingerprint "-$1" -in "$2" | sed 's/^[^=]*=//' | tr -d : | tr 'A-F' 'a-f'; }
@@ -104,8 +104,10 @@ done
 [ "$nd" -gt 0 ] || fail "no distrust or blocked certificates to check build-0's deny against"
 LC_ALL=C sort -u "$T/denied-all" > "$T/denied"
 nu="$(wc -l < "$T/denied" | tr -d ' ')"
-[ "$(wc -l < "$b0/deny" | tr -d ' ')" = "$((2 * nu))" ] \
-  || fail "build-0's deny must hold exactly a sha256 and a sha1 line for each of the $nu distinct distrust and blocked certificates ($((2 * nu)) lines), holds $(wc -l < "$b0/deny" | tr -d ' ')"
+[ "$(grep -c -E '^(sha256|sha1) ' "$b0/deny")" = "$((2 * nu))" ] \
+  || fail "build-0's deny must hold exactly a sha256 and a sha1 line for each of the $nu distinct distrust and blocked certificates ($((2 * nu)) lines), holds $(grep -c -E '^(sha256|sha1) ' "$b0/deny")"
+[ "$(grep -c '^tbs-sha256 ' "$b0/deny")" = "$nu" ] \
+  || fail "build-0's deny must hold one tbs-sha256 line for each of the $nu distinct distrust and blocked certificates, holds $(grep -c '^tbs-sha256 ' "$b0/deny")"
 fps() {
   rm -rf "$T/split"; mkdir "$T/split"
   awk -v d="$T/split" '/-----BEGIN CERTIFICATE-----/ { n++; f = d "/" n ".pem" } f { print > f } /-----END CERTIFICATE-----/ { close(f); f = "" }' "$1"
