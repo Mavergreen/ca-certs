@@ -1,0 +1,1 @@
+The shared trust tests that every Mavergreen product runs now include certificates altered to dodge a Never Trust mark. Products must still refuse them.
