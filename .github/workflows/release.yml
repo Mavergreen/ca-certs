@@ -470,7 +470,7 @@ jobs:
             case "${cur#build-}" in *[!0-9]*) err "system/current is '$cur', not build-<n>" ;; esac
             b="$sys/$cur"
             [ -d "$b" ] || err "system/current names $cur, which does not exist"
-            [ "$(cat "$b/format")" = "mavergreen-trust 1" ] || err "$cur's format is not the single line 'mavergreen-trust 1'"
+            [ "$(cat "$b/format")" = "mavergreen-trust 2" ] || err "$cur's format is not the single line 'mavergreen-trust 2'"
             if grep -v -E '^(sha256 [0-9a-f]{64}|sha1 [0-9a-f]{40})$' "$b/deny" | grep -q .; then
               err "$cur's deny has a line other than 'sha256 <hex>' or 'sha1 <hex>'"
             fi

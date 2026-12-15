@@ -5,7 +5,10 @@ compiles. It ships as `share/ca-certs/trust-cases/CONSUMER.md`, with the consume
 
 1. **Which directory.** `var/trust/uid/<getuid()>/current/` if it exists, else `var/trust/system/current/`. Root,
    daemons and processes with no home directory get the system output. Resolve `current` once and read every
-   file from that build, so a build published mid-read can't mix with the last.
+   file from that build, so a build published mid-read can't mix with the last. A consumer may re-resolve
+   `current` between verifications and reload when its target changes, each load reading every file from one
+   build; this is recommended, not required. A consumer that loads once per process keeps that build, a broken
+   one included, until it restarts.
 2. **Read `format` first.** Refuse any first line other than `mavergreen-trust 1` or `mavergreen-trust 2`.
    `deny` lines are `sha256 <64 lowercase hex>` or `sha1 <40 lowercase hex>`; a format-2 store may also hold
    `tbs-sha256 <64 lowercase hex>`, the SHA-256 of the tbsCertificate element exactly as it appears in the
@@ -29,7 +32,8 @@ compiles. It ships as `share/ca-certs/trust-cases/CONSUMER.md`, with the consume
      `VerifyPeerCertificate` or `VerifyConnection`, even under `InsecureSkipVerify`), the product first
      refuses a leaf in `deny`, and fails on a broken store. A connection with verification turned off and no
      such check (Go: `InsecureSkipVerify` with neither callback; OpenSSL: `SSL_VERIFY_NONE`) verifies
-     nothing, and is left as upstream.
+     nothing, and is left as upstream. This holds in both directions: a server that requests client
+     certificates without verifying them, and pins instead, gets the same leaf veto and broken-store failure.
    - **Unparseable certificates.** A presented certificate the stack cannot parse is refused under every
      stack. On the connection path, the product checks its raw bytes against `deny` (SHA-256, SHA-1, and the
      tbsCertificate lifted leniently), so that the refusal reads "denied" when one of them matches. Library

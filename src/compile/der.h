@@ -5,6 +5,11 @@
  * definite and minimal (the short form below 128, else the fewest bytes, no leading zero). issuer
  * and subject are full TLVs; serial is the INTEGER contents. */
 int der_cert_fields(span cert, span *issuer, span *subject, span *serial);
+/* The tbsCertificate TLV as the certificate's bytes hold it, header included: what format 2's
+ * tbs-sha256 hashes. Lenient, like a consumer lifting it: BER lengths and trailing bytes after the
+ * certificate are accepted, so a re-encoded copy of a denied certificate still yields its tbs.
+ * 0, or -1 when the bytes hold no outer SEQUENCE whose first element is a SEQUENCE. */
+int der_tbs(span cert, span *tbs);
 /* 1 if issuer bytes equal subject bytes, 0 if not, -1 if unparseable. The spec's self-signed
  * test, which anchoring uses. */
 int der_self_signed(span cert);

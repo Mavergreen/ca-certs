@@ -102,7 +102,7 @@ SMOKE="$(step_run modern-smoke 'name: The arm64 compiler on the installed pkg')"
 [ -n "$SMOKE" ] || fail "modern-smoke needs a step named 'The arm64 compiler on the installed pkg'"
 printf '%s\n' "$SMOKE" | grep -q 'sudo arch -arm64 "$tree/libexec/ca-certs-compile"' \
   || fail "modern-smoke must run the installed compiler's arm64 slice by name (arch -arm64), so Rosetta cannot stand in for it"
-printf '%s\n' "$SMOKE" | grep -q 'mavergreen-trust 1' || fail "modern-smoke must check the format line"
+printf '%s\n' "$SMOKE" | grep -q 'mavergreen-trust 2' || fail "modern-smoke must check the format line"
 printf '%s\n' "$SMOKE" | grep -q 'openssl x509' || fail "modern-smoke must parse every anchor certificate"
 # spec: payload/libexec/ca-certs-lib.sh ca_compile -- the postinstall and the daemon's RunAtLoad compile too, so which build is current is not the smoke's to know
 if printf '%s\n' "$SMOKE" | grep -q 'build-[01]'; then fail "modern-smoke must not assume which build is current: the postinstall and RunAtLoad compile before it does"; fi

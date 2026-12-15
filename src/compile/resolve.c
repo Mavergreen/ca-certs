@@ -37,8 +37,16 @@ static int push_line(lines *l, const char *alg, const uint8_t *d, size_t dn) {
   return 0;
 }
 
-static int deny_both(lines *l, const uint8_t s256[32], const uint8_t s1[20]) {
-  return push_line(l, "sha256", s256, 32) || push_line(l, "sha1", s1, 20) ? -1 : 0;
+/* Format 2: a denied certificate's SHA-256, SHA-1 and, when its bytes hold one, the SHA-256 of
+ * its tbsCertificate, so a consumer also refuses a re-encoded copy (CONSUMER.md rule 5). */
+static int deny_cert(lines *l, span der) {
+  uint8_t s256[32], s1[20], t256[32];
+  span tbs;
+  sha256(der.p, der.n, s256); sha1(der.p, der.n, s1);
+  if (push_line(l, "sha256", s256, 32) || push_line(l, "sha1", s1, 20)) return -1;
+  if (der_tbs(der, &tbs) != 0) return 0;
+  sha256(tbs.p, tbs.n, t256);
+  return push_line(l, "tbs-sha256", t256, 32);
 }
 
 static int cmp_line(const void *a, const void *b) {
@@ -61,9 +69,15 @@ static int has_line(const lines *l, const char *alg, const uint8_t *d, size_t dn
   return l->n && bsearch(&key, l->v, (size_t)l->n, sizeof *l->v, cmp_line) != NULL;
 }
 
-/* Is a certificate with these hashes denied, by either? deny must be sorted. */
-static int denied(const lines *deny, const uint8_t s256[32], const uint8_t s1[20]) {
-  return has_line(deny, "sha256", s256, 32) || has_line(deny, "sha1", s1, 20);
+/* Is a certificate with these bytes denied, by any of its hashes? deny must be sorted. */
+static int denied(const lines *deny, span der) {
+  uint8_t s256[32], s1[20], t256[32];
+  span tbs;
+  sha256(der.p, der.n, s256); sha1(der.p, der.n, s1);
+  if (has_line(deny, "sha256", s256, 32) || has_line(deny, "sha1", s1, 20)) return 1;
+  if (der_tbs(der, &tbs) != 0) return 0;
+  sha256(tbs.p, tbs.n, t256);
+  return has_line(deny, "tbs-sha256", t256, 32);
 }
 
 static int same_cert(const ident *a, const ident *b) {
@@ -214,9 +228,8 @@ static int anchors(const entry *e, enum result r, int store) {
 struct bctx { const lines *deny; span *v; int n, cap, oom; };
 
 static int bundle_cb(span der, void *ctx) {
-  struct bctx *b = ctx; uint8_t s256[32], s1[20], *copy;
-  sha256(der.p, der.n, s256); sha1(der.p, der.n, s1);
-  if (denied(b->deny, s256, s1)) return 0;
+  struct bctx *b = ctx; uint8_t *copy;
+  if (denied(b->deny, der)) return 0;
   if (b->n == b->cap) {
     int nc = b->cap ? b->cap * 2 : 64;
     span *nv = realloc(b->v, (size_t)nc * sizeof *nv);
@@ -242,7 +255,7 @@ static int bundle_default_cb(span der, void *ctx) {
   for (j = first_s1(c->ix, s.s1); NEXT_S1(c->ix, j, &s, k); j++)
     if (c->ix->id[k].active && c->in->e[k].dom == D_CAND && same_cert(&c->ix->id[k], &s)) return 0;
   if (fails(cert_result(c->in, c->ix, &s, c->include_user, &dflt, &store)) && dflt
-      && deny_both(c->deny, s.s256, s.s1)) {
+      && deny_cert(c->deny, der)) {
     c->oom = 1; return 1;
   }
   return 0;
@@ -307,7 +320,7 @@ int resolve(const entries *in, span bundle_text, int bundle_ok, span *ca_deny_ce
       int w = i;
       for (j = first_s1(&ix, id[i].s1); !id[w].has_der && NEXT_S1(&ix, j, &id[i], k); j++)
         if (id[k].active && id[k].has_der && in->e[k].dom != D_CAND && same_cert(&id[k], &id[i])) w = k;
-      if (id[w].has_der ? deny_both(&deny, id[w].s256, id[w].s1)
+      if (id[w].has_der ? deny_cert(&deny, in->e[w].der)
                         : push_line(&deny, "sha1", id[w].s1, 20)) goto oom;
     } else if (anchors(e, r, store)) {
       cand[ncand++] = i;
@@ -319,10 +332,7 @@ int resolve(const entries *in, span bundle_text, int bundle_ok, span *ca_deny_ce
     if (pem_each_cert(bundle_text, bundle_default_cb, &dc) < 0 && dc.oom) goto oom;
   }
   for (i = 0; i < nca; i++) {
-    uint8_t s256[32], s1[20];
-    sha256(ca_deny_certs[i].p, ca_deny_certs[i].n, s256);
-    sha1(ca_deny_certs[i].p, ca_deny_certs[i].n, s1);
-    if (deny_both(&deny, s256, s1)) goto oom;
+    if (deny_cert(&deny, ca_deny_certs[i])) goto oom;
   }
   sort_unique(&deny);
 
@@ -338,7 +348,7 @@ int resolve(const entries *in, span bundle_text, int bundle_ok, span *ca_deny_ce
   }
   for (i = 0; i < ncand; i++) {
     int c = cand[i];
-    if (c < 0 || denied(&deny, id[c].s256, id[c].s1)) continue;
+    if (c < 0 || denied(&deny, in->e[c].der)) continue;
     out->keychain[out->nk++] = in->e[c].der;
   }
 

@@ -7,4 +7,5 @@ expect-keychain-anchors=none
 expect-bundle-anchors=none
 expect-deny=sha1 242bcad2a9fc19a66e3da6bef1b6d036c0bc6154
 expect-deny=sha256 24e6c1a006ce32e2febb5fad6222b78b7f44087c1b34445dc983bc5b04f38131
+expect-deny=tbs-sha256 2c075617d53d5c0f84b3afd6153029a19a16c24501a2ac8fa0a9c747ffc8f44d
 expect-stderr=empty

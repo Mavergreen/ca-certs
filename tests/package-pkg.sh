@@ -80,7 +80,7 @@ b0="$sys/build-0"
 [ "$(ls -A "$sys" | LC_ALL=C sort | tr '\n' ' ')" = "build-0 current " ] || fail "var/trust/system must hold only build-0 and current, holds: $(ls -A "$sys" | tr '\n' ' ')"
 [ "$(ls -A "$tree/var/trust" | LC_ALL=C sort | tr '\n' ' ')" = "system " ] \
   || fail "var/trust must ship only system/ (no .lock, no uid/), holds: $(ls -A "$tree/var/trust" | tr '\n' ' ')"
-[ "$(cat "$b0/format")" = "mavergreen-trust 1" ] || fail "build-0's format must be the single line 'mavergreen-trust 1'"
+[ "$(cat "$b0/format")" = "mavergreen-trust 2" ] || fail "build-0's format must be the single line 'mavergreen-trust 2'"
 for f in keychain-anchors.pem bundle-anchors.pem deny inputs; do
   [ -f "$b0/$f" ] || fail "build-0 has no $f"
 done
