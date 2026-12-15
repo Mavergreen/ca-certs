@@ -1,67 +1,46 @@
 #!/bin/sh
 # platform: host-agnostic -- Shipyard stages and packages with Stevedore
-#   usage: package-pkg.sh --version V --updater APP --out DIR
-#          Stages the ca-certs tree from $CA_BUILD/data and payload/, lets shipyard write the
-#          install scripts and manifest, and builds DIR/ca-certs-V.pkg with the family's install
-#          floor. Copies roots.txt to DIR for the release notes of the next release. Needs
-#          build/build-compiler.sh first: ships its compiler, and runs its compile-host once over the
-#          staged bundle, deny lists and Mavericks roots fixture (build/compile-store.sh) to ship
-#          var/trust/system/build-0, the bootstrap output. Its inputs file names them relative to the
-#          tree, stamped with the payload's SOURCE_DATE_EPOCH. Fails unless every AquaTransport root is
-#          covered (build/aquatransport-covered.sh). Ships
-#          trust-cases/, whole and unchanged, as share/ca-certs/trust-cases/. Its preinstall stops
-#          the compile daemon (build/preinstall-hook.sh); its postinstall applies and loads it again.
+#   usage: package-pkg.sh --version V --archive FILE --updater APP --out DIR
+#          Derives the pkg from FILE, the standalone archive build/package-archive.sh made, with
+#          shipyard's stage_pkg_from_archive.sh: the archive's tree, seed store included, plus what only
+#          the pkg carries (the applier, its library, the uninstall hook, the contract bundle at
+#          etc/openssl/certs/ and the compile LaunchDaemon). Lets shipyard write the install scripts and
+#          manifest, and builds DIR/ca-certs-V.pkg with the family's install floor. Copies roots.txt to
+#          DIR for the release notes of the next release. Its preinstall stops the compile daemon
+#          (build/preinstall-hook.sh); its postinstall applies and loads it again.
 # spec: tests/package-pkg.sh
 set -eu
 . "$(cd "$(dirname "$0")" && pwd)/lib.sh"
-V=""; APP=""; OUT=""
+V=""; APP=""; OUT=""; ARCH=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) V="$2"; shift 2 ;;
+    --archive) ARCH="$2"; shift 2 ;;
     --updater) APP="${2%/}"; shift 2 ;;
     --out) OUT="${2%/}"; shift 2 ;;
     *) build_die "unknown option $1" ;;
   esac
 done
-[ -n "$V" ] && [ -d "$APP" ] && [ -n "$OUT" ] || build_die "need --version, --updater APP and --out"
+[ -n "$V" ] && [ -f "$ARCH" ] && [ -d "$APP" ] && [ -n "$OUT" ] || build_die "need --version, --archive FILE, --updater APP and --out"
 D="${CA_BUILD:?}/data"
 [ -s "$D/ca-certificates.crt" ] || build_die "no trust data; run build/build-bundle.sh"
 ST="$CA_BUILD/stage"; SCR="$CA_BUILD/scripts"
 rm -rf "$ST" "$SCR"
+mkdir -p "$ST" "$OUT"
+set --
+for f in $(cd "$MAVERICKS_ROOT/trust-cases" && grep -rIl /usr/local/mavergreen .); do
+  set -- "$@" --pkg-only "$MAVERICKS_ROOT/trust-cases/${f#./}=share/ca-certs/trust-cases/${f#./}"
+done
+sh "$SHIPYARD/stage_pkg_from_archive.sh" --repo "$MAVERICKS_ROOT" "$@" \
+  --pkg-only "$MAVERICKS_ROOT/payload/libexec/ca-certs-apply=libexec/ca-certs-apply" \
+  --pkg-only "$MAVERICKS_ROOT/payload/libexec/ca-certs-lib.sh=libexec/ca-certs-lib.sh" \
+  --pkg-only "$MAVERICKS_ROOT/payload/libexec/mavergreen/pre-uninstall=libexec/mavergreen/pre-uninstall" \
+  --pkg-only "$D/ca-certificates.crt=etc/openssl/certs/ca-certificates.crt" \
+  "$ARCH" "$MAVERICKS_ROOT/packaging/ca-certs.standalone-bundled" "$ST" \
+  || build_die "could not derive the pkg tree from $ARCH"
 P="$ST/usr/local/mavergreen/ca-certs"
-mkdir -p "$P/libexec/mavergreen" "$P/share/ca-certs/trusted" "$P/share/ca-certs/distrust" "$P/share/ca-certs/blocked" "$P/etc/openssl/certs" "$OUT"
-cp "$MAVERICKS_ROOT/payload/libexec/ca-certs-apply" "$MAVERICKS_ROOT/payload/libexec/ca-certs-lib.sh" "$P/libexec/"
-cp "$MAVERICKS_ROOT/payload/libexec/mavergreen/pre-uninstall" "$P/libexec/mavergreen/"
 chmod 755 "$P/libexec/ca-certs-apply" "$P/libexec/mavergreen/pre-uninstall"
-chmod 644 "$P/libexec/ca-certs-lib.sh"
-cp "$D"/trusted/*.pem "$P/share/ca-certs/trusted/"
-cp "$D"/distrust/*.pem "$P/share/ca-certs/distrust/"
-cp "$D"/blocked/*.pem "$P/share/ca-certs/blocked/"
-cp "$D/blocked.entries" "$P/share/ca-certs/"
-cp "$D/ca-certificates.crt" "$P/etc/openssl/certs/ca-certificates.crt"
-cp "$D/aquatransport-roots.txt" "$P/share/ca-certs/"
-mkdir -p "$P/share/ca-certs/aquatransport-withdrawn"
-cp "$MAVERICKS_ROOT"/aquatransport-withdrawn/*.pem "$P/share/ca-certs/aquatransport-withdrawn/"
-cp "$D/ca-certificates.crt" "$D/ca-certificates.sha1" "$P/share/ca-certs/"
-cp "$MAVERICKS_ROOT/THIRD-PARTY-NOTICES.txt" "$P/share/ca-certs/"
-sh "$MAVERICKS_ROOT/build/derive-upstream-version.sh" > "$P/share/ca-certs/nss-version"
-# spec: trust-cases/README -- the pkg installs the whole table directory, unchanged
-TC="$MAVERICKS_ROOT/trust-cases"
-[ -f "$TC/README" ] || build_die "no trust-cases to ship"
-cp -R "$TC" "$P/share/ca-certs/trust-cases"
-[ -x "$CA_BUILD/ca-certs-compile" ] && [ -x "$CA_BUILD/compile-host" ] || build_die "no compiler; run build/build-compiler.sh"
-cp "$CA_BUILD/ca-certs-compile" "$P/libexec/ca-certs-compile"
-chmod 755 "$P/libexec/ca-certs-compile"
-EPOCH="$(sh "$SHIPYARD/source-date-epoch.sh")" || build_die "no SOURCE_DATE_EPOCH to stamp the payload with"
-SOURCE_DATE_EPOCH="$EPOCH"; export SOURCE_DATE_EPOCH
-S="$P/share/ca-certs"
-T="$P/var/trust"
-# platform: launchd does not create the directory of a job's StandardErrorPath (var/log/ca-certs-compile.log here)
-mkdir -p "$P/var/log"; chmod 755 "$P/var/log"
-cp -R "$MAVERICKS_ROOT/ingredients/mavericks-109-roots" "$S/mavericks-109-roots"
-sh "$MAVERICKS_ROOT/build/compile-store.sh" "$P" || build_die "could not compile build-0"
-sh "$MAVERICKS_ROOT/build/aquatransport-covered.sh" "$S/aquatransport-roots.txt" "$S/ca-certificates.crt" "$T/system/current" \
-  || build_die "AquaTransport's roots are not covered by the bundle and the deny lists"
+chmod 644 "$P/libexec/ca-certs-lib.sh" "$P/etc/openssl/certs/ca-certificates.crt"
 mkdir -p "$ST/Library/LaunchDaemons"
 cp "$MAVERICKS_ROOT/payload/Library/LaunchDaemons/dev.mavergreen.ca-certs.compile.plist" "$ST/Library/LaunchDaemons/"
 chmod 644 "$ST/Library/LaunchDaemons/dev.mavergreen.ca-certs.compile.plist"

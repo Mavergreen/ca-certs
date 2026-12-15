@@ -167,7 +167,8 @@ jobs:
         run: |
           set -eu
           app="$(basename "$(sh "$SHIPYARD_SCRIPTS/product-name.sh" updater-app ca-certs)")"
-          sh build/package-pkg.sh --version "$VER" \
+          archive="$(sh build/package-archive.sh --version "$VER" --out "$DIST")"
+          sh build/package-pkg.sh --version "$VER" --archive "$archive" \
             --updater "$RUNNER_TEMP/$app" --out "$DIST"
           sh "$SHIPYARD_SCRIPTS/assert_pkg_installs_in_place.sh" "$DIST/ca-certs-$VER.pkg"
 
@@ -183,7 +184,8 @@ jobs:
         run: |
           set -eu
           sh "$SHIPYARD_SCRIPTS/release-notes.sh" --tag "$TAG" --version "$VER" \
-            --product "CA Certificates" --min-os 10.9.5 --out "$DIST/RELEASE_NOTES.md"
+            --product "CA Certificates" --min-os 10.9.5 \
+            --standalone "$DIST/ca-certs-$VER-macos-universal.tar.gz" --out "$DIST/RELEASE_NOTES.md"
           prev="$(sh "$SHIPYARD_SCRIPTS/previous-release-tag.sh" "$TAG")"
           if [ -n "$prev" ]; then
             gh release download "$prev" -p roots.txt -D "$RUNNER_TEMP/prev" \

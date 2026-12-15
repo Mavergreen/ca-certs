@@ -173,4 +173,46 @@ grep -A1 '<key>StandardErrorPath</key>' "$T/root/$ld" | grep -q '<string>/usr/lo
   || fail "$ld must send stderr to var/log/ca-certs-compile.log"
 [ "$(awk -F '\t' '$1 == "./usr/local/mavergreen/ca-certs/var/log" { print $2 " " $3 "/" $4 }' "$T/list")" = "40755 0/0" ] \
   || fail "the pkg must ship var/log, root:wheel 0755, for the daemon's stderr"
+scenario pkg_seed_is_the_archives
+V="${PKG##*/ca-certs-}"; V="${V%.pkg}"
+ARCH="$(dirname "$PKG")/ca-certs-$V-macos-universal.tar.gz"
+[ -f "$ARCH" ] || fail "no $ARCH beside the pkg: the pkg is derived from the archive"
+mkdir "$T/arch"
+tar -xzf "$ARCH" -C "$T/arch"
+[ "$(readlink "$T/arch/ca-certs-$V/var/trust/system/current")" = build-0 ] || fail "the archive's system/current must read build-0"
+diff -r "$T/arch/ca-certs-$V/var/trust/system/build-0" "$tree/var/trust/system/build-0" > "$T/seed.diff" 2>&1 \
+  || fail "the pkg's build-0 must be the archive's, byte for byte: $(head -3 "$T/seed.diff")"
+diff -r "$T/arch/ca-certs-$V/share/ca-certs" "$tree/share/ca-certs" > "$T/share.diff" 2>&1 \
+  || fail "the pkg's share/ca-certs must be the archive's: $(head -3 "$T/share.diff")"
+
+scenario pkg_postinstall_failure_is_loud
+grep -qF '[ "$_rc" -eq 0 ]' "$post" || fail "the postinstall must end the hook with [ \"\$_rc\" -eq 0 ], so a failed apply fails the install"
+
+scenario pkg_upgrade_over_a_later_build_does_not_return_to_the_seed
+HOSTC="${CA_BUILD:-/nonexistent}/compile-host"
+if [ ! -x "$HOSTC" ]; then
+  echo "  (no $HOSTC -- skipping the upgrade compile)"
+else
+  inst="$T/inst"; mkdir -p "$inst/var/trust"
+  cp -R "$tree/var/trust/system" "$inst/var/trust/system"
+  mv "$inst/var/trust/system/build-0" "$inst/var/trust/system/build-3"
+  rm "$inst/var/trust/system/current"; ln -s build-3 "$inst/var/trust/system/current"
+  [ "$(readlink "$inst/var/trust/system/current")" = build-3 ] || fail "could not stage the installed tree"
+  # platform: Installer lays the payload's files over the installed ones, replacing the current link with the payload's
+  rm "$inst/var/trust/system/current"
+  cp -R "$tree/share" "$inst/share"
+  cp -RP "$tree/var/trust/system/build-0" "$inst/var/trust/system/build-0"
+  ln -s build-0 "$inst/var/trust/system/current"
+  mkdir -p "$inst/etc/openssl/certs"; cp "$tree/etc/openssl/certs/ca-certificates.crt" "$inst/etc/openssl/certs/"
+  "$HOSTC" --entries /dev/null --bundle "$inst/share/ca-certs/ca-certificates.crt" --distrust "$inst/share/ca-certs/distrust" \
+    --blocked "$inst/share/ca-certs/blocked" --out "$inst/var/trust" --contract-tree "$inst" > "$T/up.out" 2>&1 \
+    || fail "the apply's compile failed: $(head -3 "$T/up.out")"
+  now="$(readlink "$inst/var/trust/system/current")"
+  case "$now" in
+    build-[1-9]*) ;;
+    *) fail "after the upgrade's compile system/current must name a build, not: $now" ;;
+  esac
+  [ "$now" != build-0 ] || fail "the upgrade's compile left system/current at the seed, build-0"
+  [ -d "$inst/var/trust/system/$now" ] || fail "system/current names $now, which is not there"
+fi
 echo "package-pkg: ok ($n roots, $nd denied certificates in build-0)"
