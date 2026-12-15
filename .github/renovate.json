@@ -32,6 +32,15 @@
       "depNameTemplate": "Wowfunhappy/AquaTransport",
       "datasourceTemplate": "custom.aquatransport",
       "versioningTemplate": "regex:^(?<major>\\d{4})\\.(?<minor>\\d{2})\\.(?<patch>\\d{2})$"
+    },
+    {
+      "customType": "regex",
+      "description": "The openssl35 whose standalone archive on-macos unpacks for OpenSSL 3 (trust-cases/lib.sh tc_openssl).",
+      "managerFilePatterns": ["/^components/openssl35/version$/"],
+      "matchStrings": ["^(?<currentValue>\\S+)\\s*$"],
+      "depNameTemplate": "Mavergreen/openssl-35",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-mavericks\\.(?<build>\\d+)$"
     }
   ]
 }
