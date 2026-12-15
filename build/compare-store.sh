@@ -17,7 +17,7 @@ case "$mode" in --sets|--exact) ;; *) echo "$usage" >&2; exit 2 ;; esac
 W="$(mktemp -d "${TMPDIR:-/tmp}/casetcmp.XXXXXX")"
 trap 'rm -rf "$W"' EXIT
 resolve() {  # $1=archive or directory, $2=scratch name: print the store directory
-  if [ -d "$1" ]; then (cd "$1" && pwd -P); return; fi
+  if [ -d "$1" ]; then (cd "$1" && pwd -P) || return 1; return; fi
   [ -f "$1" ] || { echo "compare-store: no $1" >&2; exit 2; }
   mkdir "$W/$2"
   tar -xzf "$1" -C "$W/$2" || { echo "compare-store: could not unpack $1" >&2; exit 2; }

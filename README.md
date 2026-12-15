@@ -14,3 +14,24 @@ user reaches your own programs, and only on 10.x: on macOS 11 and later, no per-
 written yet, so it reaches nothing. See [docs/TRUST-POLICY.md](docs/TRUST-POLICY.md) #15.
 
 The compiler's command line and test hooks are in [docs/ca-certs-compile.md](docs/ca-certs-compile.md).
+
+## Standalone archive
+
+Each release also publishes `ca-certs-<version>-macos-universal.tar.gz`, for people who want the trust
+files without running an installer. Unpack it anywhere you own. Its trust store is already compiled,
+and `var/trust/system/current` holds it.
+
+What the archive trusts: Mavericks' own roots, the Mozilla bundle, and ca-certs' Never Trust lists,
+which cover AquaTransport's.
+
+Roots you add and Never Trust marks you set in your own keychains, and AquaTransport settings on your
+Mac, are not in it. They apply after you run `libexec/ca-certs-compile --standalone` from the unpacked
+tree. It reads your keychains and the user and admin trust settings, never the system keychain, and
+writes only `var/trust/uid/<your uid>/` in that tree. If a trust setting can't be read, it stops with
+an error and leaves what was there. Rerun it after each keychain change.
+
+The archive holds the compiled store and the tools, not `trust-cases/`: that ships in the package
+only. Products that need the trust tests pin them from this repo's git tag.
+
+The package is the form that stays current: it recompiles this Mac's trust when it is installed and when trust settings change
+The archive does not.
