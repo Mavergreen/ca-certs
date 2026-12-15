@@ -257,7 +257,7 @@ jobs:
   #       waits for it. A fork's pull request gets no secrets, so cannot boot the guest, and never
   #       publishes: it skips this.
   # spec: build/capture-109-roots.sh --check -- the guest is the source of record for ingredients/mavericks-109-roots
-  # spec: tests/installed-store-onbox.sh -- the pkg's installed system/current against the archive's, as sets of lines
+  # spec: tests/installed-store-onbox.sh -- the pkg's installed system/current against the archive's: deny as a set, the two anchor files as one set of certificates
   # spec: tests/standalone-onbox.sh -- the archive's own compiler, run as the ssh user, in --standalone mode
   # spec: tests/compile-onbox.sh -- then, on the system acceptance-onbox.sh's uninstall restored, the
   #       pkg's own compiler as root against the guest's trust settings: an admin Deny, and the
