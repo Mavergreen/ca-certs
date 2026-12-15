@@ -258,7 +258,8 @@ jobs:
   #       publishes: it skips this.
   # spec: build/capture-109-roots.sh --check -- the guest is the source of record for ingredients/mavericks-109-roots
   # spec: tests/installed-store-onbox.sh -- the pkg's installed system/current against the archive's: deny as a set, the two anchor files as one set of certificates
-  # spec: tests/standalone-onbox.sh -- the archive's own compiler, run as the ssh user, in --standalone mode
+  # spec: tests/standalone-onbox.sh -- the archive's own compiler, run as the ssh user, in --standalone mode; on this
+  #       disposable guest alone the admin-Deny proof may not skip (CA_CERTS_ONBOX_ADMIN_DENY=1)
   # spec: tests/compile-onbox.sh -- then, on the system acceptance-onbox.sh's uninstall restored, the
   #       pkg's own compiler as root against the guest's trust settings: an admin Deny, and the
   #       ssh user's (vagrant's) user domain held against Security.framework. A skip (77) fails here too.
@@ -330,7 +331,7 @@ jobs:
             CA_CERTS_ONBOX=1 sh tests/installed-store-onbox.sh "$pkg" "$archive" || status=$?
             [ "$status" -eq 0 ] || { echo "installed-store-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
             status=0
-            CA_CERTS_ONBOX=1 sh tests/standalone-onbox.sh "$archive" || status=$?
+            CA_CERTS_ONBOX=1 CA_CERTS_ONBOX_ADMIN_DENY=1 sh tests/standalone-onbox.sh "$archive" || status=$?
             [ "$status" -eq 0 ] || { echo "standalone-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
             sh build/capture-109-roots.sh --check ingredients/mavericks-109-roots
 

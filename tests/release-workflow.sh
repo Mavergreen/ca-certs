@@ -186,7 +186,7 @@ acceptance() {  # $1=step script; $2=stub exit status; $3=1 to stage a previous 
   compile_stub "$ONB/g" "${6:-0}"
   : > "$ONB/g/dist/ca-certs-9.9.9-mavericks.2-macos-universal.tar.gz"
   printf '#!/bin/sh\necho installed >> "%s/g/proof-order"\nprintf "%%s|%%s\\n" "${CA_CERTS_ONBOX:-}" "$*" > "%s/g/installed-args"\nexit %s\n' "$ONB" "$ONB" "${INSTALLED_STATUS:-0}" > "$ONB/g/tests/installed-store-onbox.sh"
-  printf '#!/bin/sh\necho standalone >> "%s/g/proof-order"\nprintf "%%s|%%s\\n" "${CA_CERTS_ONBOX:-}" "$*" > "%s/g/standalone-args"\nexit %s\n' "$ONB" "$ONB" "${STANDALONE_STATUS:-0}" > "$ONB/g/tests/standalone-onbox.sh"
+  printf '#!/bin/sh\necho standalone >> "%s/g/proof-order"\nprintf "%%s|%%s|%%s\\n" "${CA_CERTS_ONBOX:-}" "${CA_CERTS_ONBOX_ADMIN_DENY:-}" "$*" > "%s/g/standalone-args"\nexit %s\n' "$ONB" "$ONB" "${STANDALONE_STATUS:-0}" > "$ONB/g/tests/standalone-onbox.sh"
   ( cd "$ONB/g" && PATH="$ONB/bin:$PATH" FAKE_ARM64="$4" WANT_ARM64="$5" sh -e "$1" ) > "$ONB/g/log" 2>&1
 }
 for step in guest macos; do
@@ -235,8 +235,8 @@ rc=0; acceptance "$ONB/guest.sh" 0 0 1 1 || rc=$?
 [ "$(cat "$ONB/g/proof-order")" = "$(printf 'installed\nstandalone')" ] || fail "guest: want installed-store-onbox.sh, then standalone-onbox.sh, got: $(cat "$ONB/g/proof-order")"
 [ "$(cat "$ONB/g/installed-args")" = "1|dist/ca-certs-9.9.9-mavericks.2.pkg dist/ca-certs-9.9.9-mavericks.2-macos-universal.tar.gz" ] \
   || fail "guest: installed-store-onbox.sh wants CA_CERTS_ONBOX=1, the pkg and the archive, got: $(cat "$ONB/g/installed-args")"
-[ "$(cat "$ONB/g/standalone-args")" = "1|dist/ca-certs-9.9.9-mavericks.2-macos-universal.tar.gz" ] \
-  || fail "guest: standalone-onbox.sh wants CA_CERTS_ONBOX=1 and the archive, got: $(cat "$ONB/g/standalone-args")"
+[ "$(cat "$ONB/g/standalone-args")" = "1|1|dist/ca-certs-9.9.9-mavericks.2-macos-universal.tar.gz" ] \
+  || fail "guest: standalone-onbox.sh wants CA_CERTS_ONBOX=1, CA_CERTS_ONBOX_ADMIN_DENY=1 (its admin-Deny proof may not skip on the guest) and the archive, got: $(cat "$ONB/g/standalone-args")"
 step_run on-mavericks 'uses: Mavergreen/mavericks-vm@v1' | grep -E 'standalone-onbox\.sh|installed-store-onbox\.sh' | grep -q 'sudo' \
   && fail "guest: standalone-onbox.sh refuses root, and the installed-store test runs sudo itself: neither may be run under sudo"
 rc=0; ( INSTALLED_STATUS=77; export INSTALLED_STATUS; acceptance "$ONB/guest.sh" 0 0 1 1 ) || rc=$?
@@ -283,6 +283,7 @@ SA="$(step_run modern-smoke "name: The archive's compiler, standalone, as the ru
 printf '%s\n' "$SA" | grep -qF 'hw.optional.arm64' || fail "modern-smoke's standalone step must check the arm64 hardware it relies on"
 printf '%s\n' "$SA" | grep -qF 'CA_CERTS_ONBOX=1 sh tests/standalone-onbox.sh "$archive"' || fail "modern-smoke must run tests/standalone-onbox.sh on the archive with CA_CERTS_ONBOX=1"
 printf '%s\n' "$SA" | grep -q sudo && fail "standalone-onbox.sh refuses root: modern-smoke must run it as the runner user"
+printf '%s\n' "$SA" | grep -q CA_CERTS_ONBOX_ADMIN_DENY && fail "modern-smoke must not set CA_CERTS_ONBOX_ADMIN_DENY: only the disposable guest may change its admin trust settings"
 printf '%s\n' "$SA" | grep -qF '77 is a skip' || fail "modern-smoke must fail a skip (77) of standalone-onbox.sh"
 job modern-smoke | grep -E '^      - (name|uses):' | awk '
   /Install shipyard/ { i = NR } /The standalone archive runs on this runner/ { c = NR }
