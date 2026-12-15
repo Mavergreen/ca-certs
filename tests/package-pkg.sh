@@ -105,11 +105,31 @@ for pem in "$tree"/share/ca-certs/distrust/*.pem "$tree"/share/ca-certs/blocked/
 done
 [ "$nd" -gt 0 ] || fail "no distrust or blocked certificates to check build-0's deny against"
 LC_ALL=C sort -u "$T/denied-all" > "$T/denied"
-nu="$(wc -l < "$T/denied" | tr -d ' ')"
-[ "$(grep -c -E '^(sha256|sha1) ' "$b0/deny")" = "$((2 * nu))" ] \
-  || fail "build-0's deny must hold exactly a sha256 and a sha1 line for each of the $nu distinct distrust and blocked certificates ($((2 * nu)) lines), holds $(grep -c -E '^(sha256|sha1) ' "$b0/deny")"
-[ "$(grep -c '^tbs-sha256 ' "$b0/deny")" = "$nu" ] \
-  || fail "build-0's deny must hold one tbs-sha256 line for each of the $nu distinct distrust and blocked certificates, holds $(grep -c '^tbs-sha256 ' "$b0/deny")"
+# spec: ingredients/mavericks-109-roots/PROVENANCE -- build-0 compiles the fixture, so its deny adds a sha1 line per Deny entry of the plist
+sha1s_listed="$T/sha1-listed"; : > "$sha1s_listed"
+for pem in "$tree"/share/ca-certs/distrust/*.pem "$tree"/share/ca-certs/blocked/*.pem; do
+  [ -f "$pem" ] || continue
+  printf '%s\n' "$(fp sha1 "$pem")" >> "$sha1s_listed"
+done
+awk '/^\t\t<key>[0-9A-F]+<\/key>$/ { k = $0; sub(/^\t\t<key>/, "", k); sub(/<\/key>$/, "", k); k = tolower(k) }
+     /kSecTrustSettingsResult/ { r = 1; next }
+     r && /<integer>3<\/integer>/ { print k }
+     { r = 0 }' "$fx/SystemTrustSettings.plist" > "$T/plist-deny"
+[ -s "$T/plist-deny" ] || fail "found no Deny entry in the fixture's SystemTrustSettings.plist to check build-0's deny against"
+cat "$sha1s_listed" "$T/plist-deny" | LC_ALL=C sort -u > "$T/sha1-want"
+sed -n 's/^sha1 //p' "$b0/deny" | LC_ALL=C sort -u > "$T/sha1-have"
+cmp -s "$T/sha1-want" "$T/sha1-have" \
+  || fail "build-0's deny must hold a sha1 line for each distrust and blocked certificate and each Deny entry of the fixture's plist, and no other; these differ: $(LC_ALL=C diff "$T/sha1-want" "$T/sha1-have" | grep '^[<>]' | head -3 | tr '\n' ' ')"
+sed -n 's/^sha256 //p' "$b0/deny" | LC_ALL=C sort -u > "$T/sha256-have"
+LC_ALL=C comm -23 "$T/sha256-have" "$T/denied" > "$T/sha256-extra"
+while read -r h; do
+  [ -f "$fx/certs/$h.der" ] && [ "$(shasum -a 256 < "$fx/certs/$h.der" | awk '{ print $1 }')" = "$h" ] \
+    || fail "build-0's deny has a sha256 line that is neither a distrust or blocked certificate's nor a fixture certificate's: $h"
+done < "$T/sha256-extra"
+LC_ALL=C comm -13 "$T/sha256-have" "$T/denied" | grep -q . && fail "build-0's deny lacks a sha256 line for a distrust or blocked certificate"
+n256="$(wc -l < "$T/sha256-have" | tr -d ' ')"
+[ "$(grep -c '^tbs-sha256 ' "$b0/deny")" = "$n256" ] \
+  || fail "build-0's deny must hold one tbs-sha256 line for each of its $n256 sha256 lines, holds $(grep -c '^tbs-sha256 ' "$b0/deny")"
 fps() {
   rm -rf "$T/split"; mkdir "$T/split"
   awk -v d="$T/split" '/-----BEGIN CERTIFICATE-----/ { n++; f = d "/" n ".pem" } f { print > f } /-----END CERTIFICATE-----/ { close(f); f = "" }' "$1"
@@ -182,8 +202,10 @@ tar -xzf "$ARCH" -C "$T/arch"
 [ "$(readlink "$T/arch/ca-certs-$V/var/trust/system/current")" = build-0 ] || fail "the archive's system/current must read build-0"
 diff -r "$T/arch/ca-certs-$V/var/trust/system/build-0" "$tree/var/trust/system/build-0" > "$T/seed.diff" 2>&1 \
   || fail "the pkg's build-0 must be the archive's, byte for byte: $(head -3 "$T/seed.diff")"
-diff -r "$T/arch/ca-certs-$V/share/ca-certs" "$tree/share/ca-certs" > "$T/share.diff" 2>&1 \
-  || fail "the pkg's share/ca-certs must be the archive's: $(head -3 "$T/share.diff")"
+diff -r "$T/arch/ca-certs-$V/share/ca-certs" "$tree/share/ca-certs" > "$T/share.diff" 2>&1 || :
+[ "$(grep -v '^Only in ' "$T/share.diff" | wc -l | tr -d ' ')" = 0 ] \
+  && [ "$(cat "$T/share.diff")" = "Only in $tree/share/ca-certs: trust-cases" ] \
+  || fail "the pkg's share/ca-certs must be the archive's plus trust-cases/ alone: $(head -3 "$T/share.diff")"
 
 scenario pkg_postinstall_failure_is_loud
 grep -qF '[ "$_rc" -eq 0 ]' "$post" || fail "the postinstall must end the hook with [ \"\$_rc\" -eq 0 ], so a failed apply fails the install"
@@ -209,10 +231,10 @@ else
     || fail "the apply's compile failed: $(head -3 "$T/up.out")"
   now="$(readlink "$inst/var/trust/system/current")"
   case "$now" in
-    build-[1-9]*) ;;
+    build-[0-9]*) ;;
     *) fail "after the upgrade's compile system/current must name a build, not: $now" ;;
   esac
-  [ "$now" != build-0 ] || fail "the upgrade's compile left system/current at the seed, build-0"
+  [ "${now#build-}" -gt 3 ] || fail "the upgrade's compile must leave system/current newer than the installed build-3, not $now"
   [ -d "$inst/var/trust/system/$now" ] || fail "system/current names $now, which is not there"
 fi
 echo "package-pkg: ok ($n roots, $nd denied certificates in build-0)"
