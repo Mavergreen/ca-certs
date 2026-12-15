@@ -48,10 +48,12 @@ pem "$FX/root.der" > "$T/root.pem"
 pem "$FX/root2.der" > "$T/bundle.pem"
 pem "$FX/inter.der" > "$T/distrust/inter.pem"
 . "$(dirname "$0")/../trust-cases/lib.sh"
+# spec: trust-cases/lib.sh tc_openssl -- tbs-sha256 needs OpenSSL 3 (dgst -r); 10.9's openssl is 0.9.8
+OPENSSL="$(tc_openssl)" || fail "no OpenSSL 3 for the tbs-sha256 cases"
 # spec: trust-cases/CONSUMER.md rule 2 -- format 2's three deny lines for the certificate in DER file $1
 deny3() {
   printf 'sha1 %s\nsha256 %s\ntbs-sha256 %s\n' "$(fp sha1 "$1")" "$(fp sha256 "$1")" \
-    "$(tc_tbs "$1" | openssl dgst -sha256 -r | cut -d' ' -f1)"
+    "$(tc_tbs "$1" | "$OPENSSL" dgst -sha256 -r | cut -d' ' -f1)"
 }
 fp() { openssl x509 -inform DER -in "$2" -noout -fingerprint "-$1" | sed 's/.*=//' | tr -d : | tr 'A-F' 'a-f'; }
 
@@ -88,7 +90,7 @@ done
 cmp -s "$O/system/current/keychain-anchors.pem" "$T/root.pem" || fail "writes_layout: keychain-anchors.pem"
 cmp -s "$O/system/current/bundle-anchors.pem" "$T/bundle.pem" || fail "writes_layout: bundle-anchors.pem"
 # spec: trust-cases/CONSUMER.md rule 2 -- format 2 adds the SHA-256 of the tbsCertificate as the bytes hold it
-tbs256="$(tc_tbs "$FX/inter.der" | openssl dgst -sha256 -r | cut -d' ' -f1)"
+tbs256="$(tc_tbs "$FX/inter.der" | "$OPENSSL" dgst -sha256 -r | cut -d' ' -f1)"
 printf 'sha1 %s\nsha256 %s\ntbs-sha256 %s\n' "$(fp sha1 "$FX/inter.der")" "$(fp sha256 "$FX/inter.der")" "$tbs256" \
   | LC_ALL=C sort > "$T/want-deny"
 cmp -s "$O/system/current/deny" "$T/want-deny" || fail "writes_layout: deny"
@@ -262,8 +264,8 @@ rc=0; bounded "$T/stdout" "$T/err" --entries "$T/case/entries" --bundle "$T/bund
 [ ! -s "$T/err" ] || fail "deny_dirs_take_der: stderr: $(cat "$T/err")"
 printf '%s\n' "sha1 $(fp sha1 "$FX/inter.der")" "sha1 $(fp sha1 "$FX/root2.der")" \
   "sha256 $(fp sha256 "$FX/inter.der")" "sha256 $(fp sha256 "$FX/root2.der")" \
-  "tbs-sha256 $(tc_tbs "$FX/inter.der" | openssl dgst -sha256 -r | cut -d' ' -f1)" \
-  "tbs-sha256 $(tc_tbs "$FX/root2.der" | openssl dgst -sha256 -r | cut -d' ' -f1)" | LC_ALL=C sort > "$T/want-der-deny"
+  "tbs-sha256 $(tc_tbs "$FX/inter.der" | "$OPENSSL" dgst -sha256 -r | cut -d' ' -f1)" \
+  "tbs-sha256 $(tc_tbs "$FX/root2.der" | "$OPENSSL" dgst -sha256 -r | cut -d' ' -f1)" | LC_ALL=C sort > "$T/want-der-deny"
 cmp -s "$O/system/current/deny" "$T/want-der-deny" || fail "deny_dirs_take_der: deny: $(cat "$O/system/current/deny")"
 [ ! -s "$O/system/current/bundle-anchors.pem" ] || fail "deny_dirs_take_der: root2 still in bundle anchors"
 grep -qF "$T/ddist/root2.der " "$O/system/current/inputs" || fail "deny_dirs_take_der: inputs lacks root2.der"

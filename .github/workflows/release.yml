@@ -354,6 +354,18 @@ jobs:
       - name: Check AquaTransport's root list against the pinned download
         run: sh build/aquatransport-roots.sh --check aquatransport-roots.txt "$(sh build/fetch-aquatransport.sh)"
 
+      # spec: trust-cases/lib.sh tc_openssl -- the tables and the format-2 writer's test need OpenSSL 3, and
+      #       the runner's openssl is LibreSSL. openssl35's standalone archive, unpacked and not installed,
+      #       since installing its pkg would pull in a ca-certs before acceptance-onbox.sh installs this one.
+      - name: OpenSSL 3, the pinned openssl35's standalone archive
+        run: |
+          set -eu
+          d="$RUNNER_TEMP/openssl35"
+          sh "$SHIPYARD_SCRIPTS/fetch_product_tar.sh" --platform macos-universal openssl35 \
+            "$(tr -d '[:space:]' < components/openssl35/version)" "$d"
+          "$d/bin/openssl" version
+          echo "OPENSSL=$d/bin/openssl" >> "$GITHUB_ENV"
+
       - name: macOS repo tests and Apple package oracle
         env:
           DIST: ${{ github.workspace }}/dist
