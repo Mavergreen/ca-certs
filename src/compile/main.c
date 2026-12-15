@@ -443,11 +443,23 @@ static const char *export_name(enum sec_domain d) {
   return d == SEC_SYSTEM ? "system" : d == SEC_USER ? "user" : "admin";
 }
 
-/* A domain's external representation (sec_export): 1 with it in *xml, 0 when there is none or the
- * export failed (one stderr line), -1 when memory ran out. */
-static int get_export(enum sec_domain d, uint8_t **xml, size_t *xn) {
-  char err[512]; const char *what = export_name(d);
-  switch (sec_export(d, xml, xn, err, sizeof err)) {
+/* A domain's external representation (sec_export): 1 with it in *xml, 0 when there is none or
+ * (production) the export failed (one stderr line), -1 when memory ran out. With standalone set, a
+ * failed export fails the run instead (standalone_export_action): -2, with one stderr line. */
+static int get_export(enum sec_domain d, uint8_t **xml, size_t *xn, int standalone) {
+  char err[512]; const char *what = export_name(d); int got = sec_export(d, xml, xn, err, sizeof err);
+  if (standalone) {
+    switch (standalone_export_action(got)) {
+    case SX_APPLY: return 1;
+    case SX_NONE: return 0;
+    case SX_FAIL:
+      fprintf(stderr, "ca-certs-compile: --standalone: %s trust settings unreadable: %s; uid/%ld kept as it was\n",
+              what, err, (long)getuid());
+      return -2;
+    default: return -1;
+    }
+  }
+  switch (got) {
   case 0: return 0;
   case 1: return 1;
   case -1: fprintf(stderr, "ca-certs-compile: %s export: %s; %s trust skipped\n", what, err, what); return 0;
@@ -482,7 +494,7 @@ out:
  * cands (the bundle, distrust and blocked). An export that fails, or that Apple would refuse to
  * load, contributes nothing and gets one stderr line. 0, or -1 when memory ran out. */
 static int read_export(enum sec_domain d, entries *es, const spans *sc, span *cands, int ncands) {
-  uint8_t *xml = NULL; size_t xn; int got = get_export(d, &xml, &xn), rc;
+  uint8_t *xml = NULL; size_t xn; int got = get_export(d, &xml, &xn, 0), rc;
   if (got <= 0) return got;
   rc = apply_export(d, xml, xn, NULL, es, sc, cands, ncands);
   free(xml);
@@ -781,7 +793,7 @@ static int standalone(const char *argv0) {
   strs inputs = { NULL, 0, 0 }; span *cands = NULL, *all = NULL, bt; uint8_t *btext = NULL; size_t blen = 0;
   int bok = 0, i, n, oom, nc, rc = 1;
 #ifdef __APPLE__
-  uint8_t *uxml = NULL; size_t uxn = 0; int ugot;
+  uint8_t *uxml = NULL, *axml = NULL; size_t uxn = 0, axn = 0; int ugot, agot;
 #endif
   memset(&ents, 0, sizeof ents);
   memset(&r, 0, sizeof r);
@@ -847,8 +859,17 @@ static int standalone(const char *argv0) {
   }
 #ifdef __APPLE__
   else {
-    if (sec_admin_certs(spans_cb, &sc)) goto oom;
-    if (read_export(SEC_ADMIN, &ents, &sc, cands, nc)) goto oom;
+    /* a domain that can't be read fails the run: publishing without its Denies would fail open */
+    switch (sec_admin_certs(spans_cb, &sc, err, sizeof err)) {
+    case 0: break;
+    case 1:
+      fprintf(stderr, "ca-certs-compile: --standalone: admin certificates unreadable: %s; uid/%ld kept as it was\n", err, me);
+      goto out;
+    default: goto oom;
+    }
+    if ((agot = get_export(SEC_ADMIN, &axml, &axn, 1)) == -2) goto out;
+    if (agot < 0) goto oom;
+    if (agot && apply_export(SEC_ADMIN, axml, axn, NULL, &ents, &sc, cands, nc)) goto oom;
   }
 #endif
   all = all_candidates(NULL, &sc, &ents, cands, nc, &n, &oom);
@@ -867,7 +888,8 @@ static int standalone(const char *argv0) {
   }
 #ifdef __APPLE__
   else {
-    if ((ugot = get_export(SEC_USER, &uxml, &uxn)) < 0) goto oom;
+    if ((ugot = get_export(SEC_USER, &uxml, &uxn, 1)) == -2) goto out;
+    if (ugot < 0) goto oom;
     if (ugot) {
       switch (user_keychain_candidates(me, out, spans_cb, &kc)) {
       case 0: break;
@@ -897,7 +919,7 @@ out:
   free(exe); free(tree); free(exedir); free(bundle); free(distrust); free(blocked);
   free(fxplist); free(fxcerts); free(out);
 #ifdef __APPLE__
-  free(uxml);
+  free(uxml); free(axml);
 #endif
   return rc;
 }

@@ -27,9 +27,11 @@ int sec_export(enum sec_domain d, uint8_t **xml, size_t *n, char *err, size_t er
  * skipped (only CA_CERTS_COMPILE_DEBUG=1 says so): a missing candidate can only turn a Deny into
  * sha1-only, which fails closed. 0, or -1 when cb failed. */
 int sec_admin_candidates(int (*cb)(span der, void *ctx), void *ctx);
-/* The first half of that alone, the user-and-admin-only read --standalone makes: the certificates
- * of SecTrustSettingsCopyCertificates(admin), never the System keychain's. 0, or -1 when cb failed. */
-int sec_admin_certs(int (*cb)(span der, void *ctx), void *ctx);
+/* The user-and-admin-only read --standalone makes: the certificates of
+ * SecTrustSettingsCopyCertificates(admin), never the System keychain's, failing closed. 0 (none
+ * when the domain has no settings), -1 when cb failed, 1 when the certificates can't be read (any
+ * status but errSecNoTrustSettings, or a certificate without data): err says how. */
+int sec_admin_certs(int (*cb)(span der, void *ctx), void *ctx, char *err, size_t errlen);
 
 /* Every certificate in the keychain file at path, opened with SecKeychainOpen and searched alone
  * with SecItemCopyMatching, to cb as above. A keychain that can't be opened or searched gives

@@ -81,3 +81,12 @@ int standalone_tree_check(const char *tree, const char *exedir, long uid, char *
   snprintf(own, sizeof own, "var/trust/uid/%ld", uid);
   return check(tree, own, 0, 1, uid, err, errlen);
 }
+
+int standalone_export_action(int sec_export_rc) {
+  switch (sec_export_rc) {
+  case 1: return SX_APPLY;
+  case 0: return SX_NONE;
+  case -1: return SX_FAIL;
+  default: return SX_OOM;
+  }
+}

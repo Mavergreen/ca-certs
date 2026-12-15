@@ -16,8 +16,9 @@ static int debugging(void) {
   return v && strcmp(v, "1") == 0;
 }
 
-/* Each SecCertificate of certs (a CFArray, or NULL) to cb, as its DER. 0, or -1 when cb fails. */
-static int each_cert(CFTypeRef certs, const char *what, int (*cb)(span der, void *ctx), void *ctx) {
+/* Each SecCertificate of certs (a CFArray, or NULL) to cb, as its DER. 0, or -1 when cb fails; with
+ * strict, 1 at a certificate whose data can't be had (otherwise it is skipped). */
+static int each_cert_strict(CFTypeRef certs, const char *what, int strict, int (*cb)(span der, void *ctx), void *ctx) {
   CFIndex i, n;
   if (!certs || CFGetTypeID(certs) != CFArrayGetTypeID()) return 0;
   n = CFArrayGetCount((CFArrayRef)certs);
@@ -26,6 +27,7 @@ static int each_cert(CFTypeRef certs, const char *what, int (*cb)(span der, void
     CFDataRef data; span der; int rc;
     if (!cert || CFGetTypeID(cert) != SecCertificateGetTypeID()) continue;
     if (!(data = SecCertificateCopyData((SecCertificateRef)cert))) {
+      if (strict) return 1;
       if (debugging()) fprintf(stderr, "ca-certs-compile: debug: %s: a certificate without data; skipped\n", what);
       continue;
     }
@@ -35,6 +37,10 @@ static int each_cert(CFTypeRef certs, const char *what, int (*cb)(span der, void
     if (rc) return -1;
   }
   return 0;
+}
+
+static int each_cert(CFTypeRef certs, const char *what, int (*cb)(span der, void *ctx), void *ctx) {
+  return each_cert_strict(certs, what, 0, cb, ctx);
 }
 
 /* SecTrustSettingsCopyCertificates(d), or NULL (no settings, or a failure: *st says which). */
@@ -113,16 +119,24 @@ out:
   return rc;
 }
 
-int sec_admin_certs(int (*cb)(span der, void *ctx), void *ctx) {
+int sec_admin_certs(int (*cb)(span der, void *ctx), void *ctx, char *err, size_t errlen) {
+  OSStatus st; CFArrayRef certs = copy_certs(kSecTrustSettingsDomainAdmin, &st); int rc;
+  if (st != errSecSuccess && st != errSecNoTrustSettings) {
+    snprintf(err, errlen, "SecTrustSettingsCopyCertificates failed (OSStatus %d)", (int)st);
+    return 1;
+  }
+  rc = each_cert_strict(certs, "admin", 1, cb, ctx);
+  if (certs) CFRelease(certs);
+  if (rc == 1) snprintf(err, errlen, "an admin certificate whose data can't be read");
+  return rc;
+}
+
+int sec_admin_candidates(int (*cb)(span der, void *ctx), void *ctx) {
   OSStatus st; CFArrayRef certs = copy_certs(kSecTrustSettingsDomainAdmin, &st); int rc;
   if (st != errSecSuccess && st != errSecNoTrustSettings && debugging())
     fprintf(stderr, "ca-certs-compile: debug: admin certificates unreadable (OSStatus %d); no candidates from them\n", (int)st);
   rc = each_cert(certs, "admin", cb, ctx);
   if (certs) CFRelease(certs);
-  return rc ? -1 : 0;
-}
-
-int sec_admin_candidates(int (*cb)(span der, void *ctx), void *ctx) {
-  if (sec_admin_certs(cb, ctx)) return -1;
+  if (rc) return -1;
   return sec_keychain_certs(system_keychain, cb, ctx);
 }

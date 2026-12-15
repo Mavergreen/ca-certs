@@ -26,4 +26,11 @@ int standalone_tree_of(const char *exe, char **tree, char **exedir);
  * var/trust/uid/<uid> may be missing. 0, or -1 with err naming the first path that fails and the
  * rule it breaks. */
 int standalone_tree_check(const char *tree, const char *exedir, long uid, char *err, size_t errlen);
+
+/* What --standalone does with a trust-settings read (sec_export's result): SX_APPLY its records
+ * (1), SX_NONE when the domain has none (0, errSecNoTrustSettings), SX_FAIL the run for any other
+ * failure (-1: unlike production, which skips that domain, a run that can't read a domain's
+ * Denies must not publish without them), SX_OOM when memory ran out (anything else). */
+enum { SX_NONE, SX_APPLY, SX_FAIL, SX_OOM };
+int standalone_export_action(int sec_export_rc);
 #endif

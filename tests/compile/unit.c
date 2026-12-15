@@ -2779,6 +2779,16 @@ out:
   return ok;
 }
 
+/* --standalone fails closed on a trust-settings read that failed: sec_export's -1 (any status but
+ * errSecNoTrustSettings) fails the run, where production skips that domain. */
+static int t_standalone_export_action(void) {
+  CHECK(standalone_export_action(1) == SX_APPLY);
+  CHECK(standalone_export_action(0) == SX_NONE);    /* errSecNoTrustSettings: no settings */
+  CHECK(standalone_export_action(-1) == SX_FAIL);   /* any other status: the run fails */
+  CHECK(standalone_export_action(-2) == SX_OOM);
+  return 1;
+}
+
 #define RUN(name) do { if (t_##name()) printf("ok %s\n", #name); else { printf("not ok %s\n", #name); failures++; } } while (0)
 
 int main(int argc, char **argv) {
@@ -2889,5 +2899,6 @@ int main(int argc, char **argv) {
   RUN(standalone_path_rule);
   RUN(standalone_tree_of);
   RUN(standalone_tree_check);
+  RUN(standalone_export_action);
   return failures ? 1 : 0;
 }

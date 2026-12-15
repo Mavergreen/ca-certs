@@ -67,7 +67,11 @@ It exits 0 on success and 1, with one stderr line, on any failure:
   `var/trust/uid/<uid>/` may be missing. Each that exists must be a real directory (or a regular
   file) and not a symlink, owned by root or by the invoking user, and neither group- nor
   world-writable. An archive unpacked under umask 002 fails this, and nothing is written;
-- any read or write that fails.
+- an admin or user trust-settings read that fails for any reason but "no trust settings", or an
+  admin certificate that can't be read. With a test hook, that includes a hook file that is missing
+  or unreadable. Publishing without that domain's Denies would fail open, so `current` stays as it
+  was. Production mode skips such a domain instead;
+- any other read or write that fails.
 
 Off macOS, the mode runs only with all four `CA_CERTS_STANDALONE_*` test hooks below set. Without
 them it exits 1 with one stderr line saying it is not available in this build.

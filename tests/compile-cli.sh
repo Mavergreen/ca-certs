@@ -876,6 +876,31 @@ else
   done
   echo "ok standalone_refuses_unsafe_tree"
 
+  scenario "standalone_failed_read_keeps_current: an admin or user trust-settings read that fails (here a hook file missing or unreadable) fails the run, exit 1 with one stderr line naming it, and current stays on its earlier build; it never counts as no settings"
+  ST="$T/sa-failread"; stree "$ST"
+  srun "$ST" || fail "standalone_failed_read_keeps_current: first run: $(cat "$T/err")"
+  U="$ST/var/trust/uid/$me"
+  cp "$T/sa-empty.plist" "$T/sa-unreadable.plist"
+  chmod 000 "$T/sa-unreadable.plist"
+  for how in admin-missing admin-unreadable user-missing user-unreadable; do
+    case "$how" in
+      *-missing) f="$T/sa-no-such.plist" ;;
+      *) f="$T/sa-unreadable.plist" ;;
+    esac
+    rc=0
+    case "$how" in
+      admin-*) ( SAP="$f"; srun "$ST" ) || rc=$? ;;
+      *) ( SUP="$f"; srun "$ST" ) || rc=$? ;;
+    esac
+    [ "$rc" = 1 ] && [ "$(wc -l < "$T/err" | tr -d ' ')" = 1 ] && grep -qF "$f" "$T/err" \
+      || fail "standalone_failed_read_keeps_current: $how: exit $rc: $(cat "$T/err")"
+    [ "$(target "$U/current")" = build-1 ] && [ "$(cd "$U" && echo build-*)" = build-1 ] \
+      || fail "standalone_failed_read_keeps_current: $how: $(cd "$U" && echo *)"
+    complete "$U/current"
+  done
+  chmod 644 "$T/sa-unreadable.plist"
+  echo "ok standalone_failed_read_keeps_current"
+
   scenario "standalone_concurrent_runs: runs at once all exit 0, serialized by the output lock; current is always a complete build"
   ST="$T/sa-conc"; stree "$ST"
   pids=""

@@ -27,6 +27,6 @@ for name in sha_vectors der_fields_selfsigned der_fields_intermediate der_garbag
     remove_uid_removes_dir system_record_rules default_root_record result_out_of_range_decides plist_lowercase_key_ignored plist_default_root_record plist_result_out_of_range keychain_file_owned_regular watchdog_exits remove_uid_if_error_one_line der_rejects_malformed \
     der_rejects_nonminimal_length pem_callback_stop_and_empty_block parse_tabs_and_crlf parse_failure_after_dicts parse_line_limits \
     prune_strays_and_no_needless_listing default_root_after_key_only_record is_root_cert_normalizes default_root_uses_is_root_cert keychain_dir_owned_real invalid_record_anchors trusted_result_anchors_any default_root_reaches_ber_root keychain_copy_bounded keychain_tmp_cleared keychain_budget keychain_tmp_open_quiet resolve_many_candidates_fast run_limited watchdog_kills_child discard_partial child_result watchdog_left current_build \
-    standalone_path_rule standalone_tree_of standalone_tree_check; do
+    standalone_path_rule standalone_tree_of standalone_tree_check standalone_export_action; do
   grep -qx "ok $name" "$T/out" || fail "missing: ok $name"
 done
