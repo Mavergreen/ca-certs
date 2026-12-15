@@ -522,16 +522,22 @@ static void rc_add_missing(rcase *c, enum domain dom, span of, int result) {
 }
 
 static int has_deny(const resolved *r, const char *alg, span der) {
-  uint8_t d[32]; char line[80]; int i, is256 = strcmp(alg, "sha256") == 0;
-  if (is256) sha256(der.p, der.n, d); else sha1(der.p, der.n, d);
+  uint8_t d[32]; char line[80]; int i, is256 = strcmp(alg, "sha256") == 0, istbs = strcmp(alg, "tbs-sha256") == 0;
+  span tbs;
+  if (istbs) { if (der_tbs(der, &tbs) != 0) return 0; sha256(tbs.p, tbs.n, d); is256 = 1; }
+  else if (is256) sha256(der.p, der.n, d); else sha1(der.p, der.n, d);
   strcpy(line, alg); strcat(line, " ");
   hex(d, is256 ? 32 : 20, line + strlen(line));
   for (i = 0; i < r->nd; i++) if (strcmp(r->deny[i], line) == 0) return 1;
   return 0;
 }
 
+/* Format 2: a certificate is denied by its SHA-256 and SHA-1 lines, and by its tbs-SHA-256 line
+ * when its bytes hold a tbsCertificate (junk holds none). */
 static int denies_both(const resolved *r, span der) {
-  return has_deny(r, "sha256", der) && has_deny(r, "sha1", der);
+  span tbs;
+  return has_deny(r, "sha256", der) && has_deny(r, "sha1", der)
+         && (der_tbs(der, &tbs) != 0 || has_deny(r, "tbs-sha256", der));
 }
 
 static int in_list(const span *l, int n, span der) {
@@ -576,7 +582,7 @@ static int t_user_unspecified_falls_through(void) {
   rc_add(&c, D_USER, F_root, R_UNSPECIFIED);
   rc_add(&c, D_ADMIN, F_root, R_DENY);
   CHECK(resolve(&c.es, bundle_of(F_root, NONE, NONE), 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root));
+  CHECK(r.nd == 3 && denies_both(&r, F_root));
   CHECK(r.nk == 0 && r.nb == 0);
   resolved_free(&r);
   /* an applicable Invalid user result ends the search, and 10.9 trusts the certificate: the admin
@@ -661,7 +667,7 @@ static int t_deny_removes_from_both(void) {
   rc_add(&c, D_SYSTEM, F_root, -1);
   rc_add(&c, D_ADMIN, F_root, R_DENY);
   CHECK(resolve(&c.es, bundle_of(F_root, F_inter, NONE), 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root));
+  CHECK(r.nd == 3 && denies_both(&r, F_root));
   CHECK(r.nk == 0);
   CHECK(r.nb == 1 && in_list(r.bundle, r.nb, F_inter));
   resolved_free(&r); return 1;
@@ -673,7 +679,7 @@ static int t_ca_deny_adds(void) {
   rc_add(&c, D_ADMIN, F_inter, R_TRUST_AS_ROOT);
   ca[0] = F_inter;
   CHECK(resolve(&c.es, bundle_of(F_root, F_inter, NONE), 1, ca, 1, 1, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_inter));
+  CHECK(r.nd == 3 && denies_both(&r, F_inter));
   CHECK(r.nk == 0);
   CHECK(r.nb == 1 && in_list(r.bundle, r.nb, F_root));
   resolved_free(&r); return 1;
@@ -686,7 +692,7 @@ static int t_same_subject_only_denied_dropped(void) {
   rc_add(&c, D_SYSTEM, F_root2, -1);
   rc_add(&c, D_ADMIN, F_root2, R_DENY);
   CHECK(resolve(&c.es, bundle_of(F_root, F_root2, NONE), 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root2));
+  CHECK(r.nd == 3 && denies_both(&r, F_root2));
   CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_root));
   CHECK(r.nb == 1 && in_list(r.bundle, r.nb, F_root));
   resolved_free(&r); return 1;
@@ -705,7 +711,7 @@ static int t_domain_fails_keeps_others(void) {
   resolved_free(&r);
   c.es.domain_fails[D_ADMIN] = 0; c.es.domain_fails[D_SYSTEM] = 1;
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root));
+  CHECK(r.nd == 3 && denies_both(&r, F_root));
   CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_inter));
   resolved_free(&r); return 1;
 }
@@ -722,7 +728,7 @@ static int t_system_output_ignores_user(void) {
   CHECK(r.nb == 1);
   resolved_free(&r);
   CHECK(resolve(&c.es, bundle_of(F_root, NONE, NONE), 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root));
+  CHECK(r.nd == 3 && denies_both(&r, F_root));
   CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_inter));
   CHECK(r.nb == 0);
   resolved_free(&r); return 1;
@@ -736,13 +742,14 @@ static int t_deny_has_both_hashes(void) {
   rc_add(&c, D_ADMIN, F_junk, R_DENY);
   ca[0] = F_root; ca[1] = F_root2;          /* root twice over: no duplicate lines */
   CHECK(resolve(&c.es, NONE, 1, ca, 2, 1, &r) == 0);
-  CHECK(r.nd == 8);
+  CHECK(r.nd == 11);   /* three lines for each parseable certificate, two for the junk */
   CHECK(denies_both(&r, F_root) && denies_both(&r, F_inter));
   CHECK(denies_both(&r, F_root2) && denies_both(&r, F_junk));
   CHECK(sorted_unique(&r));
   for (i = 0; i < r.nd; i++) {
-    size_t L = strlen(r.deny[i]), j, h0 = strncmp(r.deny[i], "sha256 ", 7) == 0 ? 7 : 5;
-    CHECK(h0 == 7 ? L == 7 + 64 : (strncmp(r.deny[i], "sha1 ", 5) == 0 && L == 5 + 40));
+    size_t L = strlen(r.deny[i]), j,
+           h0 = strncmp(r.deny[i], "tbs-sha256 ", 11) == 0 ? 11 : strncmp(r.deny[i], "sha256 ", 7) == 0 ? 7 : 5;
+    CHECK(h0 == 5 ? (strncmp(r.deny[i], "sha1 ", 5) == 0 && L == 5 + 40) : L == h0 + 64);
     for (j = h0; j < L; j++) CHECK(strchr("0123456789abcdef", r.deny[i][j]));
   }
   resolved_free(&r); return 1;
@@ -753,7 +760,7 @@ static int t_bad_bundle_empty(void) {
   rc_init(&c);
   rc_add(&c, D_ADMIN, F_inter, R_DENY);
   CHECK(resolve(&c.es, bundle_of(F_root, NONE, NONE), 0, NULL, 0, 1, &r) == 0);
-  CHECK(r.nb == 0 && r.nd == 2);
+  CHECK(r.nb == 0 && r.nd == 3);
   resolved_free(&r); return 1;
 }
 
@@ -765,7 +772,7 @@ static int t_dup_entries_first_definitive(void) {
   rc_add(&c, D_USER, F_root, R_DENY);
   rc_add(&c, D_ADMIN, F_root, R_TRUST_ROOT);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  CHECK(r.nd == 3 && denies_both(&r, F_root) && r.nk == 0);
   resolved_free(&r);
   /* the same within admin, under a non-definitive user */
   rc_init(&c);
@@ -800,7 +807,7 @@ static int t_missing_user_deny_over_admin_trustroot(void) {
   rc_add_missing(&c, D_USER, F_root, R_DENY);
   rc_add(&c, D_ADMIN, F_root, R_TRUST_ROOT);
   CHECK(resolve(&c.es, bundle_of(F_root, NONE, NONE), 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root));
+  CHECK(r.nd == 3 && denies_both(&r, F_root));
   CHECK(r.nk == 0 && r.nb == 0);
   resolved_free(&r);
   /* the bytes may come from a system entry, which never denies by itself */
@@ -808,7 +815,7 @@ static int t_missing_user_deny_over_admin_trustroot(void) {
   rc_add_missing(&c, D_USER, F_root, R_DENY);
   rc_add(&c, D_SYSTEM, F_root, -1);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root));
+  CHECK(r.nd == 3 && denies_both(&r, F_root));
   CHECK(r.nk == 0);
   resolved_free(&r); return 1;
 }
@@ -848,7 +855,7 @@ static int t_system_record_rules(void) {
   rc_add(&c, D_SYSTEM, F_root, -1);
   rc_add(&c, D_SYSREC, F_root, R_DENY);
   CHECK(resolve(&c.es, bundle_of(F_root, F_root2, NONE), 1, NULL, 0, 0, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root));
+  CHECK(r.nd == 3 && denies_both(&r, F_root));
   CHECK(r.nk == 0 && r.nb == 1 && in_list(r.bundle, r.nb, F_root2));
   resolved_free(&r);
   /* an admin TrustRoot decides first */
@@ -859,7 +866,7 @@ static int t_system_record_rules(void) {
   /* an admin Unspecified passes to the system record */
   c.d[2].result = R_UNSPECIFIED;
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  CHECK(r.nd == 3 && denies_both(&r, F_root) && r.nk == 0);
   resolved_free(&r);
   /* a user TrustRoot decides first, in a uid output only */
   rc_init(&c);
@@ -867,7 +874,7 @@ static int t_system_record_rules(void) {
   rc_add(&c, D_SYSREC, F_root, R_DENY);
   rc_add(&c, D_USER, F_root, R_TRUST_ROOT);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
-  CHECK(r.nd == 2 && r.nk == 0);
+  CHECK(r.nd == 3 && r.nk == 0);
   resolved_free(&r);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
   CHECK(r.nd == 0 && r.nk == 1);
@@ -912,7 +919,7 @@ static int t_default_root_record(void) {
   rc_add_cand(&c, F_inter);
   rc_add_default(&c, D_ADMIN, R_DENY);
   CHECK(resolve(&c.es, bundle_of(F_root2, F_inter, NONE), 1, NULL, 0, 0, &r) == 0);
-  CHECK(r.nd == 4 && denies_both(&r, F_root) && denies_both(&r, F_root2));
+  CHECK(r.nd == 6 && denies_both(&r, F_root) && denies_both(&r, F_root2));
   CHECK(r.nk == 0 && r.nb == 1 && in_list(r.bundle, r.nb, F_inter));
   CHECK(sorted_unique(&r));
   resolved_free(&r);
@@ -931,7 +938,7 @@ static int t_default_root_record(void) {
   rc_add_default(&c, D_ADMIN, R_DENY);
   CHECK(resolve(&c.es, bundle_of(F_root2, NONE, NONE), 1, NULL, 0, 1, &r) == 0);
   CHECK(r.nk == 1 && in_list(r.keychain, r.nk, F_root));
-  CHECK(r.nd == 2 && denies_both(&r, F_root2) && r.nb == 0);
+  CHECK(r.nd == 3 && denies_both(&r, F_root2) && r.nb == 0);
   resolved_free(&r);
   /* a user default TrustRoot: a self-signed keychain cert anchors; the intermediate doesn't; a
    * bundle-only root stays a bundle anchor; the system output ignores it */
@@ -958,7 +965,7 @@ static int t_default_root_record(void) {
   rc_add_default(&c, D_USER, R_UNSPECIFIED);
   rc_add_default(&c, D_SYSREC, R_DENY);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  CHECK(r.nd == 3 && denies_both(&r, F_root) && r.nk == 0);
   resolved_free(&r);
   /* a failed domain's default counts for nothing */
   c.es.domain_fails[D_SYSREC] = 1;
@@ -990,7 +997,7 @@ static int t_default_root_after_key_only_record(void) {
   rc_add_cand(&c, F_root);
   rc_add_default(&c, D_SYSREC, R_DENY);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  CHECK(r.nd == 3 && denies_both(&r, F_root) && r.nk == 0);
   resolved_free(&r);
   /* the same with the certificate in the bundle alone: denied there too */
   rc_init(&c);
@@ -998,7 +1005,7 @@ static int t_default_root_after_key_only_record(void) {
   c.d[0].policy_present = 1; c.d[0].policy_ssl = 0;
   rc_add_default(&c, D_SYSREC, R_DENY);
   CHECK(resolve(&c.es, bundle_of(F_root, F_root2, NONE), 1, NULL, 0, 0, &r) == 0);
-  CHECK(denies_both(&r, F_root) && denies_both(&r, F_root2) && r.nd == 4 && r.nb == 0);
+  CHECK(denies_both(&r, F_root) && denies_both(&r, F_root2) && r.nd == 6 && r.nb == 0);
   resolved_free(&r);
   /* a system default TrustRoot anchors the candidate */
   rc_init(&c);
@@ -1043,7 +1050,7 @@ static int t_default_root_reaches_ber_root(void) {
   rc_init(&c);
   rc_add_default(&c, D_ADMIN, R_DENY);
   CHECK(resolve(&c.es, bundle_of(p, F_root2, NONE), 1, NULL, 0, 0, &r) == 0);
-  CHECK(r.nd == 4 && denies_both(&r, p) && denies_both(&r, F_root2) && r.nb == 0);
+  CHECK(r.nd == 6 && denies_both(&r, p) && denies_both(&r, F_root2) && r.nb == 0);
   resolved_free(&r);
   free(b);
   return 1;
@@ -1064,7 +1071,7 @@ static int t_default_root_uses_is_root_cert(void) {
   rc_add_cand(&c, p);
   rc_add_default(&c, D_ADMIN, R_DENY);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, p));
+  CHECK(r.nd == 3 && denies_both(&r, p));
   resolved_free(&r);
   c.d[1].result = R_TRUST_ROOT;
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
@@ -1114,7 +1121,7 @@ static int t_result_out_of_range_decides(void) {
   rc_add(&c, D_ADMIN, F_root, R_UNSPECIFIED);
   rc_add(&c, D_SYSREC, F_root, R_DENY);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
-  CHECK(r.nd == 2);
+  CHECK(r.nd == 3);
   resolved_free(&r);
   return 1;
 }
@@ -1138,7 +1145,7 @@ static int t_invalid_record_anchors(void) {
   resolved_free(&r);
   /* the system output passes the user over: the admin Deny decides */
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 0, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  CHECK(r.nd == 3 && denies_both(&r, F_root) && r.nk == 0);
   resolved_free(&r);
   /* an admin 0 on an intermediate, which the root store's TrustRoot would never anchor */
   rc_init(&c);
@@ -1160,7 +1167,7 @@ static int t_invalid_record_anchors(void) {
   rc_add(&c, D_ADMIN, F_root, R_INVALID);
   rc_add(&c, D_SYSREC, F_root, R_DENY);
   CHECK(resolve(&c.es, NONE, 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  CHECK(r.nd == 3 && denies_both(&r, F_root) && r.nk == 0);
   resolved_free(&r);
   /* ... and, with no record there, on to the root store: the intermediate isn't self-signed, so
    * nothing anchors */
@@ -1565,7 +1572,7 @@ static int t_plist_void_drops_other_denies(void) {
   ts_entry(body, F_root2, 0, 0, 0, t);
   CHECK(tsplist_entries(pl_doc(body), D_USER, cand, 2, &es, err, sizeof err) == 0);
   CHECK(resolve(&es, bundle_of(F_root2, NONE, NONE), 1, NULL, 0, 1, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root2) && r.nb == 0);
+  CHECK(r.nd == 3 && denies_both(&r, F_root2) && r.nb == 0);
   resolved_free(&r); entries_free(&es);
   return 1;
 }
@@ -1629,7 +1636,7 @@ static int t_plist_nonhex_key_ignored(void) {
   CHECK(tsplist_entries(pl_doc(body), D_ADMIN, cand, 1, &es, err, sizeof err) == 0);
   CHECK(es.n == 1 && es.e[0].der.n == F_root.n);
   CHECK(resolve(&es, NONE, 1, NULL, 0, 0, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root));
+  CHECK(r.nd == 3 && denies_both(&r, F_root));
   resolved_free(&r); entries_free(&es);
   /* ...but its value is still validated */
   CHECK(voids_body("<key>0011</key><string>x</string>\n"));
@@ -1684,7 +1691,7 @@ static int t_plist_default_root_record(void) {
   /* it denies a root-store root */
   CHECK(entries_add_der(&es, D_SYSTEM, F_root.p, F_root.n) != NULL);
   CHECK(resolve(&es, NONE, 1, NULL, 0, 0, &r) == 0);
-  CHECK(r.nd == 2 && denies_both(&r, F_root) && r.nk == 0);
+  CHECK(r.nd == 3 && denies_both(&r, F_root) && r.nk == 0);
   resolved_free(&r); entries_free(&es);
   /* no trustSettings: TrustRoot */
   snprintf(body, sizeof body, DEFAULT_REC, "");
@@ -1820,7 +1827,7 @@ static int t_no_candidate_deny_is_sha1(void) {
     span cand[1]; cand[0] = F_root;
     CHECK(ts_parse(body, D_ADMIN, cand, 1, &es) == 0);
     CHECK(resolve(&es, NONE, 1, NULL, 0, 0, &r) == 0);
-    CHECK(r.nd == 2 && denies_both(&r, F_root));
+    CHECK(r.nd == 3 && denies_both(&r, F_root));
     resolved_free(&r); entries_free(&es);
   }
   /* a trust result without bytes anchors nothing */

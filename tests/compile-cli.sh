@@ -47,6 +47,12 @@ pem() { openssl x509 -inform DER -in "$1"; }
 pem "$FX/root.der" > "$T/root.pem"
 pem "$FX/root2.der" > "$T/bundle.pem"
 pem "$FX/inter.der" > "$T/distrust/inter.pem"
+. "$(dirname "$0")/../trust-cases/lib.sh"
+# spec: trust-cases/CONSUMER.md rule 2 -- format 2's three deny lines for the certificate in DER file $1
+deny3() {
+  printf 'sha1 %s\nsha256 %s\ntbs-sha256 %s\n' "$(fp sha1 "$1")" "$(fp sha256 "$1")" \
+    "$(tc_tbs "$1" | openssl dgst -sha256 -r | cut -d' ' -f1)"
+}
 fp() { openssl x509 -inform DER -in "$2" -noout -fingerprint "-$1" | sed 's/.*=//' | tr -d : | tr 'A-F' 'a-f'; }
 
 compile() {
@@ -61,7 +67,7 @@ complete() {
   for f in format keychain-anchors.pem bundle-anchors.pem deny inputs; do
     [ -f "$1/$f" ] || fail "$1 lacks $f"
   done
-  [ "$(cat "$1/format")" = "mavergreen-trust 1" ] || fail "$1/format is wrong"
+  [ "$(cat "$1/format")" = "mavergreen-trust 2" ] || fail "$1/format is wrong"
 }
 target() { ls -l "$1" | sed 's/.* -> //'; }
 
@@ -71,7 +77,7 @@ O="$T/o1"
 [ -L "$O/system/current" ] || fail "writes_layout: current is not a symlink"
 [ "$(target "$O/system/current")" = build-1 ] || fail "writes_layout: current -> $(target "$O/system/current")"
 complete "$O/system/current"
-[ "$(od -c "$O/system/current/format" | head -1)" = "$(printf 'mavergreen-trust 1\n' | od -c | head -1)" ] \
+[ "$(od -c "$O/system/current/format" | head -1)" = "$(printf 'mavergreen-trust 2\n' | od -c | head -1)" ] \
   || fail "writes_layout: format is not exactly one line"
 for d in "$O" "$O/system" "$O/system/build-1"; do
   [ "$(mode "$d")" = drwxr-xr-x ] || fail "writes_layout: $d is $(mode "$d")"
@@ -81,7 +87,10 @@ for f in "$O/.lock" "$O/system/build-1"/*; do
 done
 cmp -s "$O/system/current/keychain-anchors.pem" "$T/root.pem" || fail "writes_layout: keychain-anchors.pem"
 cmp -s "$O/system/current/bundle-anchors.pem" "$T/bundle.pem" || fail "writes_layout: bundle-anchors.pem"
-printf 'sha1 %s\nsha256 %s\n' "$(fp sha1 "$FX/inter.der")" "$(fp sha256 "$FX/inter.der")" | LC_ALL=C sort > "$T/want-deny"
+# spec: trust-cases/CONSUMER.md rule 2 -- format 2 adds the SHA-256 of the tbsCertificate as the bytes hold it
+tbs256="$(tc_tbs "$FX/inter.der" | openssl dgst -sha256 -r | cut -d' ' -f1)"
+printf 'sha1 %s\nsha256 %s\ntbs-sha256 %s\n' "$(fp sha1 "$FX/inter.der")" "$(fp sha256 "$FX/inter.der")" "$tbs256" \
+  | LC_ALL=C sort > "$T/want-deny"
 cmp -s "$O/system/current/deny" "$T/want-deny" || fail "writes_layout: deny"
 echo "ok writes_layout"
 
@@ -252,7 +261,9 @@ rc=0; bounded "$T/stdout" "$T/err" --entries "$T/case/entries" --bundle "$T/bund
 [ "$rc" = 0 ] || fail "deny_dirs_take_der: exit $rc: $(cat "$T/err")"
 [ ! -s "$T/err" ] || fail "deny_dirs_take_der: stderr: $(cat "$T/err")"
 printf '%s\n' "sha1 $(fp sha1 "$FX/inter.der")" "sha1 $(fp sha1 "$FX/root2.der")" \
-  "sha256 $(fp sha256 "$FX/inter.der")" "sha256 $(fp sha256 "$FX/root2.der")" | LC_ALL=C sort > "$T/want-der-deny"
+  "sha256 $(fp sha256 "$FX/inter.der")" "sha256 $(fp sha256 "$FX/root2.der")" \
+  "tbs-sha256 $(tc_tbs "$FX/inter.der" | openssl dgst -sha256 -r | cut -d' ' -f1)" \
+  "tbs-sha256 $(tc_tbs "$FX/root2.der" | openssl dgst -sha256 -r | cut -d' ' -f1)" | LC_ALL=C sort > "$T/want-der-deny"
 cmp -s "$O/system/current/deny" "$T/want-der-deny" || fail "deny_dirs_take_der: deny: $(cat "$O/system/current/deny")"
 [ ! -s "$O/system/current/bundle-anchors.pem" ] || fail "deny_dirs_take_der: root2 still in bundle anchors"
 grep -qF "$T/ddist/root2.der " "$O/system/current/inputs" || fail "deny_dirs_take_der: inputs lacks root2.der"
@@ -334,8 +345,7 @@ pcompile() {
   bounded "$T/stdout" "$T/err" --bundle "$bundle" --distrust "$T/distrust" --blocked "$blk" --out "$out" "$@"
 }
 deny_lines() { for d in "$@"; do printf '%s\n' "$d"; done | LC_ALL=C sort > "$T/want-deny"; }
-INTER_DENY="sha1 $(fp sha1 "$FX/inter.der")
-sha256 $(fp sha256 "$FX/inter.der")"
+INTER_DENY="$(deny3 "$FX/inter.der")"
 
 scenario "admin_plist_deny_blocked_cert: the Deny's certificate is only in --blocked"
 O="$T/p1"
@@ -343,7 +353,7 @@ tsplist "$T/p1.plist" "$(tsentry "$FX/root2.der" "$DENY")"
 pcompile "$O" "$T/root.pem" "$T/blocked2" --admin-plist "$T/p1.plist" --admin-certs "$T/nocerts" \
   || fail "admin_plist_deny_blocked_cert: exit $?: $(cat "$T/err")"
 [ ! -s "$T/err" ] || fail "admin_plist_deny_blocked_cert: stderr: $(cat "$T/err")"
-deny_lines "$INTER_DENY" "sha1 $(fp sha1 "$FX/root2.der")" "sha256 $(fp sha256 "$FX/root2.der")"
+deny_lines "$INTER_DENY" "$(deny3 "$FX/root2.der")"
 cmp -s "$O/system/current/deny" "$T/want-deny" || fail "admin_plist_deny_blocked_cert: deny: $(cat "$O/system/current/deny")"
 [ ! -s "$O/system/current/keychain-anchors.pem" ] || fail "admin_plist_deny_blocked_cert: keychain anchors"
 cmp -s "$O/system/current/bundle-anchors.pem" "$T/root.pem" || fail "admin_plist_deny_blocked_cert: bundle anchors"
@@ -399,7 +409,7 @@ compile "$O" "$T/bundle.pem" --uid 501 --user-plist "$T/p5.plist" --user-certs "
   || fail "user_plist_cli_end_to_end: exit $?: $(cat "$T/err")"
 cp "$T/case/entries-both" "$T/case/entries"
 [ ! -s "$T/err" ] || fail "user_plist_cli_end_to_end: stderr: $(cat "$T/err")"
-deny_lines "$INTER_DENY" "sha1 $(fp sha1 "$FX/root.der")" "sha256 $(fp sha256 "$FX/root.der")"
+deny_lines "$INTER_DENY" "$(deny3 "$FX/root.der")"
 cmp -s "$O/uid/501/current/deny" "$T/want-deny" || fail "user_plist_cli_end_to_end: deny: $(cat "$O/uid/501/current/deny")"
 [ ! -s "$O/uid/501/current/keychain-anchors.pem" ] || fail "user_plist_cli_end_to_end: root still anchored"
 [ ! -e "$O/system" ] || fail "user_plist_cli_end_to_end: system/ was written"
@@ -477,8 +487,7 @@ printf 'entry=system %s []\n' "$FX/root.der" > "$T/sys/entries"
 tsplist "$T/sys/deny.plist" "$(tsentry "$FX/root.der" "$DENY")"
 TRUST='<array><dict><key>kSecTrustSettingsPolicy</key><data>KoZIhvdjZAED</data><key>kSecTrustSettingsResult</key><integer>1</integer></dict></array>'
 tsplist "$T/sys/trust.plist" "$(tsentry "$FX/root.der" "$TRUST")"
-ROOT_DENY="sha1 $(fp sha1 "$FX/root.der")
-sha256 $(fp sha256 "$FX/root.der")"
+ROOT_DENY="$(deny3 "$FX/root.der")"
 O="$T/s1"
 pcompile "$O" "$T/bundle.pem" "$T/noblocked" --entries "$T/sys/entries" \
   --system-plist "$T/sys/deny.plist" --system-certs "$T/scerts" || fail "system_plist_records: exit $?: $(cat "$T/err")"
@@ -530,7 +539,7 @@ O="$T/d1"
 pcompile "$O" "$T/bundle.pem" "$T/noblocked" --admin-plist "$T/sys/default-deny.plist" --admin-certs "$T/dcerts" \
   || fail "default_root_record_cli: exit $?: $(cat "$T/err")"
 [ ! -s "$T/err" ] || fail "default_root_record_cli: stderr: $(cat "$T/err")"
-deny_lines "$INTER_DENY" "$ROOT_DENY" "sha1 $(fp sha1 "$FX/root2.der")" "sha256 $(fp sha256 "$FX/root2.der")"
+deny_lines "$INTER_DENY" "$ROOT_DENY" "$(deny3 "$FX/root2.der")"
 cmp -s "$O/system/current/deny" "$T/want-deny" || fail "default_root_record_cli: deny: $(cat "$O/system/current/deny")"
 [ ! -s "$O/system/current/bundle-anchors.pem" ] || fail "default_root_record_cli: root2 still a bundle anchor"
 scenario "a record of root's own in admin keeps the default off it"
@@ -791,9 +800,10 @@ if [ "$darwin" = yes ]; then
     if [ "$users" = yes ]; then
       [ "$(uids "$O")" = "$me" ] || fail "production_user_outputs: $form: uid/ holds $(uids "$O")"
       complete "$O/uid/$me/current"
-      for h in "sha1 $(fp sha1 "$FX/root2.der")" "sha256 $(fp sha256 "$FX/root2.der")"; do
+      deny3 "$FX/root2.der" > "$T/root2-deny"
+      while IFS= read -r h; do
         grep -qx "$h" "$O/uid/$me/current/deny" || fail "production_user_outputs: $form: uid deny lacks $h"
-      done
+      done < "$T/root2-deny"
       [ ! -s "$O/uid/$me/current/bundle-anchors.pem" ] || fail "production_user_outputs: $form: root2 still a bundle anchor"
       I="$O/uid/$me/current/inputs"
       grep -q "^$UP $(wc -c < "$UP" | tr -d ' ') " "$I" || fail "production_user_outputs: $form: inputs lack the plist: $(cat "$I")"

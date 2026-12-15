@@ -167,7 +167,7 @@ echo "    $(wc -l < "$T/got-certs" | tr -d ' ') admin certificates, $(wc -l < "$
 scenario "system_output_has_apple_roots: keychain-anchors.pem holds the system roots"
 n="$(grep -c 'BEGIN CERTIFICATE' "$OUT/system/current/keychain-anchors.pem" || :)"
 [ "${n:-0}" -ge 100 ] || fail "keychain-anchors.pem holds ${n:-0} certificates, expected at least 100"
-grep -qx 'mavergreen-trust 1' "$OUT/system/current/format" || fail "format is not mavergreen-trust 1"
+grep -qx 'mavergreen-trust 2' "$OUT/system/current/format" || fail "format is not mavergreen-trust 2"
 grep -q '^/Library/Keychains/System.keychain ' "$OUT/system/current/inputs" || fail "inputs lacks the System keychain"
 grep -q '^/System/Library/Keychains/' "$OUT/system/current/inputs" || fail "inputs lacks /System/Library/Keychains"
 grep -q "^$TREE/share/ca-certs/ca-certificates.crt " "$OUT/system/current/inputs" || fail "inputs lacks the bundle"

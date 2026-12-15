@@ -465,8 +465,10 @@ makes TLS connections reads those files and computes nothing of its own.
 - `system/current/` is the system, admin and ca-certs result, for root, daemons and processes with
   no home directory. `uid/<uid>/current/` adds that user's own trust settings, and exists only while
   they have some. Every file is owned by root.
-- A build holds `format` (`mavergreen-trust 1`), `keychain-anchors.pem`, `bundle-anchors.pem`,
+- A build holds `format` (`mavergreen-trust 2`), `keychain-anchors.pem`, `bundle-anchors.pem`,
   `deny` and `inputs`. A consumer trusts the two anchor files together, and never anything in `deny`.
+  Each denied certificate is listed by its SHA-256 and SHA-1 and, when its bytes hold a tbsCertificate,
+  by that element's SHA-256, so a re-encoded copy is refused too.
 - For each certificate the compiler takes a result for secure websites, searching the domains in
   Apple's order: the user's (in that user's output), then admin, then the system domain's own
   records (`SystemTrustSettings.plist`, whose Denies Apple ships). The first domain whose result is

@@ -206,7 +206,7 @@ F="$T/fake tree"
 fake() { # reset the fake's trees to the matching ones
   rm -rf "$F"
   mkdir -p "$F/001-x/out/system/current" "$F/002-y/out/system/current"
-  for c in 001-x 002-y; do echo 'mavergreen-trust 1' > "$F/$c/out/system/current/format"; : > "$F/$c/out/system/current/deny"; done
+  for c in 001-x 002-y; do echo 'mavergreen-trust 2' > "$F/$c/out/system/current/format"; : > "$F/$c/out/system/current/deny"; done
   cp "$C/r1.pem" "$F/001-x/out/system/current/keychain-anchors.pem"; cp "$C/r2.pem" "$F/001-x/out/system/current/bundle-anchors.pem"
   : > "$F/002-y/out/system/current/keychain-anchors.pem"; : > "$F/002-y/out/system/current/bundle-anchors.pem"
   echo 'ca-certs: unusable bundle BUNDLE' > "$F/002-y/stderr"

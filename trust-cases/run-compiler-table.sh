@@ -108,7 +108,7 @@ for d in "$TABLE"/*/; do
     if [ -e "$x" ] && [ "$x" != "$o" ]; then add "an output at ${x#$W/out/} the case does not expect"; fi
   done
   if [ -n "$o" ] && [ -d "$o" ]; then
-    [ "$(sed -n 1p "$o/format" 2> /dev/null)" = "mavergreen-trust 1" ] || add "format is not 'mavergreen-trust 1'"
+    [ "$(sed -n 1p "$o/format" 2> /dev/null)" = "mavergreen-trust 2" ] || add "format is not 'mavergreen-trust 2'"
     for k in keychain-anchors bundle-anchors; do
       want="$(sorted "$(tc_get "$f" "expect-$k")")"
       if [ -f "$o/$k.pem" ]; then got="$(sha256s "$o/$k.pem")"; else got="(no $k.pem)"; fi

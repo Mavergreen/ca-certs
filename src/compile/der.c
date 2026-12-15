@@ -34,6 +34,15 @@ static int want(span *in, uint8_t tag, span *val, span *whole) {
   return 0;
 }
 
+int der_tbs(span cert, span *tbs) {
+  span in = cert, body, val;
+  int rc;
+  ber_lengths = 1;
+  rc = want(&in, 0x30, &body, NULL) == 0 && want(&body, 0x30, &val, tbs) == 0 ? 0 : -1;
+  ber_lengths = 0;
+  return rc;
+}
+
 int der_cert_fields(span cert, span *issuer, span *subject, span *serial) {
   span in = cert, body, tbs, x, tail, ver;
   uint8_t t;

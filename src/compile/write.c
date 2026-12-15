@@ -208,7 +208,7 @@ static int build_files(const char *tmp, const resolved *r, const char *inputs_te
   for (i = 0; i < r->nb; i++) pem(&bd, r->bundle[i]);
   for (i = 0; i < r->nd; i++) { puts_(&dn, r->deny[i]); put(&dn, "\n", 1); }
   if (kc.oom || bd.oom || dn.oom) { fprintf(stderr, "ca-certs-compile: out of memory\n"); rc = -1; goto out; }
-  f[0].name = "format";               f[0].p = "mavergreen-trust 1\n"; f[0].n = 19;
+  f[0].name = "format";               f[0].p = "mavergreen-trust 2\n"; f[0].n = 19;
   f[1].name = "keychain-anchors.pem"; f[1].p = kc.p; f[1].n = kc.n;
   f[2].name = "bundle-anchors.pem";   f[2].p = bd.p; f[2].n = bd.n;
   f[3].name = "deny";                 f[3].p = dn.p; f[3].n = dn.n;

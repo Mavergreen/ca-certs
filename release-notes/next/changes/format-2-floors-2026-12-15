@@ -1,0 +1,1 @@
+Update these first, or their secure connections fail: openssl35 3.5.10-mavericks.8, Zig 0.17.1-mavericks.36, golang-127 1.27.5-mavericks.11 and golang-126 1.26.12-mavericks.11, or later.
