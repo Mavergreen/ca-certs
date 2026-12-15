@@ -1,5 +1,6 @@
 os-build 13F1911
 captured 2026-12-15
+checked-in https://github.com/Mavergreen/ca-certs/actions/runs/49569025010
 sha256 05c53ea1a70e2d1c695a32d5f5eff5418d0c1a071b80fb0b7d789ded1ff9f491 /System/Library/Keychains/SystemRootCertificates.keychain
 sha256 cbeb151af7d2d82159167d73ceea3e57d3829668dcede8966eaad8a29c35bf18 /System/Library/Keychains/SystemTrustSettings.plist
 file SystemTrustSettings.plist
