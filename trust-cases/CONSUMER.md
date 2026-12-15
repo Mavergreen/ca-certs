@@ -44,6 +44,7 @@ compiles. It ships as `share/ca-certs/trust-cases/CONSUMER.md`, with the consume
    ca-certs is missing.
 7. **Optional freshness check.** A consumer may compare `inputs` with the file status of the inputs and
    report that the build is stale. It never runs the compiler: that needs root, and the LaunchDaemon does it.
+   A relative path in `inputs` is relative to the tree, the directory that holds `var/`.
 
 The contract is versioned by `format`. It is bumped when the output files' syntax or meaning
 changes, or when a consumer rule changes so that a conforming consumer would accept a build it
