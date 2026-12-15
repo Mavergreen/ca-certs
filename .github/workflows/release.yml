@@ -172,8 +172,15 @@ jobs:
             --updater "$RUNNER_TEMP/$app" --out "$DIST"
           sh "$SHIPYARD_SCRIPTS/assert_pkg_installs_in_place.sh" "$DIST/ca-certs-$VER.pkg"
 
+      # spec: tests/package-pkg.sh pkg_upgrade_over_a_later_build_does_not_return_to_the_seed -- it compiles only where
+      #       CA_BUILD names the compiler this job built, so the step sources build/lib.sh to export it
       - name: Every portable repo test runs on Linux
-        run: sh "$SHIPYARD_SCRIPTS/run-repo-tests.sh" --strict-host
+        run: |
+          set -eu
+          MAVERICKS_ROOT="$PWD"; export MAVERICKS_ROOT
+          . build/lib.sh
+          [ -x "$CA_BUILD/compile-host" ] || { echo "::error::no $CA_BUILD/compile-host: the pkg upgrade scenario would skip"; exit 1; }
+          sh "$SHIPYARD_SCRIPTS/run-repo-tests.sh" --strict-host
 
       - name: Generate release notes
         if: needs.ver.outputs.publish == 'yes'
@@ -250,6 +257,8 @@ jobs:
   #       waits for it. A fork's pull request gets no secrets, so cannot boot the guest, and never
   #       publishes: it skips this.
   # spec: build/capture-109-roots.sh --check -- the guest is the source of record for ingredients/mavericks-109-roots
+  # spec: tests/installed-store-onbox.sh -- the pkg's installed system/current against the archive's, as sets of lines
+  # spec: tests/standalone-onbox.sh -- the archive's own compiler, run as the ssh user, in --standalone mode
   # spec: tests/compile-onbox.sh -- then, on the system acceptance-onbox.sh's uninstall restored, the
   #       pkg's own compiler as root against the guest's trust settings: an admin Deny, and the
   #       ssh user's (vagrant's) user domain held against Security.framework. A skip (77) fails here too.
@@ -316,6 +325,13 @@ jobs:
               CA_CERTS_ONBOX_USER_DUMP="$PWD/onbox/onbox_user_dump" CA_CERTS_ONBOX_USER="$(id -un)" \
               CA_CERTS_ONBOX_AUTHDB=1 sh tests/compile-onbox.sh || status=$?
             [ "$status" -eq 0 ] || { echo "compile-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
+            archive="$(ls dist/ca-certs-*-macos-universal.tar.gz)"
+            status=0
+            CA_CERTS_ONBOX=1 sh tests/installed-store-onbox.sh "$pkg" "$archive" || status=$?
+            [ "$status" -eq 0 ] || { echo "installed-store-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
+            status=0
+            CA_CERTS_ONBOX=1 sh tests/standalone-onbox.sh "$archive" || status=$?
+            [ "$status" -eq 0 ] || { echo "standalone-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
             sh build/capture-109-roots.sh --check ingredients/mavericks-109-roots
 
   # spec: tests/acceptance-onbox.sh, docs/TRUST-POLICY.md #10 -- the same acceptance on the newest
@@ -329,7 +345,7 @@ jobs:
     needs: [ver, build]
     if: needs.ver.outputs.publish == 'yes'
     runs-on: macos-26-intel
-    timeout-minutes: 15
+    timeout-minutes: 35
     permissions:
       contents: read
     steps:
@@ -378,9 +394,29 @@ jobs:
           for test in tests/*.sh; do
             grep -q '^# platform: macOS-only' "$test" || continue
             # spec: tests/acceptance-onbox.sh -- installed-system tests run below and in the Mavericks VM.
-            case "$test" in tests/acceptance-onbox.sh|tests/aquatransport-withdrawn-onbox.sh|tests/compile-onbox.sh) continue ;; esac
+            case "$test" in tests/acceptance-onbox.sh|tests/aquatransport-withdrawn-onbox.sh|tests/compile-onbox.sh|tests/installed-store-onbox.sh|tests/standalone-onbox.sh) continue ;; esac
             sh "$test"
           done
+
+      # spec: build/compare-store.sh --exact -- the store is compiled from pinned inputs alone, so this Mac's rebuild
+      #       from the same checkout is the Linux build's, byte for byte, in all five files
+      - name: Rebuild the store here and compare it with the archive's
+        env:
+          VER: ${{ needs.ver.outputs.full }}
+        run: |
+          set -eu
+          sh build/derive-upstream-version.sh >/dev/null
+          sh build/build-bundle.sh
+          sh build/build-compiler.sh >/dev/null
+          rebuilt="$(sh build/package-archive.sh --version "$VER" --out "$RUNNER_TEMP/rebuilt")"
+          sh build/compare-store.sh --exact "$rebuilt" "dist/ca-certs-$VER-macos-universal.tar.gz"
+
+      # spec: shipyard scripts/check-standalone-archive.sh --run -- the archive's bin/ entries start under dyld on this hardware
+      - name: The standalone archive runs on this runner
+        run: |
+          set -eu
+          archive="$(ls dist/ca-certs-*-macos-universal.tar.gz)"
+          sh "$SHIPYARD_SCRIPTS/check-standalone-archive.sh" --run "$archive"
 
       - name: Acceptance on this runner's macOS
         env:
@@ -426,7 +462,7 @@ jobs:
     needs: [ver, build]
     if: needs.ver.outputs.publish == 'yes'
     runs-on: macos-26
-    timeout-minutes: 15
+    timeout-minutes: 35
     permissions:
       contents: read
     steps:
@@ -512,6 +548,24 @@ jobs:
 
       - name: Install shipyard
         uses: Mavergreen/shipyard/.github/actions/install@v1
+
+      # spec: shipyard scripts/check-standalone-archive.sh --run -- the archive's bin/ entries start under dyld on this hardware
+      - name: The standalone archive runs on this runner
+        run: |
+          set -eu
+          archive="$(ls dist/ca-certs-*-macos-universal.tar.gz)"
+          sh "$SHIPYARD_SCRIPTS/check-standalone-archive.sh" --run "$archive"
+
+      # spec: tests/standalone-onbox.sh -- the archive's arm64 compiler, run natively as the runner user in --standalone mode
+      - name: The archive's compiler, standalone, as the runner user
+        run: |
+          set -eu
+          got="$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)"
+          [ "$got" = 1 ] || { echo "::error::hw.optional.arm64 is $got: the arm64 slice cannot run natively here"; exit 1; }
+          archive="$(ls dist/ca-certs-*-macos-universal.tar.gz)"
+          status=0
+          CA_CERTS_ONBOX=1 sh tests/standalone-onbox.sh "$archive" || status=$?
+          [ "$status" -eq 0 ] || { echo "standalone-onbox.sh exited $status (77 is a skip, a failure here)"; exit 1; }
 
       # spec: tests/compile-onbox.sh -- last, on the system acceptance-onbox.sh's uninstall restored: the
       #       pkg's compiler, thinned to this runner's slice so nothing else can stand in for it, as
