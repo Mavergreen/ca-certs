@@ -16,6 +16,7 @@ typedef struct {
   int policy_ssl;       /* meaningful when policy_present */
   int policy_present;
   int has_policystring;
+  char host[254];       /* canonical ASCII host, empty for unsupported PolicyStrings */
   int result_present;
   int result_numeric;   /* 0 when the Result is not a number */
   int result;           /* enum result, when result_numeric */
@@ -52,10 +53,14 @@ void entries_truncate(entries *e, int n);
 entry *entries_add_der(entries *es, enum domain d, const uint8_t *der, size_t n);
 tsdict *entry_add_dict(entry *e);
 
+/* Keep the constraint even when the string cannot name a host. */
+void tsdict_policystring(tsdict *d, const uint8_t *s, size_t n);
+int tsdicts_host_match(const entry *e, const char *host, enum result *r);
+
 /* Resolution step 1: a record's result for TLS, as Apple's TrustSettings::evaluateCert
  * (TrustSettings.cpp:653-751) has it. An empty array is TrustRoot. Otherwise the dicts are scanned
- * in order, skipping one constrained to a policy other than SSL or carrying a PolicyString; the
- * first that applies sets the result (TrustRoot when it has no Result), and while that result is
+ * in order, skipping one constrained to a policy other than SSL or carrying a PolicyString
+ * (unless tsdicts_host_match names it). The first that applies sets the result (TrustRoot when it has no Result), and while that result is
  * still Invalid (0) or Unspecified (4) a later one may replace it; any other value, in range or
  * not, is final. No applicable dict: Unspecified. (A non-numeric Result, the --entries seam's
  * "bogus", is Invalid, exactly as a Result 0: a later applicable dict replaces it. A real plist

@@ -1,0 +1,4 @@
+desc=A hostname with a trailing dot is not canonical on disk.
+expect=refuse
+reason=store-broken
+expect-stderr=contains:$STORE/deny

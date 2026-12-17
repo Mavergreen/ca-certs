@@ -465,8 +465,8 @@ makes TLS connections reads those files and computes nothing of its own.
 - `system/current/` is the system, admin and ca-certs result, for root, daemons and processes with
   no home directory. `uid/<uid>/current/` adds that user's own trust settings, and exists only while
   they have some. Every file is owned by root.
-- A build holds `format` (`mavergreen-trust 2`), `keychain-anchors.pem`, `bundle-anchors.pem`,
-  `deny` and `inputs`. A consumer trusts the two anchor files together, and never anything in `deny`.
+- A build holds `format` (`mavergreen-trust 2` or `mavergreen-trust 3`), `keychain-anchors.pem`, `bundle-anchors.pem`,
+  `deny` and `inputs`. A consumer trusts the two anchor files together, subject to the applicable vetoes in `deny`.
   Each denied certificate is listed by its SHA-256 and SHA-1 and, when its bytes hold a tbsCertificate,
   by that element's SHA-256, so a re-encoded copy is refused too.
 - For each certificate the compiler takes a result for secure websites, searching the domains in
@@ -481,14 +481,21 @@ makes TLS connections reads those files and computes nothing of its own.
   an earlier domain's record left the result Unspecified. When no domain decides, a root in Apple's
   root store is TrustRoot. So a user TrustRoot overrides an admin Deny, for that user's output, and
   an admin TrustRoot overrides a system Deny.
-- A winning Deny puts the certificate in `deny`, and a certificate in `deny` is never an anchor,
+- For a TLS hostname in a PolicyString the compiler repeats the ordered search with the matching
+  settings included. A winning Deny adds `host <name> ` before each digest, leaving the anchors
+  available to other hosts. A scoped trust setting cannot create an anchor or override a global
+  veto. The compiler writes format 3 only when scoped digests remain after global vetoes. The
+  supported scope is an exact ASCII name (including ASCII IDNA labels), folded to lowercase
+  without a final dot. Wildcards, non-ASCII strings, IPv6 literals and other PolicyStrings outside
+  the grammar in [CONSUMER.md](../trust-cases/CONSUMER.md) do not participate in hostname matching.
+- A global Deny puts the certificate in `deny`, and a globally denied certificate is never an anchor,
   from any source: a Deny beats the root store's TrustRoot, and anything in the bundle. ca-certs' own
   `distrust/` and `blocked/` certificates are in `deny` on every OS, and a file there that is not a
   certificate stops the compile.
-- A `deny` line is `sha1 <hex>` or `sha256 <hex>`. Every Deny gives a `sha1` line, because trust
+- Every Deny gives a `sha1` line, because trust
   settings are keyed by SHA-1, and a `sha256` line too when some entry carries the certificate's
-  bytes. `distrust/` and `blocked/` certificates give both. A consumer denies a chain certificate
-  that matches either line, so a SHA-1 over-match can only over-deny.
+  bytes. `distrust/` and `blocked/` certificates give all available hashes. A consumer denies a chain certificate
+  that matches any applicable line, so a SHA-1 over-match can only over-deny.
 - A trust setting that ends the search with anything but Deny anchors the certificate where it
   sits, self-signed or not, as 10.9 trusts it: TrustRoot, TrustAsRoot, Invalid, and a Result
   outside 0..4. 10.9 never asks whether a certificate its trust settings trust is self-signed.

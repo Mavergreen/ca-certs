@@ -25,7 +25,7 @@
  * DER); each with one tsdict per trustSettings element:
  *   - kSecTrustSettingsPolicy present: policy_present; policy_ssl when it holds the contents of
  *     OID 1.2.840.113635.100.1.3 (kSecPolicyAppleSSL);
- *   - kSecTrustSettingsPolicyString present: has_policystring;
+ *   - kSecTrustSettingsPolicyString present: has_policystring and the canonical host when supported;
  *   - kSecTrustSettingsResult present: result_present and result_numeric, with its value;
  *   - Application, KeyUsage, AllowedError and any other key: ignored;
  *   - an empty or missing trustSettings: empty_array.

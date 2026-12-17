@@ -1,0 +1,8 @@
+desc=A scoped Deny without the certificate still vetoes by SHA-1.
+entry=admin missing:aa74344dc25bad5319f9399629bb1fa57ebcad78 policy:ssl,policystring:localhost,result:Deny
+bundle=certs/r1.pem
+expect-output=system
+expect-keychain-anchors=none
+expect-bundle-anchors=0539e22a2cd8c3138028f6a356ad4cef0b4c4b25a253a4291ea895dc97455ea8
+expect-deny=host localhost sha1 aa74344dc25bad5319f9399629bb1fa57ebcad78
+expect-stderr=empty

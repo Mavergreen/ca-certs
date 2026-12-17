@@ -9,7 +9,7 @@
 #          admin-domain Deny for every use on this Mac (the guest's AquaTransport denials). It changes no
 #          trust setting, but reads this Mac's, so it runs only where CA_CERTS_ONBOX=1 says so.
 #          With CA_CERTS_ONBOX_ADMIN_DENY=1 (the disposable 10.9 guest only) the admin-Deny proof may not
-#          skip: a failed export fails it, and a Mac with no admin Deny for every use gets one, through
+#          skip: a failed export fails it, and the guest gets a scoped and then a global Deny through
 #          sudo, on a throwaway self-signed certificate that the run removes again whatever the result.
 set -eu
 [ "${CA_CERTS_ONBOX:-}" = 1 ] || { echo "SKIP standalone-onbox: set CA_CERTS_ONBOX=1 on a guest or CI Mac"; exit 77; }
@@ -51,7 +51,7 @@ admin_denies() {  # writes $T/admin-denies; returns 1 when the admin domain cann
     function done() { if (cur != "" && deny && !policy) print tolower(cur) }
     /<key>[0-9A-Fa-f]+<\/key>/ { k = $0; gsub(/.*<key>|<\/key>.*/, "", k)
       if (length(k) == 40) { done(); cur = k; deny = 0; policy = 0; next } }
-    /kSecTrustSettingsPolicy</ { policy = 1 }
+    /kSecTrustSettingsPolicy(String)?</ { policy = 1 }
     /kSecTrustSettingsResult</ { want = 1; next }
     want { if ($0 ~ /<integer>3<\/integer>/) deny = 1; want = 0 }
     END { done() }' "$T/admin.xml" > "$T/admin-denies"
@@ -64,7 +64,7 @@ if ! admin_denies; then
     fail "security could not export the admin trust settings: $(cat "$T/export.err")"
   fi
 fi
-if [ "$need_deny" = 1 ] && [ ! -s "$T/admin-denies" ]; then
+if [ "$need_deny" = 1 ]; then
   # spec: .github/workflows/release.yml on-mavericks -- only the disposable guest sets CA_CERTS_ONBOX_ADMIN_DENY=1
   #       and so may change its admin trust settings; this Deny, for every use, is on a certificate made here,
   #       and cleanup removes the setting and the certificate
@@ -73,6 +73,13 @@ if [ "$need_deny" = 1 ] && [ ! -s "$T/admin-denies" ]; then
   sha1="$(openssl x509 -noout -fingerprint -sha1 -in "$T/deny.pem" | sed 's/^[^=]*=//' | tr -d : | tr 'A-F' 'a-f')"
   [ "${#sha1}" = 40 ] || fail "could not read the throwaway certificate's SHA-1: $sha1"
   ours="$sha1"
+  sudo security add-trusted-cert -d -p ssl -s localhost -r deny -k /Library/Keychains/System.keychain "$T/deny.pem" \
+    || fail "could not set the localhost Deny"
+  "$TREE/libexec/ca-certs-compile" --standalone || fail "could not refresh the scoped store"
+  grep -qx 'mavergreen-trust 3' "$U/format" || fail "scoped store needs format 3"
+  grep -qx "host localhost sha1 $sha1" "$U/deny" || fail "missing localhost Deny"
+  if grep -qx "sha1 $sha1" "$U/deny"; then fail "localhost Deny became global"; fi
+  sudo security remove-trusted-cert -d "$T/deny.pem" || fail "could not remove the localhost Deny"
   sudo security add-trusted-cert -d -r deny -k /Library/Keychains/System.keychain "$T/deny.pem" \
     || fail "could not set an admin Deny on the throwaway certificate"
   admin_denies || fail "security could not export the admin trust settings: $(cat "$T/export.err")"

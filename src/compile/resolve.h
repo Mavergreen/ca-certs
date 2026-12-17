@@ -5,7 +5,7 @@
 
 /* The compiled trust. keychain spans borrow the DER held by the input entries, so a resolved
  * must not outlive them; bundle spans and deny lines belong to the resolved (resolved_free).
- * deny lines are "sha256 <64 hex>" or "sha1 <40 hex>", lowercase, strcmp-sorted, unique. */
+ * deny lines follow CONSUMER.md rule 2, strcmp-sorted and unique. */
 typedef struct { span *keychain; int nk; span *bundle; int nb; char **deny; int nd; } resolved;
 
 /* The spec's "Resolution". bundle_ok==0 means present but bad: nb=0 (as also when bundle_text

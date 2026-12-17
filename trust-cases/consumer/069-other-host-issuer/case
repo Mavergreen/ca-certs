@@ -1,0 +1,3 @@
+desc=The same issuer is denied only elsewhere.
+expect=accept
+expect-stderr=empty

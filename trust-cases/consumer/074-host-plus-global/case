@@ -1,0 +1,4 @@
+desc=An issuer denied globally cannot pass on another host.
+expect=refuse
+reason=denied
+expect-stderr=empty

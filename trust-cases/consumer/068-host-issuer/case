@@ -1,0 +1,4 @@
+desc=The issuer is denied for trust-case.test.
+expect=refuse
+reason=denied
+expect-stderr=empty

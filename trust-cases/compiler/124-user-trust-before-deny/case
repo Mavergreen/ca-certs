@@ -1,0 +1,10 @@
+desc=A higher-priority unscoped trust decides before an admin scoped Deny.
+uid=501
+entry=user certs/i1.der result:TrustAsRoot
+entry=admin certs/i1.der policystring:localhost,result:Deny
+bundle=certs/r1.pem
+expect-output=uid
+expect-keychain-anchors=553ea19431dd6c0a4541156541e2a8a0c9e17d80cc8cc546196c0d86995b8496
+expect-bundle-anchors=0539e22a2cd8c3138028f6a356ad4cef0b4c4b25a253a4291ea895dc97455ea8
+expect-deny=none
+expect-stderr=empty

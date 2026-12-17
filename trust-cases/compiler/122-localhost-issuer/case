@@ -1,0 +1,10 @@
+desc=A scoped issuer Deny is canonicalized and deduplicated. Other policies do not apply.
+entry=admin certs/i1.der policy:ssl,policystring:LocalHost.,result:Deny;policystring:localhost,result:Deny;policy:other,policystring:ignored.test,result:Deny
+bundle=certs/r1.pem
+expect-output=system
+expect-keychain-anchors=none
+expect-bundle-anchors=0539e22a2cd8c3138028f6a356ad4cef0b4c4b25a253a4291ea895dc97455ea8
+expect-deny=host localhost sha1 aa74344dc25bad5319f9399629bb1fa57ebcad78
+expect-deny=host localhost sha256 553ea19431dd6c0a4541156541e2a8a0c9e17d80cc8cc546196c0d86995b8496
+expect-deny=host localhost tbs-sha256 459fb01c6de310be504d66ef15f33c2a7068250de490eb9a6db18142cb823f3c
+expect-stderr=empty

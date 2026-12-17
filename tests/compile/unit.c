@@ -1457,6 +1457,29 @@ static int t_plist_policy_oid_ssl(void) {
   return 1;
 }
 
+static int t_policystring_host(void) {
+  tsdict d;
+  char s[255];
+  const char *bad[] = { "", ".", "example.test..", "a b", "a\nb", "*.example.test", "a:b" };
+  size_t i;
+  memset(&d, 0, sizeof d);
+  tsdict_policystring(&d, (const uint8_t *)"EXample.test.", 13);
+  CHECK(d.has_policystring && !strcmp(d.host, "example.test"));
+  for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+    tsdict_policystring(&d, (const uint8_t *)bad[i], strlen(bad[i]));
+    CHECK(d.has_policystring && !d.host[0]);
+  }
+  tsdict_policystring(&d, (const uint8_t *)"a\0b", 3);
+  CHECK(!d.host[0]);
+  memset(s, 'a', sizeof s);
+  tsdict_policystring(&d, (const uint8_t *)s, 254);
+  CHECK(!d.host[0]);
+  s[253] = '.';
+  tsdict_policystring(&d, (const uint8_t *)s, 254);
+  CHECK(strlen(d.host) == 253);
+  return 1;
+}
+
 static int t_plist_policystring_skips(void) {
   char t[512];
   snprintf(t, sizeof t, "<key>trustSettings</key><array><dict>%s<key>kSecTrustSettingsPolicyString</key><string>example.com</string>"
@@ -2848,6 +2871,7 @@ int main(int argc, char **argv) {
   RUN(plist_xml_subset);
   RUN(plist_parse_export_fixture);
   RUN(plist_policy_oid_ssl);
+  RUN(policystring_host);
   RUN(plist_policystring_skips);
   RUN(plist_result_nonnumber_voids);
   RUN(plist_result_real_whole_is_numeric);

@@ -1,0 +1,4 @@
+desc=A hostname veto also applies to tbs-sha256.
+expect=refuse
+reason=denied
+expect-stderr=empty

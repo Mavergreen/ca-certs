@@ -1,0 +1,4 @@
+desc=The reached anchor is denied for trust-case.test by SHA-1.
+expect=refuse
+reason=denied
+expect-stderr=empty

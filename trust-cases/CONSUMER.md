@@ -9,10 +9,13 @@ compiles. It ships as `share/ca-certs/trust-cases/CONSUMER.md`, with the consume
    `current` between verifications and reload when its target changes, each load reading every file from one
    build; this is recommended, not required. A consumer that loads once per process keeps that build, a broken
    one included, until it restarts.
-2. **Read `format` first.** Refuse any first line other than `mavergreen-trust 1` or `mavergreen-trust 2`.
-   `deny` lines are `sha256 <64 lowercase hex>` or `sha1 <40 lowercase hex>`; a format-2 store may also hold
+2. **Read `format` first.** Accept only `mavergreen-trust 1`, `mavergreen-trust 2` or `mavergreen-trust 3`.
+   `deny` lines are `sha256 <64 lowercase hex>` or `sha1 <40 lowercase hex>`; formats 2 and 3 may also hold
    `tbs-sha256 <64 lowercase hex>`, the SHA-256 of the tbsCertificate element exactly as it appears in the
    certificate's bytes (not re-encoded). A `tbs-sha256` line in a format-1 store is malformed.
+   Format 3 also allows `host <name> <algorithm> <digest>` with the same three digest forms and single
+   ASCII spaces. The name is 1–253 ASCII bytes from `[a-z0-9._-]` with no terminal dot. Reject malformed
+   rows, including host rows in older formats. The compiler writes format 2 when all vetoes are global.
 3. **Read `deny` before the anchors.** Missing, unreadable or malformed means: trust nothing, write one stderr line
    naming the path, and fail verification. The same goes for an anchor file that is missing or unreadable, or
    that holds a certificate block that does not parse (text between blocks is fine). A broken store fails every
@@ -24,7 +27,15 @@ compiles. It ships as `share/ca-certs/trust-cases/CONSUMER.md`, with the consume
    includes the leaf, intermediates, the anchor, DANE-EE matches and pinned keys. A certificate the server sends
    that is not in that chain is ignored: it passes no trust, and 10.9's own trust evaluation ignores it too.
    Stacks may build different chains from the same certificates; the table's rows use only chains every stack
-   builds the same way. What the veto means in four common cases:
+   builds the same way.
+   - **Host scope.** Apply global vetoes on every connection. A scoped digest match vetoes only its exact
+     reference host. Fold ASCII letters to lowercase and remove one terminal dot before comparing. Use
+     the requested verification names and client SNI, never a certificate SAN or a reverse DNS lookup.
+     Any matching requested name suffices. If no identity is available, a scoped digest hit vetoes
+     verification. A different known name with the same issuer remains eligible. These rules apply
+     with explicit CA files and custom roots too. A scoped rule grants no trust.
+   - **Host changes on resumption.** Evaluate the current connection's requested identity. A previous
+     name or a previous clean verdict does not establish that the resumed peer is allowed.
    - **Several chains.** A verifier that builds more than one chain drops the denied ones, and accepts if a
      clean one remains. It refuses as denied only when no clean chain remains and some chain, or its deny
      probe, reached a denied certificate.

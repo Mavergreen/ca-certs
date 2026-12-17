@@ -75,7 +75,7 @@ static int parse_dict(char *s, tsdict *d) {
       else if (!strcmp(v, "other")) d->policy_ssl = 0;
       else return -1;
     } else if (!strcmp(k, "policystring")) {
-      d->has_policystring = 1;
+      tsdict_policystring(d, (const uint8_t *)v, strlen(v));
     } else if (!strcmp(k, "application")) {
       /* ignored by resolution */
     } else if (!strcmp(k, "keyusage") || !strcmp(k, "allowederror")) {
@@ -233,13 +233,35 @@ bad:
   return -1;
 }
 
+void tsdict_policystring(tsdict *d, const uint8_t *s, size_t n) {
+  size_t i;
+  d->has_policystring = 1;
+  d->host[0] = 0;
+  if (n && s[n - 1] == '.') n--;
+  if (!n || n >= sizeof d->host || s[n - 1] == '.') return;
+  for (i = 0; i < n; i++) {
+    unsigned c = s[i];
+    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_')) {
+      d->host[0] = 0;
+      return;
+    }
+    d->host[i] = (char)c;
+  }
+  d->host[n] = 0;
+}
+
 int tsdicts_ssl_match(const entry *e, enum result *out) {
+  return tsdicts_host_match(e, NULL, out);
+}
+
+int tsdicts_host_match(const entry *e, const char *host, enum result *out) {
   int i, found = 0, r = R_INVALID;
   if (e->empty_array) { *out = R_TRUST_ROOT; return 1; }
   for (i = 0; i < e->ndicts && (r == R_INVALID || r == R_UNSPECIFIED); i++) {
     const tsdict *d = &e->dicts[i];
     if (d->policy_present && !d->policy_ssl) continue;
-    if (d->has_policystring) continue;
+    if (d->has_policystring && (!host || !d->host[0] || strcmp(host, d->host))) continue;
     found = 1;
     if (!d->result_present) r = R_TRUST_ROOT;
     else if (!d->result_numeric) r = R_INVALID;

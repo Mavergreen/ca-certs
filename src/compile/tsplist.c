@@ -122,7 +122,8 @@ static void read_dict(const pl_node *v, tsdict *t) {
     t->policy_present = 1;
     t->policy_ssl = pol->len == sizeof ssl_oid && memcmp(pol->bytes, ssl_oid, sizeof ssl_oid) == 0;
   }
-  t->has_policystring = plist_dict_get(v, "kSecTrustSettingsPolicyString") != NULL;
+  if ((pol = plist_dict_get(v, "kSecTrustSettingsPolicyString")))
+    tsdict_policystring(t, pol->bytes, pol->len);
   if ((res = plist_dict_get(v, "kSecTrustSettingsResult"))) {
     t->result_present = 1;
     t->result_numeric = good_num(res, &t->result);

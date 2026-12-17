@@ -99,7 +99,7 @@ EOF
         [ "$_v" = none ] || ! echo "$_v" | tr ' ' '\n' | grep -qvE '^[0-9a-f]{64}$' || { _bad "bad $_k (want sha256 values or none)"; return 1; }
       done
       _v="$(tc_get "$_f" expect-deny)"
-      [ "$_v" = none ] || ! echo "$_v" | grep -qvE '^(sha256 [0-9a-f]{64}|sha1 [0-9a-f]{40}|tbs-sha256 [0-9a-f]{64})$' || { _bad "bad expect-deny line"; return 1; }
+      [ "$_v" = none ] || ! echo "$_v" | LC_ALL=C grep -qvE '^(host [a-z0-9._-]{0,252}[a-z0-9_-] )?(sha256 [0-9a-f]{64}|sha1 [0-9a-f]{40}|tbs-sha256 [0-9a-f]{64})$' || { _bad "bad expect-deny line"; return 1; }
       ;;
     consumer)
       [ -d "$_d/outputs" ] || { _bad "no outputs/"; return 1; }

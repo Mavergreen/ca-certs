@@ -167,7 +167,9 @@ echo "    $(wc -l < "$T/got-certs" | tr -d ' ') admin certificates, $(wc -l < "$
 scenario "system_output_has_apple_roots: keychain-anchors.pem holds the system roots"
 n="$(grep -c 'BEGIN CERTIFICATE' "$OUT/system/current/keychain-anchors.pem" || :)"
 [ "${n:-0}" -ge 100 ] || fail "keychain-anchors.pem holds ${n:-0} certificates, expected at least 100"
-grep -qx 'mavergreen-trust 2' "$OUT/system/current/format" || fail "format is not mavergreen-trust 2"
+expected=2
+if grep -q '^host ' "$OUT/system/current/deny"; then expected=3; fi
+grep -qx "mavergreen-trust $expected" "$OUT/system/current/format" || fail "expected trust format $expected"
 grep -q '^/Library/Keychains/System.keychain ' "$OUT/system/current/inputs" || fail "inputs lacks the System keychain"
 grep -q '^/System/Library/Keychains/' "$OUT/system/current/inputs" || fail "inputs lacks /System/Library/Keychains"
 grep -q "^$TREE/share/ca-certs/ca-certificates.crt " "$OUT/system/current/inputs" || fail "inputs lacks the bundle"
@@ -180,6 +182,13 @@ case "$(sw_vers -productVersion)" in
   TESTSHA1="$(openssl x509 -in "$T/test.pem" -noout -fingerprint -sha1 | sed 's/.*=//' | tr -d :)"
   sha256="$(openssl x509 -in "$T/test.pem" -outform DER | openssl dgst -sha256 | sed 's/.*= *//; s/.* //' | tr 'A-F' 'a-f')"
   added=yes
+  security add-trusted-cert -d -r deny -p ssl -s localhost -k /Library/Keychains/System.keychain "$T/test.pem" \
+    || fail "could not set the localhost Deny"
+  compile
+  grep -qx 'mavergreen-trust 3' "$OUT/system/current/format" || fail "scoped store needs format 3"
+  grep -qx "host localhost sha256 $sha256" "$OUT/system/current/deny" || fail "missing localhost Deny"
+  if grep -qx "sha256 $sha256" "$OUT/system/current/deny"; then fail "localhost Deny became global"; fi
+  security remove-trusted-cert -d "$T/test.pem" || fail "could not remove the localhost Deny"
   security add-trusted-cert -d -r deny -p ssl -k /Library/Keychains/System.keychain "$T/test.pem" \
     || fail "could not add the test root's admin deny"
   compile

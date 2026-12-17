@@ -13,6 +13,11 @@ absent. A Never Trust for all users (the admin domain) reaches every product. On
 user reaches your own programs, and only on 10.x: on macOS 11 and later, no per-user output is
 written yet, so it reaches nothing. See [docs/TRUST-POLICY.md](docs/TRUST-POLICY.md) #15.
 
+A Keychain TLS denial for one DNS hostname applies to that hostname only. For example, denying
+an issuer for `localhost` leaves sites using the same issuer eligible under other names. Stores
+with hostname rules require a format-3 reader. Update those readers before installing this release
+and restart programs that load trust once. Stores with only global rules still use format 2.
+
 The compiler's command line and test hooks are in [docs/ca-certs-compile.md](docs/ca-certs-compile.md).
 
 ## Standalone archive
