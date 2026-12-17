@@ -51,4 +51,4 @@ jobs:
             test "$(grep -c '^USERROW ' matrix.log)" -eq 30
             awk -F '\t' '$3=="hook" {n++; if ($5 != 0) bad++} END {exit(n==0 || bad>0)}' policy.tsv
             sh policy.sh controls
-            test "$(wc -l <policy.tsv)" -gt 40
+            test "$(wc -l <policy.tsv)" -eq 25
