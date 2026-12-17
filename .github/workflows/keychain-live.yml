@@ -1,0 +1,41 @@
+name: Measure live native verification
+on:
+  push:
+    branches: [study-keychain-only]
+    paths:
+      - '.github/workflows/keychain-live.yml'
+      - 'tests/research/changes.sh'
+      - 'tests/research/live/**'
+permissions:
+  contents: read
+jobs:
+  mavericks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Mavergreen/shipyard/.github/actions/install@v1
+      - name: Build probes and prepare public inputs
+        run: |
+          set -eu
+          eval "$(sh "$SHIPYARD_SCRIPTS/cc-env.sh" --sh --arch x86_64)"
+          cd tests/research
+          "$CC" $CFLAGS -std=c99 -Wall -o live/listener live/listener.c $LDFLAGS -framework Security -framework CoreFoundation
+          sh fixtures.sh ../../trust-cases/certs
+      - uses: Mavergreen/mavericks-vm@v1
+        with:
+          image-key: ${{ secrets.MAVERICKS_VM_KEY }}
+          base-only: true
+          copyback: false
+          sync-time: true
+          run: |
+            set -eu
+            sw_vers
+            cd tests/research
+            touch /tmp/ca-keychain-study-guest
+            CA_DISPOSABLE=1 sh changes.sh native
