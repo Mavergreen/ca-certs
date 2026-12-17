@@ -31,6 +31,7 @@ jobs:
           flags=$(sh "$SHIPYARD_SCRIPTS/cc-env.sh" --sh --arch x86_64)
           eval "$flags"
           export MAVERGREEN_CLANG22="${CC%/bin/clang}"
+export MAVERGREEN_CLANG22_CROSS="$MAVERGREEN_CLANG22"
           export MAVERGREEN_SDK10_9="$RUNNER_TEMP/trial-sdk"
           mkdir -p "$MAVERGREEN_SDK10_9/SDKs"
           ln -s "$SDKROOT" "$MAVERGREEN_SDK10_9/SDKs/MacOSX10.9.sdk"
