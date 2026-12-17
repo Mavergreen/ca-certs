@@ -266,6 +266,9 @@ cmp -s "$ONB/run-macos.sh" "$ONB/run-smoke.sh" || fail "on-macos and modern-smok
 grep -qF 'check-standalone-archive.sh" --run "$archive"' "$ONB/run-macos.sh" || fail "the archive step must run check-standalone-archive.sh --run on the dist archive"
 grep -qF 'ca-certs-*-macos-universal.tar.gz' "$ONB/run-macos.sh" || fail "the archive step must take the dist archive by its name"
 
+job on-macos | awk '/name: The standalone archive runs/ { f = 1; next } /^      - / { f = 0 } f && /^          CLANG22_HOST: mac109$/ { ok = 1 } END { exit !ok }' \
+  || fail "the Intel archive checker needs the native clang22 readers"
+
 if job on-macos | grep -qF 'build/build-compiler.sh'; then
   fail "keep the compiler rebuild off the Intel runner"
 fi

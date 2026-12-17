@@ -401,6 +401,10 @@ jobs:
 
       # spec: shipyard scripts/check-standalone-archive.sh --run -- the archive's bin/ entries start under dyld on this hardware
       - name: The standalone archive runs on this runner
+        # platform: gh run view 50079572023 --log-failed showed "llvm-lipo: Bad CPU type in executable".
+        # Use the native readers until fetch_clang22.sh selects them on modern Intel hosts.
+        env:
+          CLANG22_HOST: mac109
         run: |
           set -eu
           archive="$(ls dist/ca-certs-*-macos-universal.tar.gz)"
