@@ -402,7 +402,7 @@ jobs:
       # spec: shipyard scripts/check-standalone-archive.sh --run -- the archive's bin/ entries start under dyld on this hardware
       - name: The standalone archive runs on this runner
         # platform: gh run view 50079572023 --log-failed showed "llvm-lipo: Bad CPU type in executable".
-        # Use the native readers until fetch_clang22.sh selects them on modern Intel hosts.
+        # spec: tests/release-workflow.sh -- use native readers until fetch_clang22.sh selects them on Intel.
         env:
           CLANG22_HOST: mac109
         run: |
@@ -542,7 +542,7 @@ jobs:
         uses: Mavergreen/shipyard/.github/actions/install@v1
 
       # platform: gh run view 50073974009 --log-failed reported "clang: Bad CPU type in executable"
-      #           on Intel. Keep the cross-host rebuild on Apple Silicon.
+      #           on Intel.
       # spec: build/compare-store.sh --exact -- require all five files to match Linux byte for byte.
       #       If the builds straddle an NSS distrust cutoff, rerun both with the new trust data.
       - name: Rebuild the store here and compare it with the archive's

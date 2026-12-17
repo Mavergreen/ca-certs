@@ -1,1 +1,1 @@
-A Keychain TLS denial for one hostname now blocks that host without blocking other sites using the same issuer. Refresh standalone stores with `libexec/ca-certs-compile --standalone`. Restart programs that load trust once.
+A Keychain TLS denial for one hostname now blocks that host while leaving other sites using the same issuer eligible.

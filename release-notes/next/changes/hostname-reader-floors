@@ -1,0 +1,1 @@
+Before using hostname-specific denials, update to openssl35 3.5.10-mavericks.15, Zig 0.17.1-mavericks.38, golang-126 1.26.12-mavericks.14 and golang-127 1.27.5-mavericks.14 or later.

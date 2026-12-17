@@ -31,7 +31,7 @@ if LC_ALL=C sed -e '/^#/d' -e '/^$/d' "$S/deny" | LC_ALL=C grep -qvE "^($lines)\
   broken "$S/deny"
 fi
 
-# Every consumer fixture verifies the same reference name.
+# spec: trust-cases/README -- every consumer fixture verifies the same reference name.
 sed 's/^host trust-case[.]test //; /^host /d' "$S/deny" > "$W/deny" || broken "$S/deny"
 
 split() {
