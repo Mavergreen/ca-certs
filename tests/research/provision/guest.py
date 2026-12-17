@@ -176,7 +176,7 @@ def set_list(paths):
 
 def controls():
     run(root+['add-trusted-cert','-d','-r','trustRoot','-k',syskc,fixtures+'r1.pem'])
-    run(root+['add-certificates','-k',syskc,fixtures+'r2.pem'])
+    run(root+['add-certificates','-k',syskc,fixtures+'r2.der'])
     run(sec+['create-keychain','-p','',userkc])
     run(sec+['unlock-keychain','-p','',userkc])
     set_list([userkc]+original)
@@ -217,7 +217,8 @@ def separate():
     run(sec+['lock-keychain',managed])
     inspect('locked')
     run(sec+['unlock-keychain','-p','',managed])
-    run(root+['add-certificates','-k',syskc,aqua[isrg][1]])
+    run(['openssl','x509','-in',aqua[isrg][1],'-outform','DER','-out',tmp+'/isrg.der'])
+    run(root+['add-certificates','-k',syskc,tmp+'/isrg.der'])
     inspect('duplicate')
     set_list(paths)
     inspect('unlisted')
