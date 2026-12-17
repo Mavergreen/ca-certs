@@ -1,0 +1,82 @@
+name: Test shared all-use denials during uninstall
+on:
+  push:
+    branches: [study-keychain-only]
+    paths:
+      - '.github/workflows/keychain-ownership.yml'
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python3 tests/research/provision/capture.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: chains
+          path: tests/research/provision/chains
+          if-no-files-found: error
+          retention-days: 3
+  guest:
+    needs: capture
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        profile: [aqua, both-orders]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: chains
+          path: tests/research/provision/chains
+      - uses: Mavergreen/shipyard/.github/actions/install@v1
+      - name: Build replay program and verify installers
+        run: |
+          set -eu
+          eval "$(sh "$SHIPYARD_SCRIPTS/cc-env.sh" --sh --arch x86_64)"
+          cd tests/research
+          "$CC" $CFLAGS -std=c99 -Wall -o provision/replay provision/replay.c $LDFLAGS -framework Security -framework CoreFoundation
+          fetch() {
+            curl -fsSL --retry 3 "https://github.com/Mavergreen/ca-certs/releases/download/$1/ca-certs-$1$2" -o "$3"
+            echo "$4  $3" | sha256sum -c -
+          }
+          fetch 3.133.0-mavericks.1 .pkg old.pkg 08194058d9c4b59b4522d5d9b60a2891403d5daf7801793981fe3fd3438a9d4c
+          fetch 3.134.0-mavericks.1 .pkg next.pkg 1d5cce629e3f5bf5d7e982be9e1b3be3b98388e2d7a98f578997d037ef83b78b
+          fetch 3.135.0-mavericks.8 .pkg current.pkg e5c5978940c0511dea06a1521768dcfa94a8e3291d557bac2c18b1228318bdbe
+          fetch 3.135.0-mavericks.8 -macos-universal.tar.gz archive.tar.gz fefecc32b7549183dde14f3624b1b3c2896a3bdfde2a59aa92f742ee55bbbd48
+      - uses: Mavergreen/mavericks-vm@v1
+        with:
+          image-key: ${{ secrets.MAVERICKS_VM_KEY }}
+          base-only: true
+          copyback: false
+          sync-time: true
+          run: |
+            set -eu
+            sw_vers
+            touch /tmp/ca-keychain-study-guest
+            /usr/bin/python - <<'PY'
+            p='tests/research/provision/guest.py'
+            s=open(p).read()
+            assert s.count("else ['deny','-p','ssl']")==1
+            s=s.replace("else ['deny','-p','ssl']", "else ['deny']")
+            s=s.replace("if sha not in present:", "if sha not in present or aqua[sha][0]=='distrust':")
+            s=s.replace("        print('OWNER'", "        if aqua[sha][0]=='distrust': print('ALLUSE',name,sha,repr(admin.get(sha,{}).get('trustSettings',[])))\n        print('OWNER'")
+            open(p,'w').write(s)
+            PY
+            shasum -a 256 tests/research/provision/guest.py
+            CA_DISPOSABLE=1 sh tests/research/provision.sh ${{ matrix.profile }}
