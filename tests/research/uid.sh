@@ -6,7 +6,7 @@ test "$2" = localhost || exit 0
 case $1 in unknown|trusted|user-deny) ;; *) exit 0;; esac
 for mode in standalone released-user released-root candidate-user candidate-root; do
   out=$PWD/ca-certs/var/trust
-  mv "$out" "$(mktemp -d "$PWD/previous.XXXXXX")/"
+  sudo -n mv "$out" "$(mktemp -d "$PWD/previous.XXXXXX")/"
   bin=$PWD/ca-certs/libexec/ca-certs-compile
   case $mode in candidate*) bin=$PWD/resolver/trial;; esac
   case $mode in
