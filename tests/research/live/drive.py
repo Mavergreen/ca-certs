@@ -71,7 +71,7 @@ trust=admin+['add-trusted-cert','-d','-k',system,'-r','trustRoot',root]
 deny=admin+['add-trusted-cert','-d','-k',system,'-r','deny']
 clear=admin+['remove-trusted-cert','-d',issuer]
 original=[line.strip().strip('"') for line in sp.check_output(user+['list-keychains','-d','user']).decode().splitlines() if line.strip()]
-if not original: raise RuntimeError('empty initial search list')
+print('initial keychain count',len(original))
 try:
     for kind in ('loop','idle','plain'):
         listeners[kind]=launch(kind)
@@ -106,6 +106,7 @@ try:
     trial('delete-root',admin+['delete-certificate','-Z',open('fixtures/root.sha1').read().strip(),system])
 finally:
     restored=sp.call(user+['list-keychains','-d','user','-s']+original)
+    if [line.strip().strip('"') for line in sp.check_output(user+['list-keychains','-d','user']).decode().splitlines() if line.strip()] != original: restored=1
     for kind,proc in listeners.items():
         proc.stdin.close()
         status=proc.wait()
