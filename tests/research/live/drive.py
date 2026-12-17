@@ -78,6 +78,14 @@ try:
         ready(listeners[kind])
     sample('unknown',time.time(),True)
     trial('admin-enable',trust)
+    # Establish trusted initial state in a new cohort. Keep the old
+    # cohort's admin-enable observations including stale rejections.
+    for kind,proc in list(listeners.items()):
+        proc.stdin.close()
+        if proc.wait(): raise RuntimeError('first cohort failed')
+        listeners[kind]=launch(kind)
+        ready(listeners[kind])
+    print('restarted listeners after admin-enable')
     sample('trusted',time.time(),True)
     trial('admin-scope',deny+['-p','ssl','-s','localhost',issuer])
     trial('admin-global',deny+[issuer])
