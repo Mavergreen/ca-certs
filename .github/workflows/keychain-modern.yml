@@ -1,0 +1,35 @@
+name: Disposable modern Mac trust checks
+on:
+  push:
+    branches: [study-keychain-only]
+    paths:
+      - '.github/workflows/keychain-modern.yml'
+      - 'tests/research/modern.sh'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50162702080
+          name: go-ubuntu-latest
+          path: tests/research/gobin
+      - name: Test synthetic authority and issuer restriction
+        run: |
+          cd tests/research
+          sh fetch.sh
+          PATH="$PWD/openssl35/bin:$PATH" sh fixtures.sh ../../trust-cases/certs
+          cc -std=c99 -O2 -o verify verify.c -framework Security -framework CoreFoundation
+          CA_DISPOSABLE=1 sh modern.sh
