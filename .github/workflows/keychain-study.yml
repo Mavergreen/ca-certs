@@ -2,6 +2,12 @@ name: Keychain evaluation
 on:
   push:
     branches: [study-keychain-only]
+    paths:
+      - '.github/workflows/keychain-study.yml'
+      - 'tests/research/verify.c'
+      - 'tests/research/fetch.sh'
+      - 'tests/research/policy.sh'
+      - 'tests/research/fixtures.sh'
 permissions:
   contents: read
 jobs:
