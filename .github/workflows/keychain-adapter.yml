@@ -1,0 +1,53 @@
+name: Compare explicit and native OpenSSL decisions
+on:
+  push:
+    branches: [study-keychain-only]
+    paths:
+      - '.github/workflows/keychain-adapter.yml'
+      - 'tests/research/client.c'
+      - 'tests/research/clients.sh'
+      - 'tests/research/trust_probe.h'
+      - 'tests/research/adapters/**'
+permissions:
+  contents: read
+jobs:
+  mavericks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Mavergreen/shipyard/.github/actions/install@v1
+      - name: Build probes and prepare public inputs
+        run: |
+          set -eu
+          eval "$(sh "$SHIPYARD_SCRIPTS/cc-env.sh" --sh --arch x86_64)"
+          cd tests/research
+          "$CC" $CFLAGS -std=c99 -Wall -o verify verify.c $LDFLAGS -framework Security -framework CoreFoundation
+          sh fixtures.sh ../../trust-cases/certs
+          sh fetch.sh
+          "$CC" $CFLAGS -std=c99 -Wall -Wno-deprecated-declarations -Iopenssl35/include client.c adapters/trust.c $LDFLAGS -Lopenssl35/lib -Wl,-rpath,@executable_path/openssl35/lib -lssl -lcrypto -framework Security -framework CoreFoundation -o cprobe
+          shasum -a 256 cprobe
+          sed -e '/^phase scoped-absent/,/^unset_admin issuer/s/^pair$/pair; request localhost; request allowed.test/' -e '/^probe localhost leaf cross alt issuer root$/s/$/; request localhost/' policy.sh >c-policy.sh
+      - uses: Mavergreen/mavericks-vm@v1
+        with:
+          image-key: ${{ secrets.MAVERICKS_VM_KEY }}
+          base-only: true
+          copyback: false
+          sync-time: true
+          run: |
+            set -eu
+            sw_vers
+            cd tests/research
+            touch /tmp/ca-keychain-study-guest
+            otool -L cprobe || true
+            CA_DISPOSABLE=1 CA_HOOK=adapters/c-hook.sh sh c-policy.sh matrix >matrix.log || { cat matrix.log; exit 1; }
+            cat matrix.log
+            test "$(grep -c '^CROW ' matrix.log)" -ge 60
+            ! grep -q 'exit=' matrix.log || exit 1
+            sh policy.sh controls
+            test "$(wc -l <policy.tsv)" -gt 40
