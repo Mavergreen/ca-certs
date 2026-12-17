@@ -1,0 +1,64 @@
+diff --git a/src/compile/main.c b/src/compile/main.c
+index c8e52fd..cbb5578 100644
+--- a/src/compile/main.c
++++ b/src/compile/main.c
+@@ -956 +956 @@ int main(int argc, char **argv) {
+-      return standalone(argv[0]);
++      return 2; /* No seed or standalone mode in this test. */
+@@ -1047 +1047 @@ int main(int argc, char **argv) {
+-  if (read_bundle(o_bundle, &btext, &blen, &bok, &inputs)) goto out;
++  btext = NULL; blen = 0; bok = 0; /* Research only, no positive PEM input. */
+@@ -1059 +1059 @@ int main(int argc, char **argv) {
+-    if (bcerts.n + ca.n > 0 && !(cands = malloc((size_t)(bcerts.n + ca.n) * sizeof *cands))) goto oom;
++    if (bcerts.n > 0 && !(cands = malloc((size_t)(bcerts.n) * sizeof *cands))) goto oom;
+@@ -1061 +1061 @@ int main(int argc, char **argv) {
+-    for (i = 0; i < ca.n; i++) cands[bcerts.n + i] = ca.v[i];
++    /* Product veto DER must never supply a positive record. */
+@@ -1063 +1063 @@ int main(int argc, char **argv) {
+-                               cands, bcerts.n + ca.n, &ents, &inputs)) goto out;
++                               cands, bcerts.n, &ents, &inputs)) goto out;
+@@ -1065 +1065 @@ int main(int argc, char **argv) {
+-                               cands, bcerts.n + ca.n, &ents, &inputs)) goto out;
++                               cands, bcerts.n, &ents, &inputs)) goto out;
+@@ -1067 +1067 @@ int main(int argc, char **argv) {
+-                               cands, bcerts.n + ca.n, &ents, &inputs)) goto out;
++                               cands, bcerts.n, &ents, &inputs)) goto out;
+@@ -1071,2 +1071,2 @@ int main(int argc, char **argv) {
+-      if (read_export(SEC_ADMIN, &ents, &sc, cands, bcerts.n + ca.n)) goto oom;
+-      if (read_export(SEC_SYSTEM, &ents, &sc, cands, bcerts.n + ca.n)) goto oom;
++      if (read_export(SEC_ADMIN, &ents, &sc, cands, bcerts.n)) goto oom;
++      if (read_export(SEC_SYSTEM, &ents, &sc, cands, bcerts.n)) goto oom;
+@@ -1099 +1099 @@ int main(int argc, char **argv) {
+-    uc.ncands = bcerts.n + ca.n; uc.bt = bt; uc.bok = bok; uc.ca = &ca;
++    uc.ncands = bcerts.n; uc.bt = bt; uc.bok = bok; uc.ca = &ca;
+diff --git a/src/compile/resolve.c b/src/compile/resolve.c
+index f204e4d..1ab8f05 100644
+--- a/src/compile/resolve.c
++++ b/src/compile/resolve.c
+@@ -17,0 +18 @@ typedef struct {
++  enum domain source; enum result outcome;
+@@ -202 +203 @@ static enum result cert_result(const entries *in, const index_t *ix, const ident
+-                               int *store) {
++                               int *store, enum domain *source) {
+@@ -207,0 +209 @@ static enum result cert_result(const entries *in, const index_t *ix, const ident
++    if (source) *source=order[d];
+@@ -214 +216 @@ static enum result cert_result(const entries *in, const index_t *ix, const ident
+-    if (id[k].active && in->e[k].dom == D_SYSTEM && same_cert(&id[k], s)) { *store = 1; return R_TRUST_ROOT; }
++    if (id[k].active && in->e[k].dom == D_SYSTEM && same_cert(&id[k], s)) { *store = 1; if (source) *source=D_SYSTEM; return R_TRUST_ROOT; }
+@@ -275 +277 @@ static int scoped_denies(const entries *in, const index_t *ix, const ident *s, i
+-    if (!fails(cert_result(in, ix, s, include_user, d->host, &dflt, &store))) continue;
++    if (!fails(cert_result(in, ix, s, include_user, d->host, &dflt, &store, NULL))) continue;
+@@ -312 +314 @@ static int bundle_default_cb(span der, void *ctx) {
+-  if (fails(cert_result(c->in, c->ix, &s, c->include_user, NULL, &dflt, &store))) {
++  if (fails(cert_result(c->in, c->ix, &s, c->include_user, NULL, &dflt, &store, NULL))) {
+@@ -370 +372,2 @@ int resolve(const entries *in, span bundle_text, int bundle_ok, span *ca_deny_ce
+-    r = cert_result(in, &ix, &id[i], include_user, NULL, &dflt, &store);
++    r = cert_result(in, &ix, &id[i], include_user, NULL, &dflt, &store, &id[i].source);
++    id[i].outcome=r;
+@@ -411,0 +415,6 @@ int resolve(const entries *in, span bundle_text, int bundle_ok, span *ca_deny_ce
++    {
++      const char *labels[] = {"user","admin","system-roots","system-record","keychain-candidate"};
++      int pos;
++      for (pos=0;pos<32;pos++) printf("%02x",id[c].s256[pos]);
++      printf("\t%s\t%d\t%s\n",labels[id[c].source],id[c].outcome,labels[in->e[c].dom]);
++    }
