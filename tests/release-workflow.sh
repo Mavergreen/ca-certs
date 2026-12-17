@@ -266,13 +266,17 @@ cmp -s "$ONB/run-macos.sh" "$ONB/run-smoke.sh" || fail "on-macos and modern-smok
 grep -qF 'check-standalone-archive.sh" --run "$archive"' "$ONB/run-macos.sh" || fail "the archive step must run check-standalone-archive.sh --run on the dist archive"
 grep -qF 'ca-certs-*-macos-universal.tar.gz' "$ONB/run-macos.sh" || fail "the archive step must take the dist archive by its name"
 
-scenario "on-macos rebuilds the store from the checkout and compares all five files with the dist archive's"
-REB="$(step_run on-macos "name: Rebuild the store here and compare it with the archive's")"
-[ -n "$REB" ] || fail "on-macos needs a step named \"Rebuild the store here and compare it with the archive's\""
+if job on-macos | grep -qF 'build/build-compiler.sh'; then
+  fail "keep the compiler rebuild off the Intel runner"
+fi
+
+scenario "modern-smoke rebuilds the store from the checkout and compares all five files with the dist archive's"
+REB="$(step_run modern-smoke "name: Rebuild the store here and compare it with the archive's")"
+[ -n "$REB" ] || fail "modern-smoke needs a step named \"Rebuild the store here and compare it with the archive's\""
 for need in 'build/build-bundle.sh' 'build/build-compiler.sh' 'build/package-archive.sh --version "$VER"' 'build/compare-store.sh --exact' '"dist/ca-certs-$VER-macos-universal.tar.gz"'; do
   printf '%s\n' "$REB" | grep -qF "$need" || fail "the rebuild step must run: $need"
 done
-job on-macos | awk '/name: Rebuild the store here/ { f = 1 } f && /^ +VER:/ { print; exit } f && /^      - / && !/Rebuild/ { exit }' \
+job modern-smoke | awk '/name: Rebuild the store here/ { f = 1 } f && /^ +VER:/ { print; exit } f && /^      - / && !/Rebuild/ { exit }' \
   | grep -qF 'needs.ver.outputs.full' || fail "the rebuild step must take VER from needs.ver.outputs.full through env:"
 grep -qE -- '--exact' "$R/build/compare-store.sh" && grep -q '"format deny keychain-anchors.pem bundle-anchors.pem inputs"' "$R/build/compare-store.sh" \
   || fail "build/compare-store.sh --exact must compare all five files"

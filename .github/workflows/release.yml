@@ -399,19 +399,6 @@ jobs:
             sh "$test"
           done
 
-      # spec: build/compare-store.sh --exact -- the store is compiled from pinned inputs alone, so this Mac's rebuild
-      #       from the same checkout is the Linux build's, byte for byte, in all five files
-      - name: Rebuild the store here and compare it with the archive's
-        env:
-          VER: ${{ needs.ver.outputs.full }}
-        run: |
-          set -eu
-          sh build/derive-upstream-version.sh >/dev/null
-          sh build/build-bundle.sh
-          sh build/build-compiler.sh >/dev/null
-          rebuilt="$(sh build/package-archive.sh --version "$VER" --out "$RUNNER_TEMP/rebuilt")"
-          sh build/compare-store.sh --exact "$rebuilt" "dist/ca-certs-$VER-macos-universal.tar.gz"
-
       # spec: shipyard scripts/check-standalone-archive.sh --run -- the archive's bin/ entries start under dyld on this hardware
       - name: The standalone archive runs on this runner
         run: |
@@ -549,6 +536,21 @@ jobs:
 
       - name: Install shipyard
         uses: Mavergreen/shipyard/.github/actions/install@v1
+
+      # platform: gh run view 50073974009 --log-failed reported "clang: Bad CPU type in executable"
+      #           on Intel. Keep the cross-host rebuild on Apple Silicon.
+      # spec: build/compare-store.sh --exact -- require all five files to match Linux byte for byte.
+      #       If the builds straddle an NSS distrust cutoff, rerun both with the new trust data.
+      - name: Rebuild the store here and compare it with the archive's
+        env:
+          VER: ${{ needs.ver.outputs.full }}
+        run: |
+          set -eu
+          sh build/derive-upstream-version.sh >/dev/null
+          sh build/build-bundle.sh
+          sh build/build-compiler.sh >/dev/null
+          rebuilt="$(sh build/package-archive.sh --version "$VER" --out "$RUNNER_TEMP/rebuilt")"
+          sh build/compare-store.sh --exact "$rebuilt" "dist/ca-certs-$VER-macos-universal.tar.gz"
 
       # spec: shipyard scripts/check-standalone-archive.sh --run -- the archive's bin/ entries start under dyld on this hardware
       - name: The standalone archive runs on this runner
