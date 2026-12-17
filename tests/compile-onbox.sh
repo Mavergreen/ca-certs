@@ -310,4 +310,9 @@ $T/u-$kind.pem $h"
     echo "    $TU: $nd user denies and $nt user trusts agree"
   fi
 fi
+if [ "${CA_CERTS_ONBOX_AUTHDB:-}" = 1 ]; then
+  cp "$R/onbox/probe" "$T/probe"
+  chmod 755 "$T/probe"
+  /usr/bin/python "$R/tests/compile/events.py" "$T/probe" "$TU" "$UKC"
+fi
 echo "compile-onbox: ok"
